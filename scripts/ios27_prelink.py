@@ -192,6 +192,11 @@ def main():
     roots, initializers, slide, _ = load_profile()
     toolkit, applied = stage_toolkit(args.work)
     code, log, report, report_path = run_emit(toolkit, args, roots, initializers, slide)
+    if code == 0 and report.get('candidate_written'):
+        from patch_ios27_surface_clock import patch_surface_clock
+        report['iosurface_cleanup_clock'] = patch_surface_clock(args.out)
+        report['candidate_sha256'] = sha256(args.out)
+        report_path.write_text(json.dumps(report, indent=2) + '\n')
     summary = summarize(report)
     if code != 0:
         status = 'emit-failed'

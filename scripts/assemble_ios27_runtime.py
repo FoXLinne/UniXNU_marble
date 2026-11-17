@@ -131,7 +131,7 @@ def main():
     overlays = {}
     for relative, prefix in [('wifi-runtime/bin', 'bin'), ('wifi-runtime/etc/wifi', 'etc/wifi'),
                              ('wifi-runtime/daemons', 'daemons'),
-                             ('haptics/hal', 'haptics-hal'), ('haptics/tunings', 'haptics-tunings'),
+                             ('haptics/hal', 'marble-hal'), ('haptics/tunings', 'haptics-tunings'),
                              ('appsync/lib', 'appsync/lib'), ('appsync/libexec', 'appsync/libexec'),
                              ('appsync/helper', 'appsync/helper'), ('appsync/coreservices', 'appsync/coreservices')]:
         overlays[prefix] = add_directory(files, runtime / relative, prefix)

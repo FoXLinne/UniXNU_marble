@@ -1,0 +1,31 @@
+{
+  "build": "24B119",
+  "version": "v87",
+  "root_cause": "system HAL copies in the persistent upper union directory instantiated BTAudioHALPlugin twice and retained the first instance receive rights",
+  "upper_directory": "/private/var/ngpu/marble-hal",
+  "upper_bundles": [
+    "MarbleHaptics.driver"
+  ],
+  "kernel": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/phone-package/kernel.bluetooth-v87-panic.macho",
+  "kernel_sha256": "09bff8e6a0520b44dfe8a9f9840f6726401374501cc0334b3a222f13ad1aeaaf",
+  "runtime": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/runtime-payload-bluetooth-v87",
+  "runtime_sha256": "321fb8461a4e46b8da5926f709df23c135507fb0f65277706d5c6fa72a85bd5d",
+  "sources": {
+    "package/MarbleMetal.c": "252959dba0b93e5b85c5e91631592b710cd94ee5e80cd5766d454a2637d4a644",
+    "scripts/build_ios27_runtime.py": "2b892897a705357d142bc97988ef64244efe79eb3e08f6df593c38e19ef98c08",
+    "scripts/assemble_ios27_runtime.py": "418c615816848f0ae0014ea9833a78bc61ada95579326978556e232bfbbd281e",
+    "scripts/build_ios27_audio_overlay.py": "6435ad4f73fca6cecd0fd6b3313ffc3f8790bb4406695f44056412542ea71c5e",
+    "scripts/prepare_ios27_audio_overlay.py": "567e2d1a77eb7cc69adba090079c30f398cb207cff50a566f682cda7c46ac6b9"
+  },
+  "native_result": {
+    "pid": 110,
+    "registrations": {
+      "com.apple.BTAudioHALPluginAccessories": 1,
+      "com.apple.AudioAccessoryCommunication.xpc": 1
+    },
+    "board_hal_mount_stage": 5,
+    "board_hal_mount_status": 0,
+    "system_HAL_plugins_loaded": true,
+    "evidence": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261117/bluetooth-v87/audio-listener-traces.json"
+  }
+}

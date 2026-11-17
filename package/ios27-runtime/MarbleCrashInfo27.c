@@ -252,7 +252,7 @@ void native_marble_ui_exit(proc_t process, const char *name, uint32_t reason_nam
     if (state && current_proc() == process) memcpy(&frame, record->state + 240, sizeof(frame));
     const uint64_t user_mask = (UINT64_C(1) << 39) - 1;
     frame &= user_mask;
-    for (unsigned depth = 0; depth < 12 && frame && !(frame & 15) &&
+    for (unsigned depth = 0; depth < 40 && frame && !(frame & 15) &&
          used + 20 < sizeof(record->description); ++depth) {
         uint64_t links[2];
         if (copyin(frame, links, sizeof(links))) break;

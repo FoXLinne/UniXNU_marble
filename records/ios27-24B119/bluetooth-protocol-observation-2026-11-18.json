@@ -1,0 +1,26 @@
+{
+  "observed_at": "2026-11-18",
+  "candidate": "candidate-bluetooth-v88",
+  "mac_inquiry": {
+    "phone_found": true,
+    "evidence": "outputs/UniXNU_marble/ios27_24B119/device-20261117/bluetooth-v88/hci-native-peer-000723.json"
+  },
+  "mac_baseband": {
+    "completion_status_hex": "0x0a",
+    "connected": false,
+    "evidence": "outputs/UniXNU_marble/ios27_24B119/device-20261117/bluetooth-v88/native-baseband-current.log"
+  },
+  "input_driver_startup": {
+    "process": "com.apple.AppleUserHIDDrivers",
+    "assertion": "kIOReturnSuccess == ret",
+    "file": "uioserver.cpp",
+    "line": 5294,
+    "user_call": "IOService::init -> OSObject::SetDispatchQueue",
+    "call_address": "0x1805ee6c0",
+    "assert_address": "0x18061b438",
+    "kernel_handler": "IOService::SetDispatchQueue_Impl",
+    "kernel_handler_address": "0xfffffff00a904cd8",
+    "queue_name": "Default",
+    "evidence": "outputs/UniXNU_marble/ios27_24B119/device-20261117/bluetooth-v88/native-kernel-current.log"
+  }
+}

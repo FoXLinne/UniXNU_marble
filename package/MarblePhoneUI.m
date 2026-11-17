@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include "MarbleScreenGeometry.h"
 
 static IMP originalBatteryUpdate;
@@ -23,6 +24,7 @@ static IMP originalAssertion;
 static IMP originalWallpaperColor;
 static Ivar wallpaperHomeController, wallpaperLockController;
 static bool queued, installed;
+static void installPhysicalIdlePolicy(void);
 static bool signature(Method method, char result, unsigned count, const char *arguments)
 {
     if (!method || method_getNumberOfArguments(method) != count + 2) return false;
@@ -330,6 +332,7 @@ static void installPhotoRendering(void)
 static void install(void *context)
 {
     (void)context;
+    installPhysicalIdlePolicy();
     installWallpaperColor();
     installPhotoRendering();
     installComposition();
@@ -350,6 +353,7 @@ static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
     (void)header; (void)slide;
     installNativeScreen();
+    installPhysicalIdlePolicy();
     installWallpaperColor();
     installPhotoRendering();
     installComposition();
@@ -358,8 +362,105 @@ static void imageAdded(const struct mach_header *header, intptr_t slide)
         dispatch_async_f(dispatch_get_main_queue(), NULL, install);
 }
 
+// The board has a physical display. Keep native timeout/client requests and
+// select physical idle behavior independently of its virtual AMFI identity.
+struct NativeIdleFlag {const char *className;const char *selector;IMP original;unsigned reported;};
+static struct NativeIdleFlag nativeIdleFlags[] = {
+    {"SBIdleTimerDefaults","disableAutoDim",NULL,0},
+    {"SBIdleTimerGlobalStateMonitor","isAutoDimDisabled",NULL,0},
+    {"SBIdleTimerGlobalStateMonitor","dontDimOrLockOnAC",NULL,0},
+    {"SBIdleTimerGlobalStateMonitor","dontLockEver",NULL,0},
+};
+static IMP originalIdleUpdate;
+static bool cellularServiceDisabled;
+static unsigned cellularIdleUpdates;
+static BOOL physicalIdleUpdate(id self, SEL command, NSString *reason)
+{
+    // CommCenter is absent in the board's Wi-Fi-only boot profile. Its retry
+    // notification otherwise resets the native attention timer every second.
+    // Retain the first state update and all real input/policy transitions.
+    if (cellularServiceDisabled && [reason isEqualToString:@"TelephonyManager:UpdateSB"] &&
+        cellularIdleUpdates++) {
+        if (cellularIdleUpdates == 2)
+            NSLog(@"[MarbleIdle] suppressed repeated disabled-cellular idle refresh");
+        // The caller resets the timer when this method reports no update.
+        // Acknowledge the handled notification to retain the running deadline.
+        return YES;
+    }
+    return ((BOOL (*)(id, SEL, id))originalIdleUpdate)(self, command, reason);
+}
+static BOOL physicalIdleDisableFlag(id self,SEL command)
+{
+    for(unsigned i=0;i<sizeof(nativeIdleFlags)/sizeof(nativeIdleFlags[0]);++i) {
+        struct NativeIdleFlag *flag=&nativeIdleFlags[i];
+        if(command!=sel_registerName(flag->selector))continue;
+        if(!__atomic_exchange_n(&flag->reported,1u,__ATOMIC_ACQ_REL)) {
+            const BOOL original=flag->original?((BOOL (*)(id,SEL))flag->original)(self,command):NO;
+            NSLog(@"[MarbleIdle] %s original=%d physical=0",flag->selector,original);
+        }
+        break;
+    }
+    return NO;
+}
+static void installPhysicalIdlePolicy(void)
+{
+    if(strcmp(getprogname(),"SpringBoard"))return;
+    if (!originalIdleUpdate && cellularServiceDisabled) {
+        Method method = class_getInstanceMethod(objc_lookUpClass("SBIdleTimerGlobalCoordinator"),
+            sel_registerName("_updateIdleTimerForReason:"));
+        if (signature(method, 'B', 1, "@") || signature(method, 'c', 1, "@"))
+            originalIdleUpdate = method_setImplementation(method, (IMP)physicalIdleUpdate);
+    }
+    for(unsigned i=0;i<sizeof(nativeIdleFlags)/sizeof(nativeIdleFlags[0]);++i) {
+        struct NativeIdleFlag *flag=&nativeIdleFlags[i];
+        if(flag->original)continue;
+        Method method=class_getInstanceMethod(objc_lookUpClass(flag->className),sel_registerName(flag->selector));
+        if(signature(method,'B',0,"") || signature(method,'c',0,""))
+            flag->original=method_setImplementation(method,(IMP)physicalIdleDisableFlag);
+    }
+}
+
+static void restoreNativeIdlePolicy(void)
+{
+    if (strcmp(getprogname(), "SpringBoard")) return;
+    char bootargs[4096] = {};
+    size_t bootargsSize = sizeof(bootargs) - 1;
+    if (!sysctlbyname("kern.bootargs", bootargs, &bootargsSize, NULL, 0)) {
+        char *disabled = strstr(bootargs, "sheng-disable-jobs=");
+        if (disabled) {
+            char *end = strchr(disabled, ' ');
+            if (end) *end = 0;
+            cellularServiceDisabled = strstr(disabled, "com.apple.CommCenter") != NULL;
+        }
+    }
+    @autoreleasepool {
+        NSUserDefaults *defaults = [[NSUserDefaults standardUserDefaults] retain];
+        if ([defaults integerForKey:@"MarbleNativeIdlePolicyVersion"] < 2) {
+            // The bring-up Data seed's --no-auto-dim option persisted these
+            // developer switches. Keep the native user's auto-lock timeout;
+            // remove the seed override so SpringBoard owns dim/lock/sleep.
+            NSArray<NSString *> *keys = @[@"SBDisableAutoDim", @"SBDontDimOrLockOnAC", @"SBDisableIdleSleep"];
+            NSMutableDictionary *before = [NSMutableDictionary dictionary];
+            for (NSString *key in keys) {
+                before[key] = [defaults objectForKey:key] ?: @"unset";
+                [defaults setBool:NO forKey:key];
+                CFPreferencesSetValue((CFStringRef)key, kCFBooleanFalse,
+                    CFSTR("com.apple.springboard"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            }
+            [defaults setInteger:2 forKey:@"MarbleNativeIdlePolicyVersion"];
+            CFPreferencesSynchronize(CFSTR("com.apple.springboard"),
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            [defaults synchronize];
+            NSLog(@"[MarbleIdle] native idle policy migration: %@", before);
+        }
+        [defaults release];
+    }
+}
+
 __attribute__((constructor)) static void initialize(void)
 {
+    restoreNativeIdlePolicy();
+    installPhysicalIdlePolicy();
     installAssertionCapture();
     installWallpaperColor();
     installComposition();

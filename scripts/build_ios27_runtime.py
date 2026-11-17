@@ -157,10 +157,11 @@ def build_haptics(os_root, output, profile):
     mac = Path(run('xcrun', '--sdk', 'macosx', '--show-sdk-path', capture=True).strip())
     hal = output / 'hal'
     hal.mkdir(parents=True, exist_ok=True)
-    original_hal = os_root / 'System/Library/Audio/Plug-Ins/HAL'
-    for path in original_hal.iterdir():
-        if path.is_dir():
-            shutil.copytree(path, hal / path.name, dirs_exist_ok=True, symlinks=True)
+    # This directory is a union over the sealed system HAL directory. Stock
+    # bundles remain in its lower layer; copying them into the upper layer
+    # enumerates their factories twice and duplicates their Mach listeners.
+    if any(path.name != 'MarbleHaptics.driver' for path in hal.iterdir()):
+        raise ValueError('HAL output contains system driver copies; select a new output directory')
     bundle = hal / 'MarbleHaptics.driver'
     bundle.mkdir(exist_ok=True)
     binary = bundle / 'MarbleHaptics'

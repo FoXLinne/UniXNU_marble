@@ -1,0 +1,28 @@
+{
+  "observed_at": "2026-11-17T19:27:12.526991+08:00",
+  "device": "marble",
+  "xo_gpio": 204,
+  "bt_enable_gpio": 81,
+  "stock_module_sha256": "8177d4a9cb974dec55c15cd5c4e7f7714cd657c1001aa4c7b4583ba03feb0558",
+  "sequence": {
+    "xo_assert_before_bt_enable_us": [
+      100,
+      200
+    ],
+    "xo_release_after_bt_enable_us": [
+      4000,
+      6000
+    ]
+  },
+  "stock_offsets": {
+    "xo_assert_call": "bt_configure_gpios+0x1d0",
+    "bt_enable_output_high": "bt_configure_gpios+0x1ec",
+    "xo_release_call": "bt_configure_gpios+0x208"
+  },
+  "implementation": "package/MarbleBluetooth.cpp",
+  "source_sha256": "0da32653f8b22b4f1b8525cd6944a1530ef645c7b7c3edabed662800f30a9d1b",
+  "evidence": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261117/android-bt-reference",
+  "v83_source_sha256": "0037144f4c77ed4dd6ac0e5cc64afdd7266c62f495d74a464958be5424a5dbad",
+  "tlmm_mapping_bytes": 1048576,
+  "mapping_guard": "static_assert((kXo+1)*4096u<=kTlmmBytes)"
+}

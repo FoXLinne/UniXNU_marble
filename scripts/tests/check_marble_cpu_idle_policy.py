@@ -15,6 +15,7 @@ int main(){
   auto step=[&](unsigned cpu,bool enter){
    auto result=policy.change(cpu,enter);
    if(cpu<8&&cpu!=1){if(enter)awake&=~(1u<<cpu);else awake|=1u<<cpu;}
+   assert(policy.allIdle()==(awake==0));
    if(result.vote>=0)vote[result.domain]=result.vote;
    for(unsigned d=0;d<3;++d){assert(policy.active(d)==(awake&groups[d]));assert(vote[d]==((awake&groups[d])?1:0));}
   };

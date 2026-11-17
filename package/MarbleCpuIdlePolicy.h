@@ -10,6 +10,7 @@ class MarbleCpuIdlePolicy {
 public:
     static unsigned domain(unsigned physical) {return physical<4?0:physical<7?1:2;}
     uint32_t active(unsigned d) const {return active_[d];}
+    bool allIdle() const {return !(active_[0]|active_[1]|active_[2]);}
     // The caller serializes each domain. A wake restores its maximum vote
     // before the kernel handles the interrupt or schedules runnable work.
     MarbleCpuIdleDecision change(unsigned physical,bool enter) {

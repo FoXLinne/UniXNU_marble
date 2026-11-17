@@ -46,7 +46,7 @@
         "source_sizeof": 144
       },
       "firmware": [],
-      "archive_sha256": "af2f374f432741dd573c0e16b8f7807d123b85f22c9000cad48f85b7189a4f5d"
+      "archive_sha256": "9db3016a10c03bc8a88188b84dde2e248b7ba0209e72031f87670b06b8403d9f"
     },
     "marble-gpu": {
       "family": "marble-gpu",
@@ -149,7 +149,7 @@
           "sha256": "f03e732d07046c01250998d7f1ee2a2fae3e3ae28872320cdd38334e60e9a10e"
         }
       ],
-      "archive_sha256": "b0df6b5bbad4f4012fdc4882b7ca48f1ae203180badad5d08d6296020257d4a3"
+      "archive_sha256": "6e9ca779c5798235bf5510ae2c48a2f350033f25de52db5ad1b5e23d9d836e84"
     },
     "marble-boot": {
       "family": "marble-boot",
@@ -167,6 +167,7 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleAppPublication.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/RootWatchdogPolicy.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleDisplay.cpp",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleSurfaceClock.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleScanout.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleNativePanel.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarblePanel.cpp",
@@ -201,6 +202,8 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiNet.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiRuntime.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiFirmware.c",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBluetooth.cpp",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBluetoothFirmware.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleCrashInfo27.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleExecutableDirectory27.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleImage4Monitor27.c",
@@ -212,6 +215,11 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleQemuData27.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-display/NativeLegacyDisplayHelpers.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-ioav/NativeLegacyIOAVAdapter.cpp",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_core.c",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_linux.c",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_geni.c",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_transport.c",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/out/linux/btqca.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/SoftwareAES/NativeAES.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/AppleKeyStoreState/NativeKeyStoreEvents.cpp",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/GopFramebuffer/NativeLegacyDisplay.cpp",
@@ -219,7 +227,7 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/audio/ShengGpr.c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/audio/ShengAudioReach.c"
       ],
-      "objects": 173,
+      "objects": 181,
       "missing": [],
       "failed": [],
       "pending": [],
@@ -726,24 +734,25 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBootWatchdog.cpp": "b035d9bb11795396c5cf5f4312b8726d39767aed754230ab584f66d187f23eb6",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarblePmgr.cpp": "c143284a32dbf18ce02fa9bfb109102666e15f000cf16b6ed4471c1dfa3b2b42",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleRtc.cpp": "400014f0436d0d91a9746408fc44c45e7ea34ba8e255570695b29cab323d7c8e",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleCpu.cpp": "e77974daf3ed40e9d1a78c5b8dde6261facf7eb314ab5a4a05f3df901b1df739",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleCpuPowerProfile.c": "8a7157bd93fcec4c62192c2c211c748d5d0ebedd79dcbbfc964afe6c669402ed",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleCpu.cpp": "4a60e2c341c0db70e75c0920dbd181fce646c41389dd6369f9b97be97e597d4d",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleCpuPowerProfile.c": "5a4505497b0dd470a405d38dcfa0acba8d4af376dae529d6e4e0a2df9b54e94c",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleSystemOS.c": "4ded13e167b7b4409dc50f15d14d9951511015a7a6fb9267c89489a424c3d00c",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleMetal.c": "dba34f52a2107b18739a4be01997f4b56d5bdad9720389e26fd50a387ee9a71b",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleMetal.c": "d692d47862add03cbc401b928a9801f8c5e77c10cfa0d8fe97ee1bce768a2d4a",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleUiPolicy.c": "fc80b6ccd3f5a2d295ec8f56da5e8ecd40fcbd2fce09afce07deb50de4e9c2cc",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleSetupPolicy.c": "1b16f24b9f06f878f78842f84f2f0488a352e73f22b6711f50d75d545724a73d",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleAppPublication.c": "532601278de2f4f6e3a381e9a6a9a6e4b011827bf824da7bf7129b2c4d761bfe",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/RootWatchdogPolicy.c": "11cbbc887aefb0863056667b5adf10bbd5760fc875394a10ca08ee3961dac701",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleDisplay.cpp": "87f8e15be092c3c90701915b8b580938fc9cca8aa5cf8d51c8b024ad9660c832",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleDisplay.cpp": "bd3b4287423b93c5a05f589817f79c6a47134566eea9a5a251994aabadfd032e",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleSurfaceClock.c": "f7f856cd5c3a5c415be3bdebaab8432d456159caf91a6edba622a8683b773036",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleScanout.cpp": "09b1e434d57ca6ad25e065582c9624dcf99171d49cdf992960fd12fa17796c08",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleNativePanel.cpp": "0b2da5b034322147ec03f59e01ae9523ab5d3946c63d6af4fedbc55da511fb4f",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarblePanel.cpp": "bd61a34a10d94331a6064a911fc1daf39fc617bddfed6b4a975b336bc065a5e8",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBacklight.cpp": "8f6b1b33aac1da99e58dfebcdcac8f1a1c3af4af4dd3e6a10af2d44f96d20397",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleButtons.cpp": "4294f7840b0783064410244f7ae5d37ae2781c95f8be1a5e3be452f0eb945896",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleTouch.cpp": "64eeb40ab86baaa589e48d9817eab390eac23ebb426def5a4d4eb24986a72ad4",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleHid18.cpp": "27774780226c87dbf8b45bcab3b037ac219ff0bb3514122e867ee06b16932ff6",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/NativeHomeInput.cpp": "1c4b546733405dcb8d6c547c0983573b4f4043b94b5ee5ace260362bd3ba8deb",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/marble-boot/generated/NativeResident.cpp": "a7de8b47e43050b5eee5cc060c09b7a254657cde1f2c42ad138d9eb5d72b1d3f",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleHid18.cpp": "5bd1270e18a95bf9d6ca0042f006a5f0e6bd9d1d82b78062486bc49c9a4b3bb2",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/NativeHomeInput.cpp": "bca846f0750000b22b63707add1eb217de584d213cbb300f5bbaabb8db0c24c3",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/marble-boot/generated/NativeResident.cpp": "eaef0d09160496ddfc7a2a846bc56b6582a7b77dd44473bc88b212454170ea66",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/RuntimeUsb.cpp": "cff29c77280e5f50b985656992b5c33887656168827af9348e1a81edf9e6fca5",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleUsb.cpp": "af32065fc8c9337a3b117c44c77d4259a802e093a7772d7bb9af5700e063d597",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/KeyStoreEvents.cpp": "04c852022dbcb5e3e03c25bafa1e2dab6e61fd682f44c2344fba09febdcdf12c",
@@ -765,11 +774,13 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/QcomSmp2p.c": "f91c38e60fe86c5a55cbf9e822e0486997f7104d564ea90d6afe6ab40ac9d60b",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/GeniI2c.c": "34eb6effebb1750a538cf092ce68ceddd4855b7d44678a71305a02e454bf8b7b",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBattmgr.c": "bd52001a27bf797ed0f71ef019fd17371afae59f9f2fcb56b8ab62db3f54bc7d",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifi.cpp": "3f271017e827a05032185415b4c19af46c9b8d1466035d57cf3bf2e5eca2ba33",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifi.cpp": "2ad32fcb1c4242cf7eda827d0dba7cc5575c2caaef19c5894c8845853d9605ff",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiNet.cpp": "300ef81b9911078522f2cd023eb5ae0266a20b2e110fe69ad5bf2630b7cdbc39",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiRuntime.cpp": "c6babaee5ccf95992b98fbbe294d00d53710a5428c6e316ff13b72b0685764ba",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiRuntime.cpp": "693c9df369c6e24bc9f8162b4bb130fabb3bab5732e47c404a102b525d37655f",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleWifiFirmware.c": "92a4e809c609b99434a3770c74e5d73c205abccc99c6e6e78caf9ed42ccbfba9",
-        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleCrashInfo27.c": "be4c075cede6e7f896e7de663d3b3b983699ce5978ce324b13c3231f9fb16ebc",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBluetooth.cpp": "0da32653f8b22b4f1b8525cd6944a1530ef645c7b7c3edabed662800f30a9d1b",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/kits/marble/MarbleBluetoothFirmware.c": "924e22bff45b1d76589c17f30f1157ae8d125292bc0ed9ea85b1e09ef457f89d",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleCrashInfo27.c": "739b5c112052ffc1faa9aa6547c92c541b71bf784cfd88644d7ea4fc4331bdfc",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleExecutableDirectory27.c": "8b9324d2b2bc20aa1e58bef6de03967153721f54c02416b2901472de5d3ac603",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleImage4Monitor27.c": "3e39336707ccd7584af56667642113b375a480c28de95c27c710117d83e667cb",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarblePanic27.c": "06bd9781009d77ed55215c0f085dce333a09b0b8e3d01f3356087764c584cecb",
@@ -780,6 +791,11 @@
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-runtime/MarbleQemuData27.cpp": "2d71adfd67d8e11e9865866b4bfff478f3a9b526cefd5009376733515dace194",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-display/NativeLegacyDisplayHelpers.cpp": "89ec6065b70799473f984fec72ab7cb673bc65798f58ea37a189d42518491dfe",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/package/ios27-ioav/NativeLegacyIOAVAdapter.cpp": "a59cad186a628d6ec0e031984811a23ef0c95fb849cfe66d890115b7e97a4dbf",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_core.c": "d19642ce165e3e9934e9bc4b1d61b434e7487fc832fffd37e2ac4934e607cfe1",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_linux.c": "e916d030cdfbe348d2c2f2d8f93a7f1bafaf67fc153c9ef4274f223e057d39ce",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_geni.c": "dd12f73acde93fed3d301f77e65a1163925b4179fe0a25327cfbf121b3f8c327",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/src/qbt_transport.c": "f21c015f27730fd3a6c8261ff57f47eba79ae3367a9c472eab36819450600577",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/QcaBluetooth/out/linux/btqca.c": "1c703048b005aa407e32bfecaedccf1c28f6a78e1e4a384d51215abfcdec6d16",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/SoftwareAES/NativeAES.cpp": "22227a14fb4fc336f2685dda72e52c6174dd27f3f36c993b70cb5bf18aed38c1",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/AppleKeyStoreState/NativeKeyStoreEvents.cpp": "6d564b710c5e2143c2ce99ee456b4d93f588b87b7de5599b79199e82fb497213",
         "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/ios27/sources/GopFramebuffer/NativeLegacyDisplay.cpp": "3f54d41b1c8b572ca820e822b9adee9a5685d553dc0a967c4be537b5a4eabd05",
@@ -794,7 +810,7 @@
           "sha256": "8a4fad3f6f746dc3d3fee0864365cc208a20c7406b7f8cda1a02b146bd7c094e"
         }
       ],
-      "archive_sha256": "ce20521f0a646934d2ce7b37957a526f550c28617f885f1c1c3e07e4160813df"
+      "archive_sha256": "f628435271068d137dc1033448e14dced435a2a1feef0e5fd9ad60bb0972e093"
     }
   }
 }

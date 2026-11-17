@@ -1,0 +1,757 @@
+{
+  "version": "v62",
+  "time": "2026-11-16T18:06:56.358051+08:00",
+  "candidate": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/candidate-retained-sleep-v62/candidate.json",
+  "image_sha256": "e6642a950ec418448626adcb58113bc1ab1d528f632b46a125fe9bc2c865439a",
+  "kernel": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/phone-package/kernel.retained-sleep-v58-panic.macho",
+  "kernel_sha256": "994cf3314667b2f5fe4e137c95606e0598d965d2ba46e087ec9ffdb25b4b12c4",
+  "runtime": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/runtime-payload-sleep-v62",
+  "evidence": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402",
+  "sources": {
+    "package/MarbleCpu.cpp": "4a60e2c341c0db70e75c0920dbd181fce646c41389dd6369f9b97be97e597d4d",
+    "package/MarbleCpuPowerProfile.c": "5a4505497b0dd470a405d38dcfa0acba8d4af376dae529d6e4e0a2df9b54e94c",
+    "package/MarbleCpuIdlePolicy.h": "8b5983c58257923f3660d2a7e1dbf2e7d86175cfa05dd434004dd4fe40722e06",
+    "package/NativeResident.cpp": "f78f1f64d918ed60f7882e6dbcb70ebb3d7f913fe2480971e5ba3a0348e784ec",
+    "ios27/sources/ArmCpu/ArmCpu.cpp": "77ba96568f25df5f8753bbfb4595d9e21d7362c7e31e2aa9dcfa3be4e4ed7b73",
+    "patches/xnu-marble-retained-sleep.patch": "81472ed7bdd96b35bb466a6b2af2efb535ddcabb101c7cbcf8b61f9fb04d81ab",
+    "package/MarbleDisplay.cpp": "bd3b4287423b93c5a05f589817f79c6a47134566eea9a5a251994aabadfd032e",
+    "package/MarbleWifiRuntime.cpp": "693c9df369c6e24bc9f8162b4bb130fabb3bab5732e47c404a102b525d37655f",
+    "package/MarblePhoneUI.m": "95e83343f1212e7a5104faaea90e432b92402bfefbf5b853dff289fb984c5ee6",
+    "package/NativeHomeInput.cpp": "bca846f0750000b22b63707add1eb217de584d213cbb300f5bbaabb8db0c24c3"
+  },
+  "cycles": [
+    {
+      "before": {
+        "com.apple.springboard.lockstate": {
+          "status": 0,
+          "state": 0
+        },
+        "com.apple.springboard.hasBlankedScreen": {
+          "status": 0,
+          "state": 0
+        }
+      },
+      "after": {
+        "com.apple.springboard.lockstate": {
+          "status": 0,
+          "state": 1
+        },
+        "com.apple.springboard.hasBlankedScreen": {
+          "status": 0,
+          "state": 1
+        }
+      },
+      "elapsed_seconds": 40.106019020080566,
+      "evidence": [
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-unlocked-power.json",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-auto40-power.json"
+      ]
+    },
+    {
+      "before": {
+        "com.apple.springboard.lockstate": {
+          "status": 0,
+          "state": 0
+        },
+        "com.apple.springboard.hasBlankedScreen": {
+          "status": 0,
+          "state": 0
+        }
+      },
+      "after": {
+        "com.apple.springboard.lockstate": {
+          "status": 0,
+          "state": 1
+        },
+        "com.apple.springboard.hasBlankedScreen": {
+          "status": 0,
+          "state": 1
+        }
+      },
+      "elapsed_seconds": 40.187406063079834,
+      "evidence": [
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-cycle2-unlocked.json",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-cycle2-auto40.json"
+      ]
+    },
+    {
+      "before": {
+        "com.apple.springboard.lockstate": {
+          "status": 0,
+          "state": 0
+        },
+        "com.apple.springboard.hasBlankedScreen": {
+          "status": 0,
+          "state": 0
+        }
+      },
+      "after": {
+        "com.apple.springboard.lockstate": {
+          "status": 0,
+          "state": 1
+        },
+        "com.apple.springboard.hasBlankedScreen": {
+          "status": 0,
+          "state": 1
+        }
+      },
+      "elapsed_seconds": 40.30332589149475,
+      "evidence": [
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-cycle3-unlocked.json",
+        "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-cycle3-auto40.json"
+      ]
+    }
+  ],
+  "runtime_samples": {
+    "v62-auto": {
+      "sleep": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wait": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "light": [
+        3,
+        304,
+        4,
+        0,
+        238,
+        4,
+        0,
+        0
+      ],
+      "budget": [
+        0,
+        7,
+        5,
+        3,
+        7,
+        5,
+        3,
+        4
+      ],
+      "battery": [
+        4,
+        3,
+        3591,
+        -855,
+        3500,
+        23,
+        29,
+        586,
+        0,
+        19,
+        1,
+        4146,
+        5000,
+        433,
+        1245184,
+        0
+      ],
+      "raw": [
+        300,
+        3591000,
+        855000,
+        3500,
+        92,
+        4146000,
+        5000000,
+        8388607,
+        -1,
+        0
+      ],
+      "l3": [
+        300000,
+        1708800,
+        0,
+        0,
+        0,
+        0,
+        99,
+        0
+      ],
+      "touch": [
+        1,
+        0
+      ]
+    },
+    "v62-settle": {
+      "sleep": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wait": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "light": [
+        3,
+        304,
+        4,
+        0,
+        238,
+        4,
+        0,
+        0
+      ],
+      "budget": [
+        0,
+        7,
+        5,
+        3,
+        7,
+        5,
+        3,
+        4
+      ],
+      "battery": [
+        4,
+        3,
+        3669,
+        -11,
+        3500,
+        23,
+        35,
+        706,
+        0,
+        21,
+        1,
+        4146,
+        5000,
+        433,
+        1638400,
+        0
+      ],
+      "raw": [
+        300,
+        3669000,
+        11000,
+        3500,
+        89,
+        4146000,
+        5000000,
+        8388607,
+        -1,
+        0
+      ],
+      "l3": [
+        300000,
+        1708800,
+        14,
+        13,
+        0,
+        1,
+        2,
+        4
+      ]
+    },
+    "v62-cycle2": {
+      "sleep": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wait": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "light": [
+        3,
+        306,
+        4,
+        0,
+        240,
+        4,
+        0,
+        0
+      ],
+      "budget": [
+        0,
+        7,
+        5,
+        3,
+        7,
+        5,
+        0,
+        6
+      ],
+      "battery": [
+        4,
+        3,
+        3666,
+        26,
+        3390,
+        23,
+        47,
+        949,
+        0,
+        26,
+        1,
+        4146,
+        5000,
+        433,
+        2293760,
+        0
+      ],
+      "raw": [
+        300,
+        3666000,
+        -26000,
+        3390,
+        86,
+        4146000,
+        5000000,
+        8388607,
+        -1,
+        0
+      ],
+      "l3": [
+        300000,
+        1708800,
+        57,
+        56,
+        0,
+        1,
+        1,
+        4
+      ],
+      "touch": [
+        2,
+        0
+      ]
+    },
+    "v62-final": {
+      "sleep": [
+        3,
+        15,
+        15,
+        173,
+        9367760462,
+        53366309,
+        0,
+        0,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        15,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wait": [
+        15,
+        15,
+        0,
+        15,
+        0,
+        0,
+        0,
+        0
+      ],
+      "light": [
+        3,
+        306,
+        4,
+        0,
+        240,
+        4,
+        0,
+        0
+      ],
+      "budget": [
+        0,
+        7,
+        5,
+        3,
+        7,
+        5,
+        0,
+        6
+      ],
+      "battery": [
+        4,
+        3,
+        3674,
+        59,
+        3340,
+        23,
+        53,
+        1069,
+        0,
+        28,
+        1,
+        4146,
+        5000,
+        433,
+        2686976,
+        0
+      ],
+      "raw": [
+        300,
+        3674000,
+        -59000,
+        3340,
+        86,
+        4146000,
+        5000000,
+        8388607,
+        -1,
+        0
+      ],
+      "l3": [
+        300000,
+        1708800,
+        96,
+        96,
+        14,
+        0,
+        2,
+        1
+      ]
+    },
+    "v62-cycle3": {
+      "sleep": [
+        3,
+        49,
+        49,
+        261,
+        13024683101,
+        157493,
+        0,
+        0,
+        49,
+        49,
+        49,
+        49,
+        49,
+        49,
+        49,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wait": [
+        49,
+        49,
+        0,
+        49,
+        0,
+        0,
+        0,
+        0
+      ],
+      "light": [
+        3,
+        308,
+        4,
+        0,
+        242,
+        4,
+        0,
+        0
+      ],
+      "budget": [
+        0,
+        7,
+        5,
+        3,
+        7,
+        5,
+        3,
+        8
+      ],
+      "battery": [
+        4,
+        3,
+        3668,
+        -29,
+        3240,
+        23,
+        69,
+        1392,
+        0,
+        34,
+        1,
+        4146,
+        5000,
+        433,
+        3866624,
+        0
+      ],
+      "raw": [
+        300,
+        3668000,
+        29000,
+        3240,
+        82,
+        4146000,
+        5000000,
+        8388607,
+        -1,
+        0
+      ],
+      "l3": [
+        300000,
+        1708800,
+        201,
+        201,
+        14,
+        0,
+        100,
+        0
+      ],
+      "touch": [
+        3,
+        0
+      ]
+    },
+    "v62-complete": {
+      "sleep": [
+        3,
+        63,
+        63,
+        173,
+        14176911424,
+        44175519,
+        0,
+        0,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        63,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wait": [
+        63,
+        63,
+        0,
+        63,
+        0,
+        0,
+        0,
+        0
+      ],
+      "light": [
+        3,
+        308,
+        4,
+        0,
+        242,
+        4,
+        0,
+        0
+      ],
+      "budget": [
+        0,
+        7,
+        5,
+        3,
+        7,
+        5,
+        3,
+        8
+      ],
+      "battery": [
+        4,
+        3,
+        3673,
+        -150,
+        3220,
+        23,
+        73,
+        1472,
+        0,
+        36,
+        1,
+        4146,
+        5000,
+        433,
+        4259840,
+        0
+      ],
+      "raw": [
+        300,
+        3673000,
+        150000,
+        3220,
+        81,
+        4146000,
+        5000000,
+        8388607,
+        -1,
+        0
+      ],
+      "l3": [
+        300000,
+        1708800,
+        215,
+        215,
+        14,
+        0,
+        99,
+        0
+      ]
+    }
+  },
+  "status": "physical-device acceptance complete",
+  "completed_at": "2026-11-16T18:07:39.165388+08:00",
+  "automatic_lock_cycles": 3,
+  "suspend_cycles_per_kernel_cpu": [
+    63,
+    63,
+    63,
+    63,
+    63,
+    63,
+    63
+  ],
+  "standby_calls": 63,
+  "standby_successes": 63,
+  "suspend_spin_returns": 0,
+  "wake_ui": "home screen rendered after native sleep; unlocked state and HTTP200 observed",
+  "screen_budget_on": [
+    1,
+    7,
+    5,
+    3,
+    13,
+    16,
+    18,
+    7
+  ],
+  "final_state": "native auto-locked, panel off, USB connected",
+  "panic": "",
+  "source_hashes_verified": true,
+  "checks": [
+    "native candidate audit",
+    "git diff --check",
+    "existing CPU idle policy check: 5040 core orders and 5 million transitions"
+  ],
+  "usb_policy": "firmware retained; host observation interval 30 seconds; collector stopped after acceptance",
+  "power_observation": {
+    "fresh_screen_off_sample": {
+      "net_ma": 59,
+      "temperature_c": 33.4,
+      "file": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-final-battery.bin"
+    },
+    "final_sample": {
+      "net_ma": -150,
+      "temperature_c": 32.2,
+      "percent": 3,
+      "answer_count": 1472,
+      "file": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261116/retained-sleep-v62-175402/v62-complete-battery.bin"
+    },
+    "note": "Short samples vary with background work; no battery-runtime extrapolation."
+  }
+}

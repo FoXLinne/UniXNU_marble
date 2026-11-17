@@ -454,6 +454,18 @@
       "sha256": "0bf2dadffdd076ccec6c842e0c5a4479cf53af349fd11f5c316390137832074b"
     },
     {
+      "path": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/patches/xnu-marble-retained-sleep.patch",
+      "sha256": "81472ed7bdd96b35bb466a6b2af2efb535ddcabb101c7cbcf8b61f9fb04d81ab"
+    },
+    {
+      "path": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/patches/xnu-marble-scheduler-fallback.patch",
+      "sha256": "d496ae2ea0cb025f24cb84617d114ebd2e14196efc4bd2b7eb841da8d41de2e7"
+    },
+    {
+      "path": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/patches/xnu-marble-suspend-affinity.patch",
+      "sha256": "ed75cfd0c9890902e598bd3b0aebe9298de0152391aa32b726ea6d850cd7642e"
+    },
+    {
       "path": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/work/UniXNU-marble/patches/ios27-debug/unsupported-syscalls.patch",
       "sha256": "f4a6d5ac3a2e78c23df61a461479f5d17c78bc306f6d952d4864fe630f8096af"
     },
@@ -514,6 +526,6 @@
       "sha256": "19063cd6762c54de5b77881ed834acd9fe3a85909a069cde87fa00515f998326"
     }
   ],
-  "work": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/xnu-work/7f24763d5c28dd49",
-  "identity": "7f24763d5c28dd49452cbbce7000d302c30e8b49d4871cb1029e3cf21a7eb2c9"
+  "work": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/xnu-work/158a0b91d6d35e17",
+  "identity": "158a0b91d6d35e177b730ef854900f5e0d16156b527580b0fbdc3b7ad07d7dd0"
 }

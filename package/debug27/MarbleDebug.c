@@ -23,6 +23,9 @@
 #define MARBLE_DEBUG_AUTH ""
 #endif
 extern int marble_copy_unified_log(void **, size_t *);
+extern int marble_copy_power_status(void **, size_t *);
+extern void marble_start_accessory_container(void);
+extern int marble_copy_system_group_status(void **, size_t *);
 extern int marble_copy_boot_network_log(void **, size_t *);
 extern void marble_start_boot_network_log(void);
 extern int marble_register_webkit_extensions(void);
@@ -82,6 +85,35 @@ static void serve(int fd, int local)
          !strncmp(request, network, sizeof(network)-1)) && !authenticated) {
         const char message[] = "Authentication required\n";
         respond(fd, 403, message, sizeof(message)-1); return;
+    }
+    const char device_access[]="GET /deviceaccess.log HTTP/1.";
+    const char bluetooth_user[]="GET /bluetoothuser.log HTTP/1.";
+    const int bluetooth_user_request=!strncmp(request,bluetooth_user,sizeof(bluetooth_user)-1);
+    if(!strncmp(request,device_access,sizeof(device_access)-1) || bluetooth_user_request) {
+        if(!authenticated) {const char text[]="Authentication required\n";respond(fd,403,text,sizeof(text)-1);return;}
+        FILE *file=fopen(bluetooth_user_request ? "/private/var/log/bluetoothuserd.log" :
+                         "/private/var/log/deviceaccessd.log","rb");
+        if(!file) {respond(fd,404,"",0);return;}
+        char *data=malloc(1u<<20);
+        if(!data) {fclose(file);respond(fd,503,"",0);return;}
+        size_t size=fread(data,1,1u<<20,file);fclose(file);
+        respond(fd,200,data,size);free(data);return;
+    }
+    const char groups[]="GET /system-groups.json HTTP/1.";
+    if(!strncmp(request,groups,sizeof(groups)-1)) {
+        if(!authenticated) {const char text[]="Authentication required\n";respond(fd,403,text,sizeof(text)-1);return;}
+        void *data=NULL;size_t size=0;int error=marble_copy_system_group_status(&data,&size);
+        if(data) {respond(fd,error?503:200,data,size);free(data);}
+        else respond(fd,503,"{}",2);
+        return;
+    }
+    const char power[]="GET /power-status.json HTTP/1.";
+    if(!strncmp(request,power,sizeof(power)-1)) {
+        if(!authenticated) {const char text[]="Authentication required\n";respond(fd,403,text,sizeof(text)-1);return;}
+        void *data=NULL;size_t size=0;int error=marble_copy_power_status(&data,&size);
+        if(data) {respond(fd,error?503:200,data,size);free(data);}
+        else {const char text[]="Power status unavailable\n";respond(fd,503,text,sizeof(text)-1);}
+        return;
     }
     if (!strncmp(request, unified, sizeof(unified)-1)) {
         void *data = NULL; size_t size = 0;
@@ -147,6 +179,7 @@ int main(int argc, const char **argv)
     if (argc != 1) return 64;
     signal(SIGPIPE, SIG_IGN);
     marble_start_boot_network_log();
+    marble_start_accessory_container();
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     if (listener < 0) return 1;
     int yes = 1;

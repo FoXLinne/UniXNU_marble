@@ -25,7 +25,12 @@ def check(candidate):
     image = Path(report['image'])
     raw = image.read_bytes()
     require(digest(image) == report['image_sha256'], 'Boot image digest differs')
-    require(len(raw) <= board['package']['boot_partition_bytes'], 'Boot partition capacity exceeded')
+    capacity = board['package']['boot_partition_bytes']
+    if report.get('delivery') == 'fastboot-boot':
+        capacity = report['image_capacity_bytes']
+        require(type(capacity) is int and 0 < capacity <= 0xffffffff,
+                'Fastboot download capacity requires a positive 32-bit byte count')
+    require(len(raw) <= capacity, 'Boot image capacity exceeded')
     require(raw[:8] == b'ANDROID!' and struct.unpack_from('<I', raw, 40)[0] == 4,
             'Expected Android boot header version 4')
     kernel_bytes = struct.unpack_from('<I', raw, 8)[0]
@@ -133,12 +138,24 @@ def check(candidate):
             and b"'IOClass'         = ArmDTPlatform;" in collection.data,
             'Native CPU/platform catalogue entries are absent')
     properties, _ = read_adt((root / 'stage/EFI/UniXNU/Payloads/kernel.macho.adt').read_bytes())
+    from pack_ios27 import original_apple_adt
+    os_profile = tomllib.loads((DEVICE / 'profiles/os/ios-27.2-24B119/profile.toml').read_text())
+    original = original_apple_adt(DEFAULT_OUTPUT, os_profile)
+    native_product = next(node[0] for node in original[1] if node[0]['name'] == b'product\0')
+    product = next(node[0] for node in properties[1] if node[0]['name'] == b'product\0')
+    require(len(product.get('product-id', b'')) == 20
+            and product['product-id'] == native_product.get('product-id'),
+            'Native MobileGestalt product identity differs from the target OS device tree')
     defaults = next(node[0] for node in properties[1] if node[0]['name'] == b'defaults\0')
     vnode_budget = board['adt']['defaults']['u32']['kern.maxvnodes']
     require(defaults.get('kern.maxvnodes') == struct.pack('<I', vnode_budget)
             and vnode_budget >= 66560, 'Board vnode budget is absent or too small for migration')
-    require(defaults.get('sleep-disabled') == struct.pack('<I', 1),
-            'Resident USB board requires the root-domain sleep policy')
+    retained_sleep = 'marble-sleep=1' in report['boot_args'].split()
+    require(defaults.get('sleep-disabled') == struct.pack('<I', 0 if retained_sleep else 1),
+            'Root-domain sleep policy differs from the selected CPU resume path')
+    if retained_sleep:
+        require(b'native_marble_retained_sleep' in collection.data,
+                'Retained sleep requires the board CPU resume implementation')
     buttons = next((node[0] for node in properties[1] if node[0]['name'] == b'buttons\0'), None)
     require(buttons is not None and buttons.get('home-button-type') == struct.pack('<I', 2)
             and buttons.get('button-names') == b'hold\0voldown\0volup\0',
@@ -172,7 +189,7 @@ def check(candidate):
             'Strict prelink closure incomplete')
     return {'target': report['target'], 'status': 'host-audited', 'candidate': str(candidate),
             'image_sha256': digest(image), 'image_bytes': len(raw),
-            'boot_capacity_bytes': board['package']['boot_partition_bytes'],
+            'boot_capacity_bytes': capacity,
             'payload_blobs': {n: len(v) for n, v in blobs.items()},
             'kernel_sha256': digest(kernel), 'closure_components': len(prelink['closure']),
             'missing_references': 0, 'stubbed_references': 0, 'post_hmac': 'verified',

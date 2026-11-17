@@ -49,14 +49,17 @@ def plugin_state(memory, symbols, layout, process, binary_path, probe=False):
     command = binary.command(0x1b)
     uuid = binary.data[command[0] + 8:command[0] + 24]
     read64 = lambda address: int.from_bytes(memory.read(address, 8), 'little')
+    def kernel_pointer(value):
+        mask = (1 << memory.bits) - 1
+        return ((value & mask) | (((1 << 64) - 1) ^ mask)) if value else 0
     task = int(process['address'], 16) + read64(symbols['_proc_struct_size'])
-    vm_map = read64(task + layout['user']['task_map'])
-    pmap = read64(vm_map + layout['user']['map_pmap'])
+    vm_map = kernel_pointer(read64(task + layout['user']['task_map']))
+    pmap = kernel_pointer(read64(vm_map + layout['user']['map_pmap']))
     root = read64(pmap + layout['user']['pmap_ttep'])
     read = lambda address, size: memory.read(address, size, root=root, bits=39)
     # XNU 11417 vm_map.h: hdr at +16; circular links {prev,next,start,end}.
     # Walk mapped Mach-O headers: dyld's image array can be paged out after boot.
-    entry, seen, address = read64(vm_map + 24), set(), None
+    entry, seen, address = kernel_pointer(read64(vm_map + 24)), set(), None
     while entry and entry != vm_map + 16 and entry not in seen and len(seen) < 20000:
         seen.add(entry)
         previous, following, start, end = struct.unpack('<4Q', memory.read(entry, 32))
@@ -68,7 +71,7 @@ def plugin_state(memory, symbols, layout, process, binary_path, probe=False):
                     break
             except ValueError:
                 pass
-        entry = following
+        entry = kernel_pointer(following)
     result = {'pid': process['pid'], 'base': hex(address) if address else None}
     if address:
         names = {name: location for location, names in binary.symbols().items() for name in names}

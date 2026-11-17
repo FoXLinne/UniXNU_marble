@@ -1,0 +1,30 @@
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -1051,6 +1051,11 @@
+ 	return getCpuDatap()->cpu_cluster_id;
+ }
+ 
++#if XNU_ARMCPU
++extern int native_marble_cpu_sleep_ready(void) __attribute__((weak_import));
++extern void native_marble_retained_sleep(void *) __attribute__((weak_import, noreturn));
++#endif
++
+ __attribute__((noreturn))
+ void
+ ml_arm_sleep(void)
+@@ -1086,6 +1091,15 @@
+ 	}
+ 
+ 	cpu_data_ptr->cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
++
++#if XNU_ARMCPU
++	/* The board retains CPU context and uses the native arm_init_cpu resume
++	 * path. Apple-specific reset/PMGR registers remain owned by Apple SoCs. */
++	if (native_marble_cpu_sleep_ready && native_marble_retained_sleep &&
++	    native_marble_cpu_sleep_ready()) {
++		native_marble_retained_sleep(cpu_data_ptr);
++	}
++#endif
+ 
+ 	if (cpu_data_ptr == &BootCpuData) {
+ #if WITH_CLASSIC_S2R

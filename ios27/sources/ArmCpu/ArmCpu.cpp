@@ -12,6 +12,9 @@
 
 extern "C" void native_marble_boot_record(unsigned, uint64_t, uint64_t) __attribute__((weak_import));
 extern "C" void native_marble_cpu_idle(unsigned,bool) __attribute__((weak_import));
+extern "C" int native_marble_cpu_sleep_ready(void) __attribute__((weak_import));
+extern "C" int native_marble_cpu_resume_request(unsigned) __attribute__((weak_import));
+extern "C" void ml_arm_sleep(void) __attribute__((noreturn));
 extern "C" int proc_selfpid(void);
 struct proc;
 extern "C" struct proc *initproc;
@@ -49,6 +52,9 @@ volatile uint64_t armcpu_ipi_selftest_sent = 0;
 volatile uint32_t armcpu_gic_boot[8];
 volatile uint32_t armcpu_core_timer[8], armcpu_core_sgi[8];   // per logical core: architectural timer interrupts and SGI 0 taken
 static unsigned gIpiSgi = 0;
+static bool gRedistIpi = false;
+static uintptr_t gIpiRedistributor[8];
+volatile uint32_t armcpu_redist_ipi_enabled;
 static bool gSpiIpi = false;                // boot-arg armcpu-spi-ipi=1: IPIs are software-pended SPIs 1008+core routed to that core (ICC_SGI1R_EL1 generates nothing on this board)
 static bool gSelfIpi = true;                // Enable XNU CPU signals with the startup self-IPI.
 volatile uint32_t armcpu_irq_phase = 0,armcpu_irq_id = 1023;
@@ -66,8 +72,8 @@ volatile uint32_t armcpu_smp_step[8], armcpu_smp_mpidr[8], armcpu_smp_seen_mpidr
 // System registers seen on each secondary core at initCPU entry: CurrentEL, SCTLR_EL1, TCR_EL1, MAIR_EL1 (low words), MIDR_EL1.
 volatile uint32_t armcpu_smp_sys[8][5], armcpu_boot_sys[5];
 volatile int32_t armcpu_smp_psci_rc[8];
-// 1 once the scheduler was told that every core is registered and started (ml_cpu_init_completed, boot-arg armcpu-edge=1). Until then
-// it keeps its start-up state: no thread moves between the clusters.
+// Published after every XNU-owned CPU has registered and started. The
+// scheduler uses this completion for cluster migration and suspend/resume.
 volatile uint32_t armcpu_cpu_init_completed = 0;
 // PSCI as the firmware answers it, asked once with boot-arg diag=1: 0 how far the questions went (0 not asked, 1 version only, 2 all),
 // 1 PSCI_VERSION, 2 PSCI_FEATURES of CPU_SUSPEND (negative: absent; bit 0 OS-initiated mode, bit 1 extended state IDs),
@@ -183,6 +189,19 @@ static void spiIpiConfigure (uintptr_t dist, uint32_t core, uint64_t aff)
   __asm__ volatile ("dsb sy" ::: "memory");
   write32 (dist, 0x100 + (id / 32) * 4, 1U << (id % 32));
   __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+// GICR_ISPENDR0 targets the selected redistributor without relying on
+// virtualized ICC_SGI1R_EL1 affinity routing. The SGI uses its normal handler.
+static bool redistIpiSend (uint32_t core)
+{
+  if (!gRedistIpi || core >= ARMCPU_SMP_SLOTS) return false;
+  uintptr_t frame = __atomic_load_n (&gIpiRedistributor[core], __ATOMIC_ACQUIRE);
+  if (!frame) return false;
+  __asm__ volatile ("dsb ishst" ::: "memory");
+  write32 (frame, 0x200, 1U << gIpiSgi);
+  __asm__ volatile ("dsb sy" ::: "memory");
+  return true;
 }
 
 static void spiIpiSend (uintptr_t dist, uint32_t core)
@@ -464,6 +483,7 @@ bool ArmCpu::wakeRedistributor (bool local)
     offset += gRedistStride != 0 ? gRedistStride : ((typer & 2) != 0 ? 0x40000 : 0x20000);
   }
   if (redist == 0) { return false; }
+  __atomic_store_n (&gIpiRedistributor[logicalId & 7], redist + 0x10000, __ATOMIC_RELEASE);
   // The running boot CPU inherits an awake redistributor from firmware.
   // CPU power transitions own WAKER; the running core configures SGI/PPI only.
   bool firmwareAwake=false;
@@ -568,6 +588,10 @@ bool ArmCpu::start (IOService *provider)
   unsigned spiIpi = 0;
   PE_parse_boot_argn ("armcpu-spi-ipi", &spiIpi, sizeof (spiIpi));
   gSpiIpi = spiIpi == 1;
+  unsigned redistIpi = 0;
+  PE_parse_boot_argn ("armcpu-redist-ipi", &redistIpi, sizeof (redistIpi));
+  gRedistIpi = redistIpi == 1;
+  armcpu_redist_ipi_enabled = gRedistIpi;
   unsigned diagnostic = 0;
   PE_parse_boot_argn("armcpu-diagnostics", &diagnostic, sizeof(diagnostic));
   diagnosePower=diagnostic==1;
@@ -722,9 +746,10 @@ void ArmCpu::startThread (void *argument, wait_result_t)
   processor_start (self->machProcessor);
   // Once every secondary core has started, the scheduler sets up its cluster edges (Edge migration and steal rules).
   static uint32_t started = 0;
-  // armcpu-edge=0 leaves the Edge matrix all-disallowed (no thread moves between clusters). On iPadOS 27 the matrix fails the scheduler's
-  // own consistency check, which the kernel now reports instead of asserting.
-  unsigned edge = 0;
+  // Complete the scheduler's CPU-registration lifecycle by default. The
+  // board carries the checked E/P edge matrix; the diagnostic override 0
+  // intentionally retains startup scheduling and is incompatible with sleep.
+  unsigned edge = 1;
   PE_parse_boot_argn ("armcpu-edge", &edge, sizeof (edge));
   if (__atomic_add_fetch (&started, 1U, __ATOMIC_ACQ_REL) + 1 == ml_get_topology_info ()->num_cpus && edge != 0) {
     ml_cpu_init_completed ();
@@ -746,30 +771,30 @@ void ArmCpu::startSecondary (void)
 void ArmCpu::initCPU (bool boot)
 {
   if (secondary) {
-    if (!boot) { panic ("ArmCpu: secondary resume is unsupported"); }
+    if (!boot && !(native_marble_cpu_sleep_ready && native_marble_cpu_sleep_ready())) { panic ("ArmCpu: secondary resume is unsupported"); }
     armcpu_smp_step[logicalId] = 5;
     uint64_t mpidr;
     __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
     armcpu_smp_seen_mpidr[logicalId] = static_cast<uint32_t> (mpidr);
     // A failure is recorded and the core parked (rather than a panic that hides the other cores' state).
     if ((mpidr & 0xffff) != (affinity & 0xffff)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
-    if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
+    if (boot && !gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
     armcpu_smp_step[logicalId] = 6;
     enableGic ();
     if (gSpiIpi) { spiIpiConfigure (gDist, logicalId, affinity); }
     // The shared IOCPUInterruptController blocks registrations until every core is enabled, so the secondary cores
     // install their handler directly. ml_install_interrupt_handler() records it in the calling core's cpu_data.
-    ml_install_interrupt_handler (this, static_cast<int> (logicalId), this, reinterpret_cast<IOInterruptHandler> (&ArmCpu::dispatch), nullptr);
+    if(boot)ml_install_interrupt_handler (this, static_cast<int> (logicalId), this, reinterpret_cast<IOInterruptHandler> (&ArmCpu::dispatch), nullptr);
     enableCPUTimeBase (true);
     setCPUState (kIOCPUStateRunning);
     armcpu_smp_step[logicalId] = 7;
-    armcpu_smp_running = armcpu_smp_running + 1;
+    if(boot)armcpu_smp_running = armcpu_smp_running + 1;
     // XNU clears SIGPdisabled for a core the first time that core takes an IPI, and cpu_signal() silently skips a core until then; Apple's
     // CPU driver provokes it with a self-IPI from initCPU (osfmk/kern/machine.c, processor_up).
     if (gSelfIpi) { signalCPU (this); }
     return;
   }
-  if (!boot) { panic ("ArmCpu: secondary/resume CPU startup is unsupported"); }
+  if (!boot && !(native_marble_cpu_sleep_ready && native_marble_cpu_sleep_ready())) { panic ("ArmCpu: secondary/resume CPU startup is unsupported"); }
   if (skipGic) {
     // Explicit A/B hardware diagnostic: do not touch GIC MMIO or enable an
     // interrupt source. CPU registration still happens; the timer is left off.
@@ -921,7 +946,8 @@ void ArmCpu::signalCPU (IOCPU *target)
     uint64_t none = 0;
     __atomic_compare_exchange_n (&gCore[peer->logicalId & 7].sentAt, &none, before, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
   }
-  if (gSpiIpi) {
+  if (redistIpiSend (peer->logicalId & 7)) {
+  } else if (gSpiIpi) {
     spiIpiSend (gDist, peer->logicalId & 7);
   } else {
     __asm__ volatile ("dsb ishst; msr icc_sgi1r_el1, %0; isb" :: "r" (sgi) : "memory");
@@ -1052,6 +1078,7 @@ extern "C" __attribute__((used)) void armcpu_signal_mpidr (unsigned int physical
   uint64_t aff = physical;
   uint64_t sgi = ((aff & 0xff0000) << 16) | ((aff & 0xff00) << 8) | (1ULL << (aff & 0xff)) | (uint64_t(gIpiSgi) << 24);
   armcpu_ipi_sent = armcpu_ipi_sent + 1;
+  if (redistIpiSend (static_cast<uint32_t> (logical))) return;
   if (gSpiIpi) { spiIpiSend (gDist, static_cast<uint32_t> (logical)); return; }
   __asm__ volatile ("dsb ishst\n\tmsr icc_sgi1r_el1, %0\n\tisb" :: "r" (sgi) : "memory");
 }
@@ -1060,6 +1087,8 @@ extern "C" void armcpu_ipi_selftest (uint64_t aff)
 {
   uint64_t sgi = ((aff & 0xff00000000ULL) << 16) | ((aff & 0xff0000) << 16) | ((aff & 0xff00) << 8) | (1ULL << (aff & 0xff)) | (uint64_t(gIpiSgi) << 24);
   armcpu_ipi_selftest_sent = armcpu_ipi_selftest_sent + 1;
+  const int logical = ml_get_cpu_number (static_cast<unsigned> (aff));
+  if (logical >= 0 && redistIpiSend (static_cast<uint32_t> (logical))) return;
   if (gSpiIpi) { spiIpiSend (gDist, static_cast<uint32_t> ((aff >> 8) & 7)); return; }
   __asm__ volatile ("dsb ishst\n\tmsr icc_sgi1r_el1, %0\n\tisb" :: "r" (sgi) : "memory");
 }
@@ -1073,6 +1102,11 @@ void ArmCpu::enableCPUTimeBase (bool enabled)
 void ArmCpu::quiesceCPU (void)
 {
   armcpu_quiesce_calls=armcpu_quiesce_calls+1;
+  if(native_marble_cpu_sleep_ready && native_marble_cpu_sleep_ready()) {
+    // Retained sleep keeps the GIC CPU interface as the wake detector.
+    enableCPUTimeBase(false);
+    ml_arm_sleep();
+  }
   if(diagnosePower)panic("ArmCpu: unsupported quiesce requested before timer/GIC disable caller=%p halt=%u timer=%llu phase=%u",__builtin_return_address(0),armcpu_halt_calls,armcpu_timer_interrupts,armcpu_irq_phase);
   enableCPUTimeBase (false);
   uint64_t value = 0;
@@ -1082,6 +1116,12 @@ void ArmCpu::quiesceCPU (void)
 void ArmCpu::haltCPU (void)
 {
   armcpu_halt_calls=armcpu_halt_calls+1;
+  if(native_marble_cpu_sleep_ready && native_marble_cpu_sleep_ready()) {
+    // IOCPUSleepKernel targets remote CPUs here; processor_sleep then moves
+    // each target to its own idle thread and calls quiesceCPU on that CPU.
+    setCPUState(kIOCPUStateStopped);
+    return;
+  }
   quiesceCPU ();
   setCPUState (kIOCPUStateStopped);
   __asm__ volatile ("msr daifset, #15" ::: "memory");
@@ -1103,6 +1143,7 @@ static void cleanToMemory (const void *start, size_t length)
 
 kern_return_t ArmCpu::startCPU (vm_offset_t, vm_offset_t)
 {
+  if(native_marble_cpu_resume_request && native_marble_cpu_resume_request(logicalId))return KERN_SUCCESS;
   if (!secondary) { return KERN_NOT_SUPPORTED; }
   bool hvc = false;
   if (!psciConduit (&hvc)) { armcpu_smp_psci_rc[logicalId] = -1001; return KERN_NOT_SUPPORTED; }
@@ -1216,6 +1257,22 @@ extern "C" IOReturn armcpu_spi_mask (uint32_t intid, bool masked)
   write32 (gDist, (masked ? 0x180U : 0x100U) + (intid / 32) * 4, 1U << (intid % 32));
   __asm__ volatile ("dsb sy" ::: "memory");
   return kIOReturnSuccess;
+}
+
+extern "C" void armcpu_clear_virtual_timer_pending(void)
+{
+  const unsigned cpu = static_cast<unsigned>(cpu_number()) & 7;
+  uintptr_t frame = __atomic_load_n(&gIpiRedistributor[cpu], __ATOMIC_ACQUIRE);
+  if(frame) {write32(frame,0x280,1U<<27);__asm__ volatile("dsb sy":::"memory");}
+}
+
+extern "C" int armcpu_retained_standby(void)
+{
+  const unsigned conduit=armcpu_smp_conduit;
+  if(conduit!=1 && conduit!=2)return -1;
+  // PSCI CPU_SUSPEND, standby type and StateID 0 retain the calling context.
+  // Power-down states are supplied with a separate reset entry by platforms.
+  return static_cast<int32_t>(psciCall(conduit==2,0xc4000001ULL,0,0,0));
 }
 
 extern "C" uint64_t armcpu_spi_count (uint32_t intid)

@@ -1446,7 +1446,7 @@ def find_source(name, tree):
 BOOT_SOURCES = [
     'MarbleBootWatchdog.cpp', 'MarblePmgr.cpp', 'MarbleRtc.cpp', 'MarbleCpu.cpp', 'MarbleCpuPowerProfile.c',
     'MarbleSystemOS.c', 'MarbleMetal.c', 'MarbleUiPolicy.c', 'MarbleSetupPolicy.c',
-    'MarbleAppPublication.c', 'RootWatchdogPolicy.c', 'MarbleDisplay.cpp',
+    'MarbleAppPublication.c', 'RootWatchdogPolicy.c', 'MarbleDisplay.cpp', 'MarbleSurfaceClock.c',
     'MarbleScanout.cpp', 'MarbleNativePanel.cpp', 'MarblePanel.cpp',
     'MarbleBacklight.cpp', 'MarbleButtons.cpp', 'MarbleTouch.cpp',
     'MarbleHid18.cpp', 'NativeHomeInput.cpp', 'NativeResident.cpp',
@@ -1459,6 +1459,7 @@ BOOT_SOURCES = [
     'QcomRpmh.c', 'QcomSmem.c', 'QcomSmp2p.c', 'GeniI2c.c', 'MarbleBattmgr.c',
     'MarbleWifi.cpp', 'MarbleWifiNet.cpp', 'MarbleWifiRuntime.cpp',
     'MarbleWifiFirmware.c',
+    'MarbleBluetooth.cpp', 'MarbleBluetoothFirmware.c',
 ]
 STORAGE_SOURCES = ['MarbleRootDisk.cpp', 'MarbleUfs.cpp', 'MarbleVirtualStorage.cpp']
 GPU_SOURCES = ['MarbleGpu.cpp', 'MarbleGmu.cpp', 'MarbleAdreno.cpp',
@@ -1466,6 +1467,9 @@ GPU_SOURCES = ['MarbleGpu.cpp', 'MarbleGmu.cpp', 'MarbleAdreno.cpp',
 
 # Explicit component sources, mirroring the ios18 family manifests.
 BOOT_COMPONENT_SOURCES = [
+    *[str(ROOT / 'ios27/sources/QcaBluetooth' / name) for name in (
+        'src/qbt_core.c', 'src/qbt_linux.c', 'src/qbt_geni.c',
+        'src/qbt_transport.c', 'out/linux/btqca.c')],
     'drivers/SoftwareAES/NativeAES.cpp',
     'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',
     'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',
@@ -1536,6 +1540,12 @@ FAMILY_ADAPTERS = {'marble-boot': [], 'marble-storage': [],
                    'marble-gpu': []}
 # Per-source extra compiler arguments (forced includes, defines).
 SOURCE_FLAGS = {
+    **{name: ['-I' + str(ROOT / 'ios27/sources/QcaBluetooth' / directory)
+               for directory in ('include', 'src', 'shim', 'out/linux')]
+       for name in ('qbt_core.c', 'qbt_linux.c', 'qbt_geni.c', 'qbt_transport.c')},
+    'btqca.c': ['-Wno-sign-compare', *['-I' + str(ROOT / 'ios27/sources/QcaBluetooth' / directory) for directory in ('include', 'src', 'shim', 'out/linux')]],
+    'MarbleBluetooth.cpp': ['-I' + str(ROOT / 'ios27/sources/QcaBluetooth/include'),
+                            '-I' + str(DEFAULT_TREE / 'kits/ArmSmmu4K')],
     'NativeUfs.cpp': ['-include', str(ROOT / 'package/ios27/UfsTicksShim.h')],
     # iOS27 keeps the Darwin26 AES ABI: getAlgorithmName lives on
     # IOCryptoAccelerator (PAC 0x6497), not on IOAESAccelerator itself.
@@ -2030,6 +2040,9 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
     generated = out / 'generated'
     generated_sources = []
     if family == 'marble-boot':
+        subprocess.run(
+            [sys.executable, str(ROOT / 'ios27/sources/QcaBluetooth/tools/prepare-linux.py')],
+            check=True)
         stage_hid(include)
     if family == 'marble-storage':
         try:

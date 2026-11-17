@@ -126,6 +126,15 @@ extern "C" bool native_resident_prepare(void)
   return return_stub!=0;
 }
 
+// A real host input command can wake retained system sleep. Bulk diagnostic
+// reads use the firmware channel and do not set this kernel mailbox.
+extern "C" bool native_resident_wake_requested(void)
+{
+  if(!usb_host || !usb_kernel)return false;
+  refreshUsbHost();
+  return usb_host->Sequence!=usb_kernel->Completed && usb_host->Command!=0;
+}
+
 static void usbControlWorker(void *, wait_result_t)
 {
   uint64_t activeUntil=0;
@@ -170,7 +179,7 @@ static void usbControlWorker(void *, wait_result_t)
       usb_kernel->Completed=sequence;
       publishUsbKernel();
     }
-    IOSleep(mach_absolute_time()<activeUntil ? 1 : 16);
+    IOSleep(mach_absolute_time()<activeUntil ? 1 : 100);
   }
 }
 

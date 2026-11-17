@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <execinfo.h>
 
 extern xpc_connection_t marble_system_create_service(const char *, dispatch_queue_t, uint64_t)
     __asm__("_xpc_connection_create_mach_service");
@@ -17,6 +18,11 @@ extern xpc_connection_t marble_system_create_service(const char *, dispatch_queu
  * attempts on that name, and keep the caller's queue, flags and return value.
  */
 volatile uint64_t marble_audio_retry_stats[2][4];
+/* Retain the first registrations, including the registration that owns the
+ * receive right. Addresses identify the native callers without retaining
+ * messages or accessory data. Each row is written by one registration. */
+volatile uint64_t marble_audio_listener_trace_count[2];
+volatile uint64_t marble_audio_listener_traces[2][8][16];
 static pthread_mutex_t retry_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t clock_once = PTHREAD_ONCE_INIT;
 static mach_timebase_info_data_t clock_ratio;
@@ -49,6 +55,14 @@ static xpc_connection_t marble_audio_create_service(const char *name, dispatch_q
 {
     int slot = service_slot(name, flags);
     if (slot >= 0) {
+        uint64_t attempt = __atomic_fetch_add(&marble_audio_listener_trace_count[slot], 1, __ATOMIC_RELAXED);
+        if (attempt < 8) {
+            void *frames[15];
+            int count = backtrace(frames, 15);
+            for (int index = 0; index < count; ++index)
+                marble_audio_listener_traces[slot][attempt][index + 1] = (uintptr_t)frames[index];
+            __atomic_store_n(&marble_audio_listener_traces[slot][attempt][0], (uint64_t)count, __ATOMIC_RELEASE);
+        }
         uint64_t began = clock_ns();
         uint64_t deadline = reserve_attempt((unsigned)slot, began);
         for (;;) {

@@ -192,7 +192,7 @@ def merge_launchd_cache(source, daemons, destination, job_environment=None, job_
             raise ValueError(f'launchd environment values for {label} must be strings')
         matches[0].setdefault('EnvironmentVariables', {}).update(environment)
     fields = {'UserName': str, 'EnableTransactions': bool, 'EnablePressuredExit': bool,
-              'ThrottleInterval': int}
+              'ThrottleInterval': int, 'StandardOutPath': str, 'StandardErrorPath': str, 'Program': str}
     for label, changes in (job_overrides or {}).items():
         matches = [jobs[key] for key, job in original['LaunchDaemons'].items() if job.get('Label') == label]
         if len(matches) != 1:
@@ -204,6 +204,9 @@ def merge_launchd_cache(source, daemons, destination, job_environment=None, job_
                 raise ValueError(f'invalid {key} for OS launchd job {label}')
             if key == 'UserName' and not re.fullmatch('[a-z_][a-z0-9_-]*', value):
                 raise ValueError('invalid launchd user for ' + label)
+            if key in ('StandardOutPath', 'StandardErrorPath', 'Program') and (
+                    not Path(value).is_absolute() or '\0' in value or '..' in Path(value).parts):
+                raise ValueError('invalid launchd log path for ' + label)
         matches[0].update(changes)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # This dictionary is consumed by launchd's private cached-plist parser.

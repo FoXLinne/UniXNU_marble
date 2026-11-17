@@ -38,6 +38,8 @@ uint32_t native_marble_wifi_bhi[16],native_marble_wifi_pci[8];
 void marble_wifi_wake(void);
 void marble_wifi_command_wake(void);
 }
+static unsigned displayRefresh;
+static unsigned displayOnState=1;
 namespace {
 constexpr unsigned kArenaBlocks=16384;
 #include "MarbleWifiArena.inc"
@@ -251,8 +253,11 @@ extern "C" void marble_wifi_runtime(volatile uint32_t *bar,size_t bytes,volatile
         nw_wifi_status worker{}; nw_wifi_status_get(&worker);
         if (traceTransition && nowMs()-stageBegan>=100)
             native_wifi_logf(4,"wifi: slow runtime status ms=%llu",nowMs()-stageBegan);
-        // Associated links keep 1 s telemetry; idle radios rely on timers and MSI wakeups.
-        const unsigned idleMs=worker.state==NW_STA_UP ? 1000 : 5000;
+        // Packet processing remains MSI driven. A blank display lowers the
+        // telemetry cadence; display wake publishes link state immediately.
+        const bool displayOn=__atomic_load_n(&displayOnState,__ATOMIC_ACQUIRE)!=0;
+        const unsigned idleMs=worker.state==NW_STA_UP && displayOn ? 1000 : 5000;
+        if(__atomic_exchange_n(&displayRefresh,0u,__ATOMIC_ACQ_REL)) {nextReport=0;nextRegistryReport=0;}
         if (nowMs()>=nextReport) {
             stageBegan=traceTransition ? nowMs() : 0;
             nw_wifi_link_info link{}; nw_wifi_link_info_get(&link);
@@ -288,4 +293,12 @@ extern "C" void marble_wifi_runtime(volatile uint32_t *bar,size_t bytes,volatile
             } slice=nowNs();}
         else if (nowNs()-slice>=2000000) {thread_yield_to_preemption(); slice=nowNs();}
     }
+}
+
+extern "C" void native_marble_wifi_display_power(bool on)
+{
+    __atomic_store_n(&displayOnState,on?1u:0u,__ATOMIC_RELEASE);
+    if(!on)return;
+    __atomic_store_n(&displayRefresh,1u,__ATOMIC_RELEASE);
+    wakeWorker(true);
 }

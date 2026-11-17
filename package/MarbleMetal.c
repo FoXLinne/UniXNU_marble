@@ -52,6 +52,8 @@ volatile int native_gpu_addon3_stage = 0;
 volatile int native_gpu_addon3_status = -1;
 volatile int marble_haptics_overlay_stage[2];
 volatile int marble_haptics_overlay_status[2];
+volatile int marble_bluetooth_overlay_stage[2];
+volatile int marble_bluetooth_overlay_status[2];
 static void
 native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const char *source, size_t source_size,
     const char *point, size_t point_size, const char *visible, const char *own, volatile int *stage, volatile int *status)
@@ -362,6 +364,23 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
         "/System/Library/EventTimingProfiles/D84.Default.plist",
         &native_gpu_addon3_stage, &native_gpu_addon3_status);
     printf("MarbleMetal: event timing mount=%d/%d\n", native_gpu_addon3_stage, native_gpu_addon3_status);
+    uint32_t bluetooth = 0;
+    PE_parse_boot_argn("bluetooth", &bluetooth, sizeof(bluetooth));
+    if (bluetooth == 1) {
+        static const char library[] = "/private/var/ngpu/bluetooth-lib";
+        static const char binaries[] = "/private/var/ngpu/bluetooth-bin";
+        native_gpu_addon_mount(process, scratch, 0x400, library, sizeof(library),
+            "/usr/lib", sizeof("/usr/lib"), "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib",
+            &marble_bluetooth_overlay_stage[0], &marble_bluetooth_overlay_status[0]);
+        if (marble_bluetooth_overlay_status[0]) return marble_bluetooth_overlay_status[0];
+        native_gpu_addon_mount(process, scratch, 0x400, binaries, sizeof(binaries),
+            "/usr/sbin", sizeof("/usr/sbin"), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime",
+            &marble_bluetooth_overlay_stage[1], &marble_bluetooth_overlay_status[1]);
+        printf("MarbleBluetooth: library=%d/%d services=%d/%d\n",
+            marble_bluetooth_overlay_stage[0], marble_bluetooth_overlay_status[0],
+            marble_bluetooth_overlay_stage[1], marble_bluetooth_overlay_status[1]);
+        if (marble_bluetooth_overlay_status[1]) return marble_bluetooth_overlay_status[1];
+    }
     uint32_t appsync = 0;
     PE_parse_boot_argn("appsync", &appsync, sizeof(appsync));
     if (appsync == 1) {
@@ -413,7 +432,11 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     uint32_t haptics = 0;
     PE_parse_boot_argn("marble-haptics", &haptics, sizeof(haptics));
     if (haptics >= 2) {
+#ifdef MARBLE_IOS27
+        static const char hal[] = "/private/var/ngpu/marble-hal";
+#else
         static const char hal[] = "/private/var/ngpu/haptics-hal";
+#endif
         static const char tunings[] = "/private/var/ngpu/haptics-tunings";
         native_gpu_addon_mount(process, scratch, 0x400, hal, sizeof(hal),
             "/System/Library/Audio/Plug-Ins/HAL", sizeof("/System/Library/Audio/Plug-Ins/HAL"),

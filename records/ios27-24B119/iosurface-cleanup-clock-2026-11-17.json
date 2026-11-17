@@ -1,0 +1,28 @@
+{
+  "version": "v74",
+  "status": "native kernel linked and candidate packaged; boot observation in progress",
+  "evidence": "outputs/UniXNU_marble/ios27_24B119/device-20261117/bluetooth-v73/frozen-springboard-kernel-frames.json",
+  "wait": "IOSurface cleanup queue reaches 128 entries",
+  "cause": "cleanup deadline uses mach_absolute_time while budget check uses mach_continuous_time",
+  "source_files": {
+    "package/MarbleSurfaceClock.c": "f7f856cd5c3a5c415be3bdebaab8432d456159caf91a6edba622a8683b773036",
+    "scripts/ios27_prelink.py": "b7c82f3279710c3cc2c31deb6805bcd1d9907adfdbb3eb4a422776015a7e69c5",
+    "scripts/patch_ios27_surface_clock.py": "187c8845c6bc05ee77a0a4e4764b260be1e7dfeb62128915ccb8bd121c48519e",
+    "scripts/build_ios27_drivers.py": "922a71af7c58a92e438f3e081658136eeeda57795cdce48a3377affbc20ca390",
+    "scripts/tests/check_marble_surface_clock.py": "e8db88e8911fbe8b8cd56b31144eba2238b1e56da4ec01467fd0aa18fdd76d6f"
+  },
+  "host_check": "sleep offsets of 0, 1 second and 1 hour preserve the 125ms budget; 128 queued items progress; overflow saturates",
+  "kernel": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/phone-package/kernel.bluetooth-v74-panic.macho",
+  "kernel_sha256": "c826889e7675931f25da627d416365d6258f5b0b3ea04ddc90eed08bd12a6100",
+  "candidate": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/candidate-bluetooth-v74/candidate.json",
+  "call_site": {
+    "site": "0xfffffff009bf59e4",
+    "original_callee": "0xfffffff009c0d534",
+    "native_symbol": "_native_marble_iosurface_cleanup_deadline",
+    "target": "0xfffffff00a9b0574",
+    "original_instruction": "0x94005ed4",
+    "patched_instruction": "0x9436eae4",
+    "budget_ms": 125,
+    "clock": "mach_continuous_time"
+  }
+}

@@ -22,6 +22,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--candidate', required=True, type=Path)
 parser.add_argument('--output', required=True, type=Path)
 parser.add_argument('--attach', action='store_true', help='Attach to the same candidate already running on RootStage')
+parser.add_argument('--poll-interval', type=int, default=2, choices=range(1,61), help='Seconds between USB status observations; local requests interrupt the wait')
 parser.add_argument('--context-process', action='append', default=[], help='Process name prefix for live thread capture')
 parser.add_argument('--max-context-threads', type=int, default=24, choices=range(1,129), help='Maximum threads per live process capture')
 args = parser.parse_args()
@@ -119,6 +120,12 @@ def bootloader():
 
 booted_here = False if args.attach else bootloader()
 if booted_here:
+    capacity = subprocess.run(['fastboot', '-s', '556fdfe', 'getvar', 'max-download-size'],
+                              check=True, capture_output=True, text=True, timeout=5)
+    match = re.search(r'max-download-size:\s*(0x[0-9a-fA-F]+|[0-9]+)',
+                      capacity.stdout + capacity.stderr)
+    if match is None or Path(candidate['image']).stat().st_size > int(match[1], 0):
+        raise ValueError('Candidate exceeds the connected fastboot download capacity')
     subprocess.run(['fastboot', '-s', '556fdfe', 'boot', candidate['image']], check=True, timeout=30)
 else:
     if not args.attach:
@@ -347,6 +354,21 @@ try:
                                 results.append({'command':'reboot-bootloader','reply':channel.command('reboot-bootloader')})
                                 record('memory-response.json',results)
                                 raise RuntimeError('Firmware reboot requested through live memory session')
+                            if operation.get('command')=='capture-processes':
+                                from capture_ios18_resident import capture_init, capture_processes
+                                selected=operation['processes']
+                                limit=int(operation.get('max_threads',32))
+                                if not 1<=limit<=128:raise ValueError('Context thread limit outside 1..128')
+                                layout=json.loads((Path(candidate['kernel']).parents[1]/'kernel.layout.json').read_text())
+                                destination=args.output/f'requested-{time.time_ns()}'
+                                destination.mkdir()
+                                for process in capture_processes(memory,kernel_symbols,layout['proc']):
+                                    if process['name'].startswith(tuple(selected)):
+                                        context=capture_init(memory,kernel_symbols,layout,lambda value:hex(value),destination,
+                                            proc=int(process['address'],16),label=process['name'],max_threads=limit)
+                                        (destination/(process['name']+'-live-context.json')).write_text(json.dumps(context,indent=2)+'\n')
+                                results.append({'command':'capture-processes','output':str(destination)})
+                                continue
                             name=operation['name']
                             if not re.fullmatch(r'[A-Za-z0-9_.-]+',name):raise ValueError('Invalid memory capture file name')
                             try:
@@ -524,13 +546,15 @@ try:
                                     if operation.get('command') == 'capture-processes':
                                         from capture_ios18_resident import capture_init, capture_processes
                                         selected=operation['processes']
+                                        requested_threads=int(operation.get('max_threads',32))
+                                        if not 1<=requested_threads<=128:raise ValueError('Context thread limit outside 1..128')
                                         destination=args.output/f'requested-{time.time_ns()}'
                                         destination.mkdir()
                                         for process in capture_processes(memory,kernel_symbols,layout['proc']):
                                             if process['name'].startswith(tuple(selected)):
                                                 try:
                                                     context=capture_init(memory,kernel_symbols,layout,lambda value:hex(value),
-                                                        destination,proc=int(process['address'],16),label=process['name'],max_threads=32)
+                                                        destination,proc=int(process['address'],16),label=process['name'],max_threads=requested_threads)
                                                     (destination/(process['name']+'-live-context.json')).write_text(json.dumps(context,indent=2)+'\n')
                                                 except (KeyError,ValueError,RuntimeError,IOError) as error:
                                                     (destination/(process['name']+'-context-error.json')).write_text(json.dumps({'error':str(error)},indent=2)+'\n')
@@ -542,7 +566,7 @@ try:
                                     try:
                                         if operation.get('command') in ('device-logs', 'device-registration-status'):
                                             results.append(request_device_logs(operation)); continue
-                                        address=int(operation['address'],16)
+                                        address=kernel_symbols[operation['symbol']] if 'symbol' in operation else int(operation['address'],16)
                                         length=int(operation['size'])
                                         if not 0 < length <= 1<<20:raise ValueError('Memory read length outside 1..1048576')
                                         if 'pid' in operation:
@@ -573,7 +597,13 @@ try:
 
             if index == 0 and state.get('phase') == 'firmware':
                 print('continue', channel.command('continue'), flush=True)
-            time.sleep(2)
+            # File checks run on the host. An idle phone receives one status
+            # observation per interval; an explicit request gets prompt service.
+            deadline=time.monotonic()+args.poll_interval
+            while time.monotonic()<deadline:
+                if any((args.output/name).exists() for name in
+                       ('ui-request.json','memory-request.json','context-request.json','observer-stop-request')):break
+                time.sleep(min(1,max(0,deadline-time.monotonic())))
         except OSError as error:
             if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                 raise

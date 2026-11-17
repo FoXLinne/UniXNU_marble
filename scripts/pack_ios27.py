@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -114,6 +115,9 @@ def main():
     parser.add_argument('--identity-from-adt', type=Path, help='Preserved installation ADT supplying the platform seed')
     parser.add_argument('--hold-rootstage', action='store_true', help='Hold once for firmware-side debugging before XNU')
     parser.add_argument('--resident-usb', action='store_true', help='Reserve affinity 0x100 for the firmware USB diagnostic worker')
+    parser.add_argument('--retained-sleep', action='store_true', help='Enable the native retained CPU suspend/resume path')
+    parser.add_argument('--ram-boot-limit', type=int, help='Fastboot max-download-size for a temporary RAM boot')
+    parser.add_argument('--boot-arg', action='append', default=[], help='Override one board key=value boot argument')
     args = parser.parse_args()
     root, out = args.root.resolve(), args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -147,6 +151,15 @@ def main():
         raise ValueError('Runtime addon exceeds the selected loader capacity')
     metadata = seed_metadata(args.data_seed.resolve())
     arguments = ' '.join(board['payload']['kernel_args'])
+    for value in args.boot_arg:
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+=[A-Za-z0-9_,.:-]+', value):
+            raise ValueError('Boot argument override requires a key=value token')
+        key = value.split('=', 1)[0] + '='
+        arguments = ' '.join(token for token in arguments.split() if not token.startswith(key))
+        arguments += ' ' + value
+    if args.retained_sleep:
+        arguments += ' marble-sleep=1'
+        board['adt']['defaults']['u32']['sleep-disabled'] = 0
     if args.resident_usb:
         arguments = arguments.replace('rootstage-runtime-usb=0', 'rootstage-runtime-usb=3')
     if 'cpus=8' not in arguments.split():
@@ -207,6 +220,12 @@ def main():
     apple = original_apple_adt(root, profile)
     apple_product = next(node[0] for node in apple[1] if node[0]['name'] == b'product\0')
     product = next(node[0] for node in tree[1] if node[0]['name'] == b'product\0')
+    # MobileGestalt maps this opaque identifier to its native product enum.
+    # VirtualAudio uses that enum to construct the target OS routing database
+    # and actuator settings independently of the advertised UI geometry.
+    if len(apple_product.get('product-id', b'')) != 20:
+        raise ValueError('Target Apple device tree requires its native product-id')
+    product['product-id'] = apple_product['product-id']
     for key in ('product-name', 'product-description', 'artwork-device-idiom', 'artwork-device-subtype',
                 'artwork-scale-factor', 'artwork-display-gamut', 'compatible-device-fallback', 'thin-bezel'):
         if key in apple_product:
@@ -250,6 +269,11 @@ def main():
                 'closed-loop': struct.pack('<I', 1)}, [])
     product_node = next(node for node in tree[1] if node[0]['name'] == b'product\0')
     product_node[1].append(haptics)
+    arm_io = next(node for node in tree[1] if node[0]['name'] == b'arm-io\0')
+    arm_io[1].append(({'name': b'bluetooth\0', 'device_type': b'bluetooth\0',
+                      'compatible': b'qcom,wcn6855-bt\0',
+                      'transport-encoding': struct.pack('<I', 1),
+                      'transport-speed': struct.pack('<I', 3000000)}, []))
     hashed = 0xcbf29ce484222325
     seed = int(identity, 16)
     for shift in range(0, 64, 8):
@@ -308,9 +332,15 @@ def main():
     body = b''.join(struct.pack('<16sII', name.encode(), len(data), 0) + data + bytes(-len(data) % 16)
                     for name, data in blobs) + bytes(24)
     boot = pack_boot_image(out, platform, struct.pack('<II', 0x50554e58, len(body)) + body, 'marble_ios27_temporary_boot.img')
-    if boot.stat().st_size > board['package']['boot_partition_bytes']:
+    capacity = args.ram_boot_limit or board['package']['boot_partition_bytes']
+    if not 0 < capacity <= 0xffffffff:
+        raise ValueError('Boot image capacity requires a positive 32-bit byte count')
+    if boot.stat().st_size > capacity:
         raise ValueError('Candidate boot image exceeds the board boot-image capacity')
     report = {'target': 'ios-27.2-24B119', 'image': str(boot), 'image_sha256': digest(boot),
+              'delivery': 'fastboot-boot' if args.ram_boot_limit else 'boot-partition',
+              'image_capacity_bytes': capacity,
+              'boot_argument_overrides': args.boot_arg,
               'kernel': str(kernel), 'kernel_sha256': digest(kernel), 'boot_args': arguments,
               'usb_owner': 'firmware-resident' if args.resident_usb else 'kernel',
               'enabled_cpu_affinities': affinities,

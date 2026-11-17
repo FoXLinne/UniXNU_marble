@@ -5,6 +5,7 @@ uefi-sheng
 
 /build/
 /out/
+/outputs/
 /dist/
 *.pyc
 .DS_Store

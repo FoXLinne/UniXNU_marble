@@ -1,0 +1,30 @@
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -6452,13 +6452,11 @@
+ 	/*
+ 	 * sheng: no performance controller moves thread groups, so the two edges between the E and the P cluster stay as set here.
+ 	 *
+-	 * P -> E is closed for every bucket. The A510 cores run at a fraction of the P cores' speed and nothing raises their clock
+-	 * for a frame, so fixed priority, UI and user-initiated threads wait for (or preempt lower work on) a P core. An edge has
+-	 * to be at least as open for a higher bucket as for a lower one (sched_edge_config_verify; the steal search stops at the
+-	 * first closed bucket), so default threads stay on P as well. Opening P -> E for utility and background alone would fail
+-	 * that rule and would move nothing: those buckets prefer the E cluster (sched_edge_default_preferred_pset), placement starts
+-	 * at the preferred pset (sched_edge_migrate_candidate), so a P run queue holds no utility or background thread that
+-	 * prefers P, and an idle E core takes back the ones that prefer E through the foreign rebalance, which needs no open edge.
++	 * Marble boots on an E core. P-preferred fixed-priority kernel threads must
++	 * remain eligible there while suspend offlines the P cluster. A closed
++	 * P -> E edge stranded the runnable PM workloop in processor_doshutdown,
++	 * after all secondary CPUs had parked. Weighted spill retains P preference
++	 * under load and supplies an eligible E fallback for every QoS bucket.
+ 	 *
+ 	 * E -> P lets a P core that goes idle take utility and background threads queued behind a full E cluster. Stealing is
+ 	 * open for every bucket; with the weight of a weighted spill a steal needs more runnable threads than E cores. Migration is
+@@ -6466,7 +6464,7 @@
+ 	 * (scr_incoming_migration_allowed), and no thread group prefers E for it (sched_edge_default_preferred_pset).
+ 	 */
+ 	/* P -> E */
+-	edge_config_defaults[PSET_AMP_P][PSET_AMP_E] = no_spill;
++	edge_config_defaults[PSET_AMP_P][PSET_AMP_E] = weighted_spill;
+ 	/* E -> P */
+ 	edge_config_defaults[PSET_AMP_E][PSET_AMP_P] = (sched_clutch_edge){.sce_migration_weight = weighted_spill.sce_migration_weight, .sce_migration_allowed = 0, .sce_steal_allowed = 1};
+ #if HAS_MCORE

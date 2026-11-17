@@ -96,11 +96,17 @@ static int marble_copy_activity_log(void **bytes, size_t *length)
                         if (error) { failure = error; dispatch_semaphore_signal(done); return false; }
                         if (!entry || entry->type != OS_ACTIVITY_STREAM_TYPE_LOG_MESSAGE || !entry->proc_imagepath) return true;
                         const char *name = strrchr(entry->proc_imagepath, '/'); name = name ? name + 1 : entry->proc_imagepath;
-                        if (strcmp(name, "Alook") && strncmp(name, "com.apple.WebKit", 16) &&
+                        bool launcher = !strcmp(name, "launchd") || !strcmp(name, "xpcproxy");
+                        if (!launcher && strcmp(name, "BlueTool") && strcmp(name, "bluetoothd") && strcmp(name, "bluetoothuserd") &&
+                            strcmp(name, "Preferences") && strcmp(name, "deviceaccessd") && strcmp(name, "containermanagerd") && strcmp(name, "Alook") && strncmp(name, "com.apple.WebKit", 16) &&
                             strcmp(name, "wifid") && strcmp(name, "runningboardd") && strcmp(name, "audiomxd") &&
                             strcmp(name, "SpringBoard") && strcmp(name, "backboardd") && strcmp(name, "lsd") &&
-                            strcmp(name, "trustd") && strcmp(name, "nehelper") && strcmp(name, "pkd") && strcmp(name, "marble-debug")) return true;
+                            strcmp(name, "powerd") && strcmp(name, "dasd") && strcmp(name, "trustd") && strcmp(name, "nehelper") && strcmp(name, "pkd") && strcmp(name, "marble-debug")) return true;
                         char *message = format(entry->log_message);
+                        if (message && launcher && !strstr(message, "BlueTool") &&
+                            !strstr(message, "bluetoothd") && !strstr(message, "bluetoothuserd")) {
+                            free(message); return true;
+                        }
                         if (message) { uint64_t timestamp; memcpy(&timestamp, entry->log_message + 8, sizeof(timestamp)); [text appendFormat:@"%llu %s[%d]: %s\n", (unsigned long long)timestamp, name, entry->pid, message]; free(message); count++; }
                         if (count >= 10000 || text.length >= (2u << 20)) { accepting = false; dispatch_semaphore_signal(done); return false; }
                     }
@@ -193,4 +199,76 @@ int marble_copy_boot_network_log(void **bytes, size_t *length)
         *bytes = copy; *length = size;
     }
     return 0;
+}
+
+/* Read the native idle-lock preferences and Darwin notifications on demand.
+ * The endpoint creates no assertions and schedules no background timers. */
+#include <notify.h>
+int marble_copy_power_status(void **bytes, size_t *length)
+{
+    @autoreleasepool {
+        NSMutableDictionary *result=[NSMutableDictionary dictionary];
+        result[@"sample_time"]=@([[NSDate date] timeIntervalSince1970]);
+        NSMutableDictionary *preferences=[NSMutableDictionary dictionary];
+        for(NSString *domain in @[@"com.apple.springboard",@"com.apple.backboardd",@".GlobalPreferences",@"com.apple.powerd"]) {
+            NSString *path=[@"/var/mobile/Library/Preferences" stringByAppendingPathComponent:[domain stringByAppendingString:@".plist"]];
+            NSDictionary *values=[NSDictionary dictionaryWithContentsOfFile:path];
+            NSMutableDictionary *selected=[NSMutableDictionary dictionary];
+            for(NSString *key in values) {
+                NSString *lower=key.lowercaseString;
+                if([lower containsString:@"autolock"] || [lower containsString:@"autodim"] ||
+                   [lower containsString:@"idletimer"] || [lower containsString:@"sleep"])
+                    selected[key]=[values[key] description];
+            }
+            preferences[domain]=selected;
+        }
+        result[@"idle_preferences"]=preferences;
+        void *managed=dlopen("/System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration",RTLD_LAZY|RTLD_LOCAL);
+        Class cls=NSClassFromString(@"MCProfileConnection");
+        id connection=nil;
+        SEL shared=NSSelectorFromString(@"sharedConnection");
+        NSMethodSignature *factory=[cls methodSignatureForSelector:shared];
+        if(factory && factory.numberOfArguments==2 && factory.methodReturnType[0]=='@') {
+            NSInvocation *call=[NSInvocation invocationWithMethodSignature:factory];
+            call.target=cls;call.selector=shared;[call invoke];
+            __unsafe_unretained id value=nil;[call getReturnValue:&value];connection=value;
+        }
+        NSMutableDictionary *policy=[NSMutableDictionary dictionary];
+        for(NSString *name in @[@"autoLockTime",@"autoLockTimeMaximum",@"isAutoLockEnabled"]) {
+            SEL command=NSSelectorFromString(name);
+            NSMethodSignature *signature=[connection methodSignatureForSelector:command];
+            if(!signature || signature.numberOfArguments!=2)continue;
+            NSInvocation *call=[NSInvocation invocationWithMethodSignature:signature];
+            call.target=connection;call.selector=command;[call invoke];
+            const char *type=signature.methodReturnType;
+            if(!strcmp(type,"d")) {double value=0;[call getReturnValue:&value];policy[name]=@(value);}
+            else if(!strcmp(type,"f")) {float value=0;[call getReturnValue:&value];policy[name]=@(value);}
+            else if(strchr("qQiIlLBcC",type[0]) && signature.methodReturnLength<=8) {
+                uint64_t value=0;[call getReturnValue:&value];policy[name]=@(value);
+            }
+        }
+        result[@"managed_auto_lock"]=policy;
+        if(managed)dlclose(managed);
+        NSMutableDictionary *notifications=[NSMutableDictionary dictionary];
+        for(NSString *name in @[@"com.apple.springboard.lockstate",@"com.apple.springboard.hasBlankedScreen"]) {
+            int token=0;uint64_t state=0;
+            uint32_t status=notify_register_check(name.UTF8String,&token);
+            if(!status) {status=notify_get_state(token,&state);notify_cancel(token);}
+            notifications[name]=@{@"status":@(status),@"state":@(state)};
+        }
+        result[@"notifications"]=notifications;
+        void *kit=dlopen("/System/Library/Frameworks/IOKit.framework/IOKit",RTLD_LAZY|RTLD_LOCAL);
+        int (*assertions)(CFDictionaryRef *)=kit?dlsym(kit,"IOPMCopyAssertionsByProcess"):NULL;
+        if(assertions) {
+            CFDictionaryRef value=NULL;int status=assertions(&value);
+            result[@"assertion_status"]=@(status);
+            if(value) {result[@"assertions_by_process"]=[(__bridge NSDictionary *)value description];CFRelease(value);}
+        }
+        if(kit)dlclose(kit);
+        NSData *data=[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:NULL];
+        if(!data)return EIO;
+        void *copy=malloc(data.length+1);if(!copy)return ENOMEM;
+        memcpy(copy,data.bytes,data.length);((char *)copy)[data.length]=0;*bytes=copy;*length=data.length;
+        return 0;
+    }
 }

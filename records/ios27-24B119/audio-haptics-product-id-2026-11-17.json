@@ -1,0 +1,8 @@
+{
+  "evidence": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/device-20261117/audio-v65-001836/audio-probe-v65-final/haptics.json",
+  "native_product_enum": 2080700391,
+  "virtual_actuator": 106,
+  "before_product_enum": "0xffffffff",
+  "before_virtual_actuator": 0,
+  "device_result": "native product enum and VirtualAudio actuator publication repaired; system playback and haptic delivery remain under device observation"
+}

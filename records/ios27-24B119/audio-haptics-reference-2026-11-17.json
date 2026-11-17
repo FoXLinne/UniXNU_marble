@@ -1,0 +1,25 @@
+{
+  "date": "2026-11-17T00:19:35.482394+08:00",
+  "linux_mainline_revision": "aebb7274476403040d582c61478df8f4a7bf9cd3",
+  "linux_reference": {
+    "/tmp/marble-mainline-q6apm.c": "a5b553f09cd97c39673d7a6ab53f61d4b5a4e022c1c982ba0e131b98a14c2df6",
+    "/tmp/marble-mainline-q6apm-dai.c": "d1f22555fe80b545485fea3a13332934c65fbd401fae6cf92487fb3e12d616fa"
+  },
+  "device_references": "outputs/UniXNU_marble/audio-20261110/references.json",
+  "firmware_profile": "profiles/audio/aw88263-music.json",
+  "native_identity": {
+    "apple_device": "iPhone12,1",
+    "product_id": "4e9bbf98c3d9b4e58450eb4d7a2cc2a4464418cf",
+    "candidate_v64_product_enum": "0xffffffff",
+    "source": "pinned24B119 DeviceTree n104ap product node"
+  },
+  "upstream_update": {
+    "repositories": 85,
+    "record": "build/upstream/latest.json",
+    "mesa_transport": "official GitLab"
+  },
+  "changes": [
+    "preserve target OS native product-id during candidate packaging",
+    "audit candidate product-id against pinned target DeviceTree"
+  ]
+}

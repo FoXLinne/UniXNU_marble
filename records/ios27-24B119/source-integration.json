@@ -3,7 +3,7 @@
     "os": "iOS27.2",
     "build": "24B119"
   },
-  "generated": "2026-11-16T09:17:27.585675+08:00",
+  "generated": "2026-11-16T12:03:48.700672+08:00",
   "components": [
     {
       "name": "AdrenoMetal",
@@ -8403,46 +8403,109 @@
       "identity_source": "outputs/UniXNU_marble/ios27_24B119/gpu/source-build.json; existing staged Mesa source retained",
       "staged_sha256": "03963543c4c920aaa321da763203cdb344d364b912c07060c5f270476d238280",
       "files": 3885
+    },
+    {
+      "name": "ArmCpu",
+      "status": "staged",
+      "files": 4,
+      "repo": "work/UniXNU/drivers/ArmCpu",
+      "url": "https://github.com/UniXNU/ArmCpu.git",
+      "base_rev": "cb55d1e5f53808c85dfe97086875716f02bde9ed",
+      "new_rev": "cb55d1e5f53808c85dfe97086875716f02bde9ed",
+      "pending_rev": null,
+      "origin_base_rev": "16040839b17e55e01ab1ec0c2b0f73f431fd472b",
+      "branch": "main",
+      "scoped": false,
+      "staged_sha256": "b9d1c719f2bac740b22a3492ffba4ed0e8e8c394a27048ced1a787c179742c5a",
+      "counts": {
+        "merged_clean": 4,
+        "local_only": 0,
+        "upstream_added": 0,
+        "marble_removed": 0,
+        "upstream_removed_kept": 0,
+        "deleted_upstream": 0,
+        "conflicts": 0,
+        "manual_resolutions": 0,
+        "excluded_binary": 0,
+        "refreshed_copy": 0,
+        "excluded_meta": 1,
+        "stale_edits_dropped": 0
+      },
+      "detail": {
+        "merged_clean": [
+          "ArmCpu.cpp",
+          "Info.plist",
+          "LICENSE",
+          "README.md"
+        ],
+        "local_only": [],
+        "upstream_added": [],
+        "marble_removed": [],
+        "upstream_removed_kept": [],
+        "deleted_upstream": [],
+        "conflicts": [],
+        "manual_resolutions": [],
+        "excluded_binary": [],
+        "refreshed_copy": [],
+        "excluded_meta": [
+          "AGENTS.md"
+        ],
+        "stale_edits_dropped": []
+      },
+      "semantic_gaps": []
+    },
+    {
+      "name": "ArmDTPlatform",
+      "status": "staged",
+      "files": 4,
+      "repo": "work/UniXNU/drivers/ArmDTPlatform",
+      "url": "https://github.com/UniXNU/ArmDTPlatform.git",
+      "base_rev": "e8bd8d5de395c6cbc00d762c1bef57dbd15a448d",
+      "new_rev": "e8bd8d5de395c6cbc00d762c1bef57dbd15a448d",
+      "pending_rev": null,
+      "origin_base_rev": "417ff95d6a6e8607ddea9309ec45c3bfd4a67c60",
+      "branch": "main",
+      "scoped": false,
+      "staged_sha256": "6769edcc00256900f6a6e45efa829ca3f603ac71ccb69b52376e371b8fa6d4dc",
+      "counts": {
+        "merged_clean": 4,
+        "local_only": 0,
+        "upstream_added": 0,
+        "marble_removed": 0,
+        "upstream_removed_kept": 0,
+        "deleted_upstream": 0,
+        "conflicts": 0,
+        "manual_resolutions": 0,
+        "excluded_binary": 0,
+        "refreshed_copy": 0,
+        "excluded_meta": 1,
+        "stale_edits_dropped": 0
+      },
+      "detail": {
+        "merged_clean": [
+          "ArmDTPlatform.cpp",
+          "Info.plist",
+          "LICENSE",
+          "README.md"
+        ],
+        "local_only": [],
+        "upstream_added": [],
+        "marble_removed": [],
+        "upstream_removed_kept": [],
+        "deleted_upstream": [],
+        "conflicts": [],
+        "manual_resolutions": [],
+        "excluded_binary": [],
+        "refreshed_copy": [],
+        "excluded_meta": [
+          "AGENTS.md"
+        ],
+        "stale_edits_dropped": []
+      },
+      "semantic_gaps": []
     }
   ],
-  "semantic_gaps": [
-    {
-      "component": "metal2vulkan",
-      "path": "crates/metal2vulkan-runtime/src/buffer_texture.rs",
-      "kind": "text",
-      "hunks": 1
-    },
-    {
-      "component": "metal2vulkan",
-      "path": "crates/metal2vulkan-runtime/src/gpu_time.rs",
-      "kind": "text",
-      "hunks": 1
-    },
-    {
-      "component": "metal2vulkan",
-      "path": "crates/metal2vulkan-runtime/src/shader_cache/store.rs",
-      "kind": "text",
-      "hunks": 6
-    },
-    {
-      "component": "metal2vulkan",
-      "path": "crates/metal2vulkan-runtime/src/texture/heap_two_planes.rs",
-      "kind": "text",
-      "hunks": 1
-    },
-    {
-      "component": "metal2vulkan",
-      "path": "crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs",
-      "kind": "text",
-      "hunks": 1
-    },
-    {
-      "component": "metal2vulkan",
-      "path": "crates/metal2vulkan/src/cache/mod.rs",
-      "kind": "text",
-      "hunks": 1
-    }
-  ],
+  "semantic_gaps": [],
   "pin_changes": [
     {
       "component": "AdrenoMetal",
@@ -8468,6 +8531,6 @@
     }
   ],
   "status": "staged",
-  "components_with_gaps": 0,
-  "scope": "PiliPlus v49 runtime components; existing Mesa retained"
+  "components_with_gaps": [],
+  "scope": "CPU/platform scheduler and retained sleep; existing v49 GPU runtime provenance retained"
 }

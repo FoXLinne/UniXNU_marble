@@ -60,6 +60,7 @@ static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth)
 // contact began within 48 px of an edge with kIOHIDDigitizerEventFromEdgeTip (0x800), as the stock multitouch stack does.
 namespace edge {
 extern "C" {volatile uint32_t native_touch_dispatch_state[8];}
+extern "C" {volatile uint64_t native_touch_idle_clears[2];}
 #if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API && !__has_feature(ptrauth_calls)
 // Source-only bring-up without pointer authentication emits ordinary digitizer reports: a copied vtable of another family's ABI is never used.
 extern "C" {volatile uint32_t native_touch_hid_multi[3];}
@@ -427,6 +428,17 @@ class NativeMarbleTouchInput : public IOHIDDevice {
         if(count)native_marble_input_hid_begin();
         IOReturn result = buffer ? self->handleReport(buffer, kInputReportType, 0) : kIOReturnNoMemory;
         if(count)native_marble_input_hid_end(uint32_t(result));
+        if(!result && !count) {
+            // The lift packet carries the ended contacts. Follow it with the
+            // collection's zero contact count so native idle tracking closes
+            // the digitizer frame as well as each individual transducer.
+            uint8_t empty[62]={3};
+            for(unsigned slot=0;slot<10;++slot)empty[2+6*slot]=240+slot;
+            auto *ended=IOBufferMemoryDescriptor::withBytes(empty,sizeof(empty),kIODirectionNone);
+            result=ended?self->handleReport(ended,kInputReportType,0):kIOReturnNoMemory;
+            OSSafeReleaseNULL(ended);
+            ++edge::native_touch_idle_clears[result?1:0];
+        }
         if(!result)memcpy(self->previous,next,sizeof(next));
         OSSafeReleaseNULL(buffer);
         native_hid_input_observed(6, result);
