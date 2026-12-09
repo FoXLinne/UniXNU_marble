@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-12-10T01:20:00+08:00",
+  "updated_at": "2026-12-10T02:11:00+08:00",
   "device": "marble",
   "work_focus": "iOS 18.7.11 / 22H384 (NativeMetal V2)",
   "execution_state": {
@@ -1698,13 +1698,16 @@
   "ios18_native_metal_v2": {
     "baseline": "rootstage-bluetooth-connection-timing",
     "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/marble_temporary_boot.img",
-    "image_sha256": "3ec4125fa0a11234dbaf9cb7f9a36cc1ff77fc726a8cf6628a2fa05a4f6e6d47",
+    "image_sha256": "e9da3804976280088ce0ebb1c4f89fc4bc5117c70b1422669236fe0f35f759ad",
     "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/kernel/kernel.fileset.macho",
     "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
     "native_sha256": "4101556f40bbaf8492d8a7693b3c51357c6cebdfe7fdeefc15216f648a619c52",
     "gpu_addon": "outputs/UniXNU_marble/ios18-port/native-metal/userspace/metal.gpuaddon",
-    "gpu_addon_sha256": "5a533bd2154a7bb560474485210e148ebc019c0318f16a0ae59a642d33dd4f15",
-    "owner_trust_cache_sha256": "2406ddb8cd6c8f521f1014c6db2d40c77b3784ca78c3c26718d8d3884280693b",
+    "gpu_addon_sha256": "37e82e34cdc20bd56a2d169dec1661fde625bbb87c87b7ed90e7ea3cf0f499c4",
+    "owner_trust_cache_sha256": "19826496a8ebf5887e574d2874f774aff345b11c1a35f7403dca7f6187c398dd",
+    "seed_pack": "outputs/UniXNU_marble/ios18-port/native-metal/air-cache.nmpack",
+    "seed_pack_sha256": "4faa76203ed10c753418c23382eef3d147b8139fb62e07d87742f1da698f6c93",
+    "seed_pack_shaders": 3544,
     "adreno740_upstream": "fabdf173f4de125f4e5d09c961539658694e95f6",
     "native_metal_upstream": "e6fc48081f8ccf01c17d11fe4aabb98128549158",
     "native_metal_branch": "port/marble-a725-ios18",
@@ -1713,7 +1716,7 @@
       "kernel_log": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/capture/full_kernel.log",
       "screen_unlocked": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/capture/screen_unlocked.png"
     },
-    "result": "在 rootstage-bluetooth-connection-timing 基线上将 GPU 内核驱动同步至上游 Adreno740 fabdf17（ABI v2 SubmitManifest、GetSurfaceGen、只读共享状态页 STAT、默认开启 gpu-owned-coherent=1），并将用户态 Metal 完整替换为自研 NativeMetal V2（NativeAdrenoMetalV2，零 Vulkan/Turnip/metal2vulkan/LLVM，Adreno 725 0x07030002 寄存器/2 MiB GMEM/CCU 0x100000/无 UCHE GMEM 窗口/无隐式 fragcoord ij_linear/a7xx_gen1 OQ 适配 + iOS 18.7.11 _MTLDevice/PAC 封装）。真机验证 Adreno 725 初始化与一致性通过（dirty=64/64 enabled=1），首轮运行累计 12925 次 GPU 提交与 29073 次直扫呈现且零 GPU 故障与零拒绝；修复 air_cache mkdir_p 路径预检后次轮启动确认 /var 沙盒写入拒绝归零，桌面、高斯模糊、应用资源库、设置与 Safari 均由 NativeMetal 正常渲染。",
-    "native_metal_local_commit": "05ed286cd7cf648b1d2bd91a8432207759ec14f0"
+    "result": "NativeMetal V2 (NativeAdrenoMetalV2) 在 Adreno 725 (0x07030002) 与 iOS 18.7.11 (22H384) 上完成全链路持久化共享着色器缓存与预编译种子包集成：将 iOS 全部 uid 501/0 进程着色器缓存统一指向内核 metal-cache-access.patch 授权的持久化共享目录 /private/var/mobile/Library/Caches/org.unixnu.metal，同时离线预编译 100 个 iOS 18.7.11 界面与系统 metallib（3544 个 A725 .nmir3 着色器）打包为 10.69 MiB air-cache.nmpack 内置到 NativeAdrenoMetal.bundle（gpuaddon 57.76 MiB < 64 MiB UEFI 上限）。连续两次真机重启验证零着色器沙盒拒绝、零 GPU 提交拒绝、method 5 旧提交通道为 0，第二次启动实测 cameracaptured q=1 w=1 p=0 c=0、SpringBoard q=1 w=1 p=0 c=0、backboardd q=32 w=25 p=6 c=1（31/32 命中，命中率 96.9%）。",
+    "native_metal_local_commit": "663ce58cf2cc5601a02fcdeb00e2415c099b5f7e"
   }
 }

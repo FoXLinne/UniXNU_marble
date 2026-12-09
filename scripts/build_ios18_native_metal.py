@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build NativeAdrenoMetalV2 (NativeMetal) for marble (Adreno 725, iOS 18.7.11 / 22H384)."""
+import argparse
 import concurrent.futures
 import hashlib
 import json
@@ -262,6 +263,14 @@ def sign_4k(target: Path, identifier: str) -> str:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--seed-pack', type=Path, default=OUT_ROOT / 'air-cache.nmpack',
+        help='Optional NMAIRPK1 precompiled shader seed pack to bundle into NativeAdrenoMetal.bundle/air-cache.nmpack',
+    )
+    parser.add_argument('--no-seed-pack', action='store_true', help='Omit air-cache.nmpack from bundle')
+    args = parser.parse_args()
+
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     out_dir = OUT_ROOT / 'userspace'
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -343,6 +352,18 @@ def main():
         MinimumOSVersion='18.0',
     ), fmt=plistlib.FMT_XML))
 
+    seed_pack_info = None
+    if not args.no_seed_pack and args.seed_pack and args.seed_pack.is_file():
+        seed_dest = bundle / 'air-cache.nmpack'
+        shutil.copyfile(args.seed_pack, seed_dest)
+        seed_dest.chmod(0o644)
+        seed_pack_info = dict(
+            path=str(args.seed_pack),
+            bytes=seed_dest.stat().st_size,
+            sha256=sha(seed_dest),
+        )
+        print(f'Bundled seed pack {seed_dest.name}: {seed_pack_info["bytes"] / (1024 * 1024):.2f} MiB', flush=True)
+
     nm_rev = subprocess.check_output(['git', '-C', NM_REPO, 'rev-parse', 'HEAD'], text=True).strip()
     (bundle / 'gpu-build.json').write_text(json.dumps(dict(
         driver='NativeAdrenoMetalV2',
@@ -350,6 +371,7 @@ def main():
         target='arm64e-apple-ios18.0',
         chip_id='0x07030002',
         zero_vulkan=True,
+        seed_pack=seed_pack_info,
     ), indent=2) + '\n')
 
     # Sign MarblePhoneUI.dylib first, then the bundle (so CodeResources covers final dylib bytes).
@@ -366,6 +388,11 @@ def main():
 
     addon_out = out_dir / 'metal.gpuaddon'
     pack_addon(final_entries, addon_out)
+    addon_bytes = addon_out.stat().st_size
+    if addon_bytes > 63 * 1024 * 1024:
+        raise RuntimeError(
+            f'metal.gpuaddon is {addon_bytes / 1048576:.2f} MiB, exceeding the 63 MiB safe UEFI DarwinBoot limit'
+        )
 
     # Build owner.trustcache containing NativeAdrenoMetal.bundle + MarblePhoneUI.dylib CDHashes.
     tc_entries = sorted([bytes.fromhex(phone_ui_cdhash), bytes.fromhex(bundle_cdhash)])
@@ -385,6 +412,7 @@ def main():
         trust_cache=str(tc_out),
         trust_cache_sha256=sha(tc_out),
         bundle_executable_bytes=exe.stat().st_size,
+        seed_pack=seed_pack_info,
         cdhashes=dict(cdhash=bundle_cdhash, phone_ui_cdhash=phone_ui_cdhash),
         sources=dict(NativeMetal=nm_rev, Adreno740='fabdf173f4de125f4e5d09c961539658694e95f6'),
     )
