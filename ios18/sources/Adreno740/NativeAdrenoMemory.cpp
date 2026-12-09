@@ -251,7 +251,7 @@ static IOBufferMemoryDescriptor *systemDescriptor(size_t bytes,bool write_combin
     if(wired)*wired=mach_absolute_time();
     return descriptor;
 }
-IOReturn NativeAdrenoMemory::prepareSystem(size_t bytes,bool write_combined,NativeAdrenoSystemPages *out,unsigned bits)
+IOReturn NativeAdrenoMemory::prepareSystem(size_t bytes,bool write_combined,NativeAdrenoSystemPages *out,unsigned bits,bool coherent)
 {
     if(!out || out->held() || !bytes || (bytes&4095) || (bits && !outputWidth(bits)))return kIOReturnBadArgument;
     /* Pool pages first: taken and zero-filled here, outside the driver's lock. Nothing to clean, no cache holds them. */
@@ -270,9 +270,10 @@ IOReturn NativeAdrenoMemory::prepareSystem(size_t bytes,bool write_combined,Nati
     if(descriptor->getLength()!=bytes) {descriptor->complete();descriptor->release();return kIOReturnUnsupported;}
     bool cleaned=false;
     /* XNU 11417's UPL batch changes WC PTEs without flushing their cached
-     * zero-fill aliases (its cache-flush pass handles RT only). Publish once
-     * while the allocation is private, before CPU writers or GPU mappings. */
-    {
+     * zero-fill aliases (its cache-flush pass handles RT only). Under
+     * gpu-owned-coherent=1 (coherent==true), the GPU reads owned BOs coherently
+     * via SMMU WB-IS PTEs; otherwise clean/invalidate once while private. */
+    if(!coherent) {
         cleaned=true;
         for(size_t offset=0;offset<bytes && cleaned;) {
             IOByteCount length=0;
@@ -296,7 +297,7 @@ void NativeAdrenoMemory::discardSystem(NativeAdrenoSystemPages *pages)
     if(pages->grant)NativeAdrenoPoolRelease(pages->grant);
     *pages=NativeAdrenoSystemPages{};
 }
-IOReturn NativeAdrenoMemory::allocateSystem(size_t bytes,unsigned bits,size_t budget,bool write_combined,NativeAdrenoSystemPages *prepared)
+IOReturn NativeAdrenoMemory::allocateSystem(size_t bytes,unsigned bits,size_t budget,bool write_combined,NativeAdrenoSystemPages *prepared,bool coherent)
 {
     if(descriptor_ || grant_ || spans_ || quarantined_)return kIOReturnBusy;
     if(!bytes || (bytes&4095) || !outputWidth(bits) || !budget)return kIOReturnBadArgument;
@@ -327,10 +328,9 @@ IOReturn NativeAdrenoMemory::allocateSystem(size_t bytes,unsigned bits,size_t bu
     if(status==kIOReturnSuccess) {
         system_=true;prepared_=true;bytes_=bytes;write_combined_=write_combined;owner_pid_=proc_selfpid();noteSystem((int64_t)bytes,owner_pid_);
         if(descriptor_)status=descriptor_->getLength()==bytes?takeSegments(descriptor_,bytes,UINT64_C(1)<<bits,false):kIOReturnUnsupported;
-        /* Cover allocations made here as well as pages prepared outside the lock: write-combined imports are cleaned and
-         * invalidated (the shared driver's audit showed CPU producer lines beside the GPU's range). */
-        if(status==kIOReturnSuccess && descriptor_ && !cleaned) {
-            status=maintainImported(0,bytes,write_combined?NativeAdrenoCleanInvalidate:NativeAdrenoClean);
+        /* Default-attribute pages may still hold the zero fill in this CPU's cache: written back before the GPU reads them (unless owned-coherent). */
+        if(status==kIOReturnSuccess && descriptor_ && !write_combined && !coherent && !cleaned) {
+            status=maintainImported(0,bytes,NativeAdrenoClean);
             NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);
         }
         if(status!=kIOReturnSuccess) {write_combined_=false;(void)release();}
@@ -477,7 +477,6 @@ IOReturn NativeAdrenoMemory::release()
         }
         imported_->release();imported_=nullptr;
     }
-    // The optional pmap mapping census is absent from XNU 11417.
 #ifndef MARBLE_IOS18_GPU
     if(descriptor_ && !system_ && native_pmap_user_mappings && spans_) {
         /* A page a user task still maps (a BO view over physical pages holds no reference to them) is counted before the pages are freed:
@@ -492,7 +491,6 @@ IOReturn NativeAdrenoMemory::release()
             }
         }
     }
-
 #endif
     if(descriptor_) {
         if(prepared_) {
@@ -558,8 +556,7 @@ IOReturn NativeAdrenoMemory::acquireDeviceWrites(size_t offset,size_t bytes,unsi
     if(!backed() || !prepared_ || quarantined_)return kIOReturnNotReady;
     if(!bytes || ((offset|bytes)&4095) || offset>bytes_ || bytes>bytes_-offset)return kIOReturnBadArgument;
     if(grant_ || (imported_ && owner_uncached_))return kIOReturnSuccess;
-    /* Shared imports can contain CPU producer writes beside the GPU's range.
-     * Preserve those dirty lines before invalidating, as in the shared driver. */
+    /* Imported pages may hold the owner's unrelated dirty lines next to the GPU's writes: clean as well as invalidate. */
     if(imported_) {NativeAdrenoNotePhase(phase,bytes);return maintainImported(offset,bytes,NativeAdrenoCleanInvalidate);}
     if(write_combined_)return kIOReturnSuccess;
     NativeAdrenoNotePhase(phase,bytes);
@@ -568,10 +565,13 @@ IOReturn NativeAdrenoMemory::acquireDeviceWrites(size_t offset,size_t bytes,unsi
 }
 /* Imported pages have no kernel mapping here (and write-combined ones only a non-cacheable one); maintain each span's part of
  * [offset, offset+bytes) by physical address. */
-IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
+/* Weak fallback used only by host unit-test binaries that stub NativeAdrenoMaintainPhysicalPages without linking
+ * NativeAdrenoCpu.cpp; kernel builds link the strong batched implementation in NativeAdrenoCpu.cpp. */
+__attribute__((weak)) IOReturn NativeAdrenoMaintainPhysicalSpans(const NativeAdrenoPhysicalSpan *spans,size_t count,
+    size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
 {
-    for(size_t i=0;i<span_count_;++i) {
-        const NativeAdrenoPhysicalSpan &span=spans_[i];
+    for(size_t i=0;i<count;++i) {
+        const NativeAdrenoPhysicalSpan &span=spans[i];
         const size_t begin=offset>span.offset?offset:span.offset;
         const size_t end=offset+bytes<span.offset+span.bytes?offset+bytes:span.offset+span.bytes;
         if(begin>=end)continue;
@@ -579,4 +579,8 @@ IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeA
         if(status)return status;
     }
     return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
+{
+    return NativeAdrenoMaintainPhysicalSpans(spans_,span_count_,offset,bytes,op);
 }

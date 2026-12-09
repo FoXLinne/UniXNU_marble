@@ -281,8 +281,7 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
 {
     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
     uint32_t words[RingFramedFenceWords+RingFenceFlushWords+RingStampWords+RingYieldWords]={0};
-    const uint32_t total=RingFramedFenceWords+(flush_before_fence_?RingFenceFlushWords:0)+
-        (stamps_?RingStampWords:0)+(yield?RingYieldWords:0);
+    const uint32_t total=RingFramedFenceWords+(flush_before_fence_?RingFenceFlushWords:0)+(stamps_?RingStampWords:0)+(yield?RingYieldWords:0);
     if(AdrenoPM4Type4(RingScratch,1,&words[0])!=AdrenoPM4Success)return poison();
     words[1]=seqno;
     /* The timestamp goes to +4 (msm_rbmemptrs.fence), where wait() reads it; +0 is the CP's RPTR shadow. */
@@ -301,7 +300,6 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
     if(n)n=packet(words,n,RingThreadControl,&br,1);
     if(n)n=packet(words,n,RingWaitTimestamp,bvWait,4);
     if(n && flush_before_fence_) {
-        // Publish consumer-visible writes after both threads finish their work.
         const uint32_t flush=RingCacheFlush7;
         n=packet(words,n,RingFenceOpcode,&flush,1);
         if(n)n=packet(words,n,RingWaitForIdle,nullptr,0);
@@ -412,6 +410,32 @@ IOReturn NativeAdrenoRing::restoreWptr()
     if(!attached_ || poisoned_)return kIOReturnNotReady;
     if(!restore_wptr_)return kIOReturnSuccess;
     if(writeWptr(next_))return kIOReturnIOError;
+    restore_wptr_=false;
+    return kIOReturnSuccess;
+}
+IOReturn NativeAdrenoRing::nudgePreemptYield(uint32_t hw_wptr)
+{
+    if(!attached_ || poisoned_ || !preempt_)return kIOReturnNotReady;
+    const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
+    if(hw_wptr>=size_words)return kIOReturnBadArgument;
+    if(next_!=hw_wptr) {
+        if(io_.barrier(io_.cookie))return poison();
+        if(writeWptr(next_))return kIOReturnIOError;
+        restore_wptr_=false;
+        return kIOReturnSuccess;
+    }
+    uint32_t rptr=0;IOReturn status=readRptr(&rptr);
+    if(status)return status;
+    const uint32_t used=(next_-rptr)&mask;
+    if(RingYieldWords+8>size_words-used)return kIOReturnNoResources;
+    uint32_t words[RingYieldWords]={0};
+    const uint32_t floor[4]={0,0,1,0};
+    if(packet(words,0,RingContextSwitchYield,floor,4)!=RingYieldWords)return poison();
+    for(uint32_t i=0;i<RingYieldWords;++i)ring_[(next_+i)&mask]=words[i];
+    const uint32_t end=(next_+RingYieldWords)&mask;
+    if(cache_.publish(cache_.cookie,ring_,ring_bytes_) || io_.barrier(io_.cookie))return poison();
+    if(writeWptr(end))return kIOReturnIOError;
+    next_=end;
     restore_wptr_=false;
     return kIOReturnSuccess;
 }
@@ -528,6 +552,20 @@ IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
     out[4]+=roq1>>16;out[5]+=roq2>>16;
     return kIOReturnSuccess;
 }
+IOReturn NativeAdrenoRing::bvProgressState(uint32_t out[5])
+{
+    /* a6xx.xml (A7XX): CP_BV_RB_RPTR 0x0a66, CP_BV_IB1_BASE 0x0a6d, CP_BV_IB1_REM_SIZE 0x0a70, CP_BV_IB2_BASE 0x0a71,
+     * CP_BV_IB2_REM_SIZE 0x0a74, CP_BV_ROQ_AVAIL_IB1 0x0a90, CP_BV_ROQ_AVAIL_IB2 0x0a91. */
+    enum : uint32_t {BvRptr=0x0a66,BvIb1Base=0x0a6d,BvIb1Rem=0x0a70,BvIb2Base=0x0a71,BvIb2Rem=0x0a74,BvRoqAvailIb1=0x0a90,BvRoqAvailIb2=0x0a91};
+    if(!out)return kIOReturnBadArgument;
+    if(!attached_)return kIOReturnNotReady;
+    uint32_t roq1=0,roq2=0;
+    if(io_.read32(io_.cookie,BvRptr,&out[0]) || io_.read32(io_.cookie,BvIb1Base,&out[1]) || io_.read32(io_.cookie,BvIb2Base,&out[2]) ||
+        io_.read32(io_.cookie,BvIb1Rem,&out[3]) || io_.read32(io_.cookie,BvIb2Rem,&out[4]) ||
+        io_.read32(io_.cookie,BvRoqAvailIb1,&roq1) || io_.read32(io_.cookie,BvRoqAvailIb2,&roq2))return kIOReturnIOError;
+    out[3]+=roq1>>16;out[4]+=roq2>>16;
+    return kIOReturnSuccess;
+}
 IOReturn NativeAdrenoRing::busHalt(bool gx_off,unsigned spins)
 {
     enum : uint32_t {RbbmGbifHalt=0x0016,RbbmGbifHaltAck=0x0017,GbifHalt=0x3c45,GbifHaltAck=0x3c46,ClientHalt=1u,ArbHalt=2u};
@@ -579,9 +617,8 @@ IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,u
     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
     const bool reset=framed && reset_pending_,table=reset && table_pending_;
     /* A plain (kernel) submission cannot carry the switch: a pending table waits for the next framed one. */
-    const uint32_t extra=framed?RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords-(4-table_update_words_)+(preempt_?RingTableSnapshotWords:0):0)+RingFramedFenceWords+
-        (flush_before_fence_?RingFenceFlushWords:0)+(stamps_?2*RingStampWords:0)+
-        (preempt_?RingPseudoWords+RingYieldWords:0):RingFenceWords;
+    const uint32_t extra=framed?RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+RingFramedFenceWords+
+        (stamps_?2*RingStampWords:0)+(preempt_?RingPseudoWords+RingYieldWords:0):RingFenceWords;
     if(word_count>size_words-extra-8)return kIOReturnNoResources;
     uint32_t rptr=0;IOReturn status=readRptr(&rptr);
     if(status)return status;

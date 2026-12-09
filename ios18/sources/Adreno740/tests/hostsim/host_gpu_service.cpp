@@ -66,7 +66,7 @@ int timeread(void *,uint32_t address,uint32_t *value) {
     if(address==0x0980)ticks+=1000;
     *value=address==0x0980?uint32_t(ticks):(address==0x0981?uint32_t(ticks>>32):0);return 0;
 }
-const NativeAdrenoAbiDeviceInfo info={0x43050a01u,3u<<20,0x1000000ull,0x1fffffffff000ull,GpuClientVaStart,(UINT64_C(1)<<40)-GpuClientVaStart,
+const NativeAdrenoAbiDeviceInfo info={0x43050a01u,3u<<20,0x1000000ull,0x1fffffffff000ull,0x20000000ull,0x60000000ull,
     16,6,1,4,NativeAdrenoDeviceClientIova,0};
 const NativeAdrenoRingIo ringio{nullptr,cwrite,cread,cbarrier};
 const NativeAdrenoRingCache ringcache{nullptr,cpublish,cacquire};
@@ -93,8 +93,9 @@ bool build() {
     static const ArmSmmu4KIo io{nullptr,kSmmuBytes,sread32,sread64,swrite32,swrite64,sbarrier};
     context=new NativeAdrenoGpuContext;
     NativeAdrenoGmuContextReport report;
-    const ArmSmmu4KStream streams[2]={{2,0},{3,1}};
-    const IOReturn up=context->bringUp(&io,1,2,streams,2,nullptr,&report);
+    const unsigned slots[2]={2,3};
+    const uint16_t sids[2]={0,1};
+    const IOReturn up=context->bringUp(&io,1,2,slots,sids,nullptr,&report);
     if(up!=kIOReturnSuccess) {std::fprintf(stderr,"host gpu: context bring-up failed %d at step %u\n",up,report.step);return false;}
     const NativeAdrenoMemory &ringmem=context->buffer(1),&memory=context->buffer(2);
     memptrs=static_cast<volatile uint32_t *>(memory.mapping());
@@ -117,10 +118,9 @@ int proc_selfpid(void) {return getpid();}
 int host_gpu_open() {
     std::lock_guard<std::recursive_mutex> guard(serviceLock);
     if(!build() || opened)return kIOReturnBusy;
-    const IOReturn st=client.open(NativeAdrenoAbiVersion,context->vm(),&execbuf,&ring,40,40);
+    const IOReturn st=client.open(NativeAdrenoAbiVersion,context->vm(),&execbuf,&ring,31,40);
     if(st) {std::fprintf(stderr,"host gpu: client open failed %d\n",st);return kIOReturnNotReady;}
     std::setvbuf(stderr,nullptr,_IONBF,0);
-    if(client.setScope(NativeAdrenoQueueRange,info.va_start,info.va_size))return kIOReturnNotReady;
     client.attachTimer(&timer);
     client.attachDeviceInfo(&info);
     opened=true;
@@ -138,40 +138,6 @@ int host_gpu_call(uint32_t method,const void *in,size_t in_size,void *out,size_t
     if(!opened)return kIOReturnNotReady;
     if(method<32)++calls[method];
     if(method<32 && faultRemaining[method]){--faultRemaining[method];return faultStatus[method];}
-    if(method==NativeAdrenoMethodSetPriority) {
-        if(!in || in_size!=sizeof(NativeAdrenoAbiPriority) || out_size)return kIOReturnBadArgument;
-        const auto &q=*static_cast<const NativeAdrenoAbiPriority *>(in);
-        const IOReturn status=client.setPriority(q.foreground,q.background);
-        if(!status)++successes[method];
-        return status;
-    }
-    if(method==NativeAdrenoMethodBoCpuMapTask) {
-        if(!in || in_size!=sizeof(NativeAdrenoAbiBoCpuMapTask) || !out || out_size!=sizeof(NativeAdrenoAbiBoCpuMapTaskReply))return kIOReturnBadArgument;
-        const auto &q=*static_cast<const NativeAdrenoAbiBoCpuMapTask *>(in);
-        NativeAdrenoAbiBoCpuMap request{q.handle};NativeAdrenoAbiBoCpuMapReply lease{};
-        IOReturn status=client.cpuMap(&request,&lease);
-        if(status)return status;
-        NativeAdrenoMemory *memory=client.memoryForToken(lease.token);
-        void *address=memory && memory->descriptor()?memory->descriptor()->raw:nullptr;
-        if(!address || (q.address && q.address!=(uint64_t)(uintptr_t)address)) {
-            NativeAdrenoAbiBoCpuUnmap undo{q.handle,lease.token,0};(void)client.cpuUnmap(&undo);
-            return kIOReturnBadArgument;
-        }
-        *static_cast<NativeAdrenoAbiBoCpuMapTaskReply *>(out)={(uint64_t)(uintptr_t)address,lease.bytes,lease.token,0};
-        ++successes[method];++successes[NativeAdrenoMethodBoCpuMap];
-        return kIOReturnSuccess;
-    }
-    if(method==NativeAdrenoMethodBoCpuUnmapTask) {
-        if(!in || in_size!=sizeof(NativeAdrenoAbiBoCpuUnmapTask) || out_size)return kIOReturnBadArgument;
-        const auto &q=*static_cast<const NativeAdrenoAbiBoCpuUnmapTask *>(in);
-        NativeAdrenoMemory *memory=client.memoryForToken(q.token);
-        if(q.reserved || !memory || memory!=client.memoryOf(q.handle) || !memory->descriptor() ||
-           q.address!=(uint64_t)(uintptr_t)memory->descriptor()->raw)return kIOReturnBadArgument;
-        NativeAdrenoAbiBoCpuUnmap undo{q.handle,q.token,0};
-        const IOReturn status=client.cpuUnmap(&undo);
-        if(!status){++successes[method];++successes[NativeAdrenoMethodBoCpuUnmap];}
-        return status;
-    }
     /* As the IOKit wrapper does (NativeAdrenoPublish.cpp): an import is the calling task's pages, here a stand-in task. */
     if(method==NativeAdrenoMethodBoImport) {
         if(!in || in_size!=sizeof(NativeAdrenoAbiBoImport) || !out || out_size!=sizeof(NativeAdrenoAbiBoAllocReply))return kIOReturnBadArgument;
@@ -183,8 +149,6 @@ int host_gpu_call(uint32_t method,const void *in,size_t in_size,void *out,size_t
     }
     const IOReturn status=client.dispatch(method,in,in_size,out,out_size,&clock_);
     if(!status && method<32)++successes[method];
-    if(!status && method==NativeAdrenoMethodQuery && std::getenv("HOSTSIM_TASK_CPU_MAP"))
-        static_cast<NativeAdrenoAbiParams *>(out)->flags|=NativeAdrenoParamsTaskCpuMap;
     if(!status && method==NativeAdrenoMethodBoMap && in)
         lastMapIova=static_cast<const NativeAdrenoAbiBoMap *>(in)->iova;
     /* HOSTSIM_TRACE=1: every failing call, and every allocation size, on stderr. */
@@ -231,8 +195,3 @@ IOReturn NativeAdrenoMaintainPhysicalPages(uint64_t physical,size_t bytes,Native
     if(!physical || !bytes || ((physical|bytes)&4095) || op>NativeAdrenoInvalidate)std::abort();
     ++fixture.physical_calls;fixture.physical_bytes+=bytes;return kIOReturnSuccess;
 }
-
-extern "C" uint64_t native_adreno_now_us(void) {
-    return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-extern "C" void native_gpu_trace_record(uint32_t,uint32_t,const uint64_t *,uint32_t) {}

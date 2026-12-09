@@ -24,6 +24,8 @@ IOReturn NativeAdrenoMaintainOwnedPages(void *,size_t,NativeAdrenoCacheOperation
 /* The same over whole physical pages of DRAM, through the kernel's physical aperture: data cache lines are physically tagged, so this
  * reaches lines another task's mapping left (an imported IOSurface). Apple's sys_dcache_flush is only a DSB, so user space cannot. */
 IOReturn NativeAdrenoMaintainPhysicalPages(uint64_t physical,size_t bytes,NativeAdrenoCacheOperation);
+/* Batched multi-span physical cache maintenance: coalesces up to 64 pages (256 KiB) per DSB/preemption quantum across disjoint spans. */
+IOReturn NativeAdrenoMaintainPhysicalSpans(const NativeAdrenoPhysicalSpan *spans,size_t count,size_t offset,size_t bytes,NativeAdrenoCacheOperation);
 /* Every CPU mapping of the spans' pages becomes write-combined (true) or takes the default cacheable attribute again (false). */
 IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *,size_t count,bool write_combined);
 /* int-100 found a write-combined BO's page back at the default (cacheable) attribute with dirty IB lines: XNU's view machinery sets a page's
@@ -95,12 +97,14 @@ public:
      * one: such a BO has a grant instead of a descriptor, costs the VM no page, and its client views map its physical runs. Whatever
      * the pool does not serve takes the descriptor path above. */
     IOReturn allocateSystem(size_t bytes,unsigned output_bits,size_t byte_budget,bool write_combined,
-        struct NativeAdrenoSystemPages *prepared=nullptr);
+        struct NativeAdrenoSystemPages *prepared=nullptr,bool coherent=false);
     /* allocateSystem's slow part, which needs no driver state: the descriptor made and wired (the VM's zero fill and attribute) and, for
-     * default-attribute pages, the zero fill written back. The caller does it before taking the driver's lock (i14aef633e: 5454 BoAllocs
-     * held it 4.0 s, every other process's submit waiting); allocateSystem adopts it, and discardSystem gives back one it did not take. */
+     * default-attribute pages, the zero fill written back (skipped when the GPU maps owned BOs IO-coherently). The caller does it before
+     * taking the driver's lock (i14aef633e: 5454 BoAllocs held it 4.0 s, every other process's submit waiting); allocateSystem adopts it,
+     * and discardSystem gives back one it did not take. */
     /* output_bits: the client's physical address width, for pool pages (0: the descriptor path only). */
-    static IOReturn prepareSystem(size_t bytes,bool write_combined,struct NativeAdrenoSystemPages *out,unsigned output_bits=0);
+    static IOReturn prepareSystem(size_t bytes,bool write_combined,struct NativeAdrenoSystemPages *out,unsigned output_bits=0,
+        bool coherent=false);
     static void discardSystem(struct NativeAdrenoSystemPages *);
     /* Memory pressure: the system could not give a user BO its memory (allocateSystem failed); cleared by the next one that succeeds.
      * Clients read it in Query and give their cached BOs back. */
@@ -142,6 +146,9 @@ public:
      * to maintain them through, and the pool drops whatever a client's own view cached before the pages change hands. */
     bool holdsCpuLines(bool include_write_combined) const
     {return !grant_ && !(imported_ && owner_uncached_) && !(write_combined_ && !include_write_combined);}
+    /* Whether acquireDeviceWrites() will perform CPU cache invalidation on this backing. */
+    bool needsAcquireDeviceWrites() const
+    {return backed() && prepared_ && !quarantined_ && !grant_ && !(imported_ && owner_uncached_) && (!write_combined_ || imported_);}
     /* Whether reassertWriteCombined has pages to look at. */
     bool reassertable() const {return write_combined_ && span_count_ && !system_;}
     /* NativeAdrenoReassertWriteCombined over this object's pages; nothing for an object that is not write-combined, nor for system memory:

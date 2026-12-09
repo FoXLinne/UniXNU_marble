@@ -43,6 +43,7 @@ class NativeAdrenoUserClient final {
     bool grow();
     void releaseEntries();
     uint32_t stats_slot_=4;   /* the board log's client row (4: the shared overflow row) */
+    bool render_server_=false; /* compositor (WindowServer/backboardd): scanout surfaces stay non-coherent */
     uint64_t owned_bytes_=0,owned_peak_=0;   /* its own BOs' bytes now and at most (imports not counted), for the board log */
     NativeAdrenoHandleIndex index_;   /* live handle -> its entries_ index */
     size_t free_hint_=0,live_=0;   /* no free entry below free_hint_; live_ entries are used */
@@ -73,6 +74,8 @@ class NativeAdrenoUserClient final {
     uint32_t priority_told_=0;
     NativeAdrenoSubmitBuffer submit_buffers_[NativeAdrenoAbiMaxBuffers]{};   /* submit()'s list: too large for the kernel stack */
     NativeAdrenoAbiSubmit submit_request_{};   /* the submit request as copied in, for the same reason */
+    NativeAdrenoAbiSubmitManifest submit_manifest_request_{}; /* Method 19 wire record, off kernel stack */
+    NativeAdrenoSubmitManifest submit_manifest_snapshot_{};   /* Method 19 resolved snapshot, off kernel stack */
     uint64_t window_start_=0,window_bytes_=0,window_peak_=0;
     uint64_t next_handle_=1;
     bool open_=false;
@@ -100,6 +103,9 @@ public:
     IOReturn setScope(uint64_t queue_base,uint64_t window_start,uint64_t window_bytes);
     /* The board log's per-client row this client counts in (0..3; 4 the shared row). */
     void setStatsSlot(uint32_t slot) {stats_slot_=slot<4?slot:4;}
+    void setRenderServer(bool on) {render_server_=on;}
+    bool isRenderServer() const {return render_server_;}
+    bool importRwCoherentAllowed() const {return ownedCoherent() && importRwCoherentEnabled() && !render_server_;}
     /* Highest end address (exclusive) any mapping of this client has reached, 0 before the first. */
     uint64_t windowPeak() const {return window_peak_;}
     /* Whether any job is unobserved in the range this client owns (never, while it owns none). */
@@ -114,7 +120,6 @@ public:
     /* CPU mappings of the BO of this token that BoCpuMap handed out and BoCpuUnmap has not given back; 0 for no such BO. */
     uint32_t mappingLeases(uint32_t token) const;
     IOReturn query(NativeAdrenoAbiParams *);
-    IOReturn syncBo(const NativeAdrenoAbiBoSync *);
     IOReturn allocBo(const NativeAdrenoAbiBoAlloc *,NativeAdrenoAbiBoAllocReply *);
     /* BoAlloc's system pages prepared before the driver's lock (NativeAdrenoMemory::prepareSystem), offered to the next allocBo under the
      * lock and withdrawn after it (null: none); allocBo takes them when they fit its request. */
@@ -123,7 +128,11 @@ public:
      * and free once the lock is let go (null: freed under it). */
     void collectFreedPages(NativeAdrenoSystemPages *pages) {freed_pages_=pages;}
     /* What prepareSystem needs before the lock: whether this client's BOs are write-combined, and its largest BO. */
+    static bool ownedCoherent();
+    static bool importRwCoherentEnabled();
     static bool systemWriteCombined();
+    static bool statusPageEnabled();
+    static void setStatusPageEnabled(bool enabled);
     uint64_t boLimit() const {return maxBoBytes();}
     /* The physical address width the client's GPU tables take: pool pages prepared before the lock lie below it. */
     uint32_t outputBits() const {return output_bits_;}
@@ -137,6 +146,13 @@ public:
     IOReturn freeBo(const NativeAdrenoAbiBoFree *);
     IOReturn submit(const NativeAdrenoAbiSubmit *,NativeAdrenoAbiSubmitReply *,
         const NativeAdrenoRingClock *);
+    IOReturn submitManifest(const NativeAdrenoAbiSubmitManifest *,NativeAdrenoAbiSubmitReply *,
+        const NativeAdrenoRingClock *);
+    IOReturn getSurfaceGen(const NativeAdrenoAbiSurfaceGenQuery *,NativeAdrenoAbiSurfaceGenReply *);
+private:
+    IOReturn submitInner(const NativeAdrenoAbiSubmit *,const NativeAdrenoSubmitManifest *,
+        NativeAdrenoAbiSubmitReply *,const NativeAdrenoRingClock *);
+public:
     IOReturn cpuMap(const NativeAdrenoAbiBoCpuMap *,NativeAdrenoAbiBoCpuMapReply *);
     IOReturn cpuUnmap(const NativeAdrenoAbiBoCpuUnmap *);
     IOReturn createQueue(NativeAdrenoAbiQueueReply *);

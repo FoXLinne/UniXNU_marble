@@ -540,9 +540,12 @@ class CommandProcessor {
     int publishService() {
         NativeAdrenoVm *vm = NativeAdrenoGpuContextVm();
         native_adreno_dram_read32=dramWord;
-        // Match the shared driver's write-combined policy for GPU-owned BOs.
+        // Match upstream Adreno740: allow hardware IO-coherent owned BOs when
+        // coherenceProbe passes (default enabled; gpu-owned-coherent=0 disables).
+        uint32_t ownedCoherentArg = 1;
+        PE_parse_boot_argn("gpu-owned-coherent", &ownedCoherentArg, sizeof ownedCoherentArg);
         native_adreno_wc_enabled=1;
-        native_adreno_owned_coherent=0;
+        native_adreno_owned_coherent=ownedCoherentArg ? 1 : 0;
         coherenceProbe(vm);
         openCpAperture();
         IOReturn status = submit.attach(vm, &ring);

@@ -85,7 +85,6 @@ static kern_return_t shim_IOConnectCallStructMethod(mach_port_t connect,uint32_t
 static kern_return_t shim_IOConnectMapMemory64(io_connect_t connect,uint32_t type,task_port_t task,mach_vm_address_t *address,mach_vm_size_t *size,
     IOOptionBits options) {
     if(connect!=7)return IOConnectMapMemory64(connect,type,task,address,size,options);
-    if(getenv("HOSTSIM_DENY_MAP_MEMORY"))return KERN_DENIED;
     void *mapping=nullptr;uint64_t bytes=0;
     const kern_return_t kr=translate(host_gpu_map(type,&mapping,&bytes));
     if(kr==KERN_SUCCESS) {*address=reinterpret_cast<mach_vm_address_t>(mapping);*size=bytes;}
@@ -93,7 +92,6 @@ static kern_return_t shim_IOConnectMapMemory64(io_connect_t connect,uint32_t typ
 }
 static kern_return_t shim_IOConnectUnmapMemory64(io_connect_t connect,uint32_t type,task_port_t task,mach_vm_address_t address) {
     if(connect!=7)return IOConnectUnmapMemory64(connect,type,task,address);
-    if(getenv("HOSTSIM_DENY_MAP_MEMORY"))return KERN_DENIED;
     return getenv("HOSTSIM_FAIL_USER_UNMAP") ? kIOReturnIOError : KERN_SUCCESS;
 }
 /* HOSTSIM_PAGE_SIZE=4096: Turnip sizes and places BOs with the page size (os_get_page_size, getpagesize), 16 KiB on this Mac and 4 KiB on the

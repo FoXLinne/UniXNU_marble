@@ -10,7 +10,9 @@ static const uint64_t kIovas[GpuBufferCount]={GpuSqeIova,GpuRingIova,GpuMemptrsI
     GpuPreemptRecordIova,GpuPreemptRecord1Iova,GpuPreemptSmmuIova,GpuPreemptSmmu1Iova,GpuRing1Iova,GpuMemptrs1Iova};
 static const size_t kBytes[GpuBufferCount]={GpuSqeBytes,GpuRingBytes,GpuPageBytes,GpuPageBytes,GpuPageBytes,
     GpuPreemptRecordBytes,GpuPreemptRecordBytes,GpuPageBytes,GpuPageBytes,GpuRingBytes,GpuPageBytes};
-IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,const ArmSmmu4KStream *streams,unsigned stream_count,void (*progress)(uint32_t),NativeAdrenoGmuContextReport *report)
+IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,unsigned asid,
+    const ArmSmmu4KStream *streams,unsigned stream_count,void (*progress)(uint32_t),
+    NativeAdrenoGmuContextReport *report)
 {
     if(!report)return kIOReturnBadArgument;
     *report={};
@@ -37,6 +39,7 @@ IOReturn NativeAdrenoGpuContext::bringUp(const ArmSmmu4KIo *io,unsigned bank,uns
          * them. Every process table maps all of them: cleaning their 8548 KiB at each submission was 351 of a submission's 579 us
          * (macOS run61). */
         if(!status)status=buffers_[i].declareSynchronized();
+        buffers_[i].declareShared();
     }
     if(!status) {
         step(Prepare);
@@ -189,11 +192,20 @@ IOReturn NativeAdrenoGpuContext::clearFault(uint32_t fsr,uint32_t far[3])
     if(io->write32(io->cookie,(size_t)offset+0x58,fsr) || io->barrier(io->cookie))return kIOReturnIOError;
     return kIOReturnSuccess;
 }
+extern "C" {extern volatile uint32_t native_adreno_global_fault[4];}
 IOReturn NativeAdrenoGpuContext::endFault(uint32_t out[4])
 {
     if(!out || !ready_)return kIOReturnBadArgument;
     out[0]=out[1]=out[2]=out[3]=0;
     const ArmSmmu4KIo *io=smmu_.ioHandle();
+    {   /* The global fault status the GPU's faulting access left (sGFSR, write one to clear): cleared with the context's, or every
+         * later look at the SMMU reads it. Its last value is kept. */
+        uint32_t global=0;
+        if(!io->read32(io->cookie,0x48,&global) && global) {
+            native_adreno_global_fault[2]=native_adreno_global_fault[2]+1;native_adreno_global_fault[3]=global;
+            (void)io->write32(io->cookie,0x48,global);
+        }
+    }
     const uint64_t offset=smmu_.stateHandle()->context_offset;
     if(!offset)return kIOReturnNotReady;
     if(io->read32(io->cookie,(size_t)offset+0x58,&out[0]))return kIOReturnIOError;
@@ -238,7 +250,7 @@ extern "C" IOReturn NativeAdrenoGpuContextBringup(volatile uint8_t *smmu,size_t 
 {
     static ArmSmmu4KMmio mmio;
     static ArmSmmu4KIo io;
-    if(!report || board_gpu_context || !smmu || !bytes || !streams || !stream_count)return kIOReturnBadArgument;
+    if(!report || board_gpu_context || !smmu || !bytes || !streams || !stream_count || stream_count>8)return kIOReturnBadArgument;
     mmio={reinterpret_cast<volatile unsigned char *>(smmu),bytes};
     if(ArmSmmu4KBindMmio(&mmio,&io)!=ArmSmmu4KSuccess)return kIOReturnBadArgument;
     board_gpu_context=new NativeAdrenoGpuContext;

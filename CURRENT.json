@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-11-20T04:33:24.759574+08:00",
+  "updated_at": "2026-12-10T01:20:00+08:00",
   "device": "marble",
-  "work_focus": "iOS 18.7.11 / 22H384",
+  "work_focus": "iOS 18.7.11 / 22H384 (NativeMetal V2)",
   "execution_state": {
     "os": "iOS 18.7.11",
     "slot": "a",
@@ -17,8 +17,8 @@
       "seed_sha256": "65250da33018afd092796a0928f109083aaa6cf27775505c0c6a121e0880bdbe",
       "status": "Data 窗口清零并从 22H384 种子重建"
     },
-    "boot_candidate": "R33 integrated_fence_flush 临时实验镜像",
-    "usb_mode": "RootStage2 (kernel)",
+    "boot_candidate": "native-metal-v2 临时镜像",
+    "usb_mode": "RootStage2 (firmware)",
     "usb_pairing": "Apple USB 配对记录保留"
   },
   "latest_source": {
@@ -97,7 +97,7 @@
     }
   },
   "feature_status": {
-    "display_gpu": "桌面与锁屏存在运行证据；渲染正确性、流畅度及Safari相关故障待处理",
+    "display_gpu": "NativeMetal V2 (NativeAdrenoMetalV2, Adreno 725 0x07030002) 真机启动进入 iOS 18.7.11 桌面、应用资源库与设置，零 Vulkan/Turnip/metal2vulkan/LLVM，零 GPU 故障与零提交拒绝，硬件 IO 一致性已启用",
     "wifi": "扫描、WPA2和DHCP存在真机证据；连接提示与重连按候选分别验收",
     "storage": "UFS上游接口迁移后候选可启动；Android与Data身份保留",
     "usb": "RootStage与Apple USB均有运行证据；断线及锁屏路径存在故障",
@@ -1598,6 +1598,122 @@
       "change": "WCN6855 主动扫描由系统处理广播去重，保留被动扫描的控制器过滤。",
       "device_status": "真机冷启动进入蓝牙设置，累计 950 条低功耗广播，其他设备列表为空。扫描和连接故障仍待修复。",
       "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-active-scan/observation/cold-start-discovery.json"
+    },
+    "clock_isolation_candidate": {
+      "candidate": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-clock-isolation/temporary-boot.json",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-clock-isolation/marble_temporary_boot.img",
+      "image_sha256": "f74b0689424decd4feb3556486d5a019fbac70a0980c82c29fa88819c4d315d2",
+      "kernel_sha256": "9c3d7528c539316928813ab1d3de660f3cd6fc15fe7d93a617a3326f8254f687",
+      "change": "串口物理时钟常开，保留 IBS。",
+      "device_status": "首次进入蓝牙设置列表为空，关开后列出三项设备。",
+      "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-clock-isolation/observation"
+    },
+    "le_host_support_candidate": {
+      "candidate": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-le-host-support/temporary-boot.json",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-le-host-support/marble_temporary_boot.img",
+      "image_sha256": "818c074e7b1d8418b6d17fec1c60d79b193734e9bf8c21404bc00dbe8e41fb2a",
+      "kernel_sha256": "daf3116587853b6499780287778cc9f0a6be1bc7b346fd45268a4ece3ed08a6d",
+      "change": "WCN6855 清零 Write LE Host Support 的保留字节。",
+      "device_status": "0x0c6d 返回 0x00。经典音频设备完成认证并交换 ACL 数据，旧广播命令 0x2006 重试循环。",
+      "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-le-host-support/observation"
+    },
+    "coherent_advertising_candidate": {
+      "candidate": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-coherent-advertising/temporary-boot.json",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-coherent-advertising/marble_temporary_boot.img",
+      "image_sha256": "3b1f7dc39206d557e583fb1a2283b729b3f192800ed24d17390603944e5f8993",
+      "kernel_sha256": "daf3116587853b6499780287778cc9f0a6be1bc7b346fd45268a4ece3ed08a6d",
+      "change": "同步扩展广播命令选择与广播器缓存。",
+      "device_status": "真机略过 0x2007。延迟启动广播时复现 0x2006 重试。",
+      "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-coherent-advertising/observation"
+    },
+    "advertising_count_candidate": {
+      "candidate": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-advertising-count/temporary-boot.json",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-advertising-count/marble_temporary_boot.img",
+      "image_sha256": "9f4f6af67f19bcb9048f27f5b8856c567c8f68f98e7939f7bdf4e27c8fe0d214",
+      "kernel_sha256": "daf3116587853b6499780287778cc9f0a6be1bc7b346fd45268a4ece3ed08a6d",
+      "change": "保留控制器初始化公布的广播实例容量。",
+      "device_status": "容量为 1，实际分配实例数为 0。",
+      "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-advertising-count/observation"
+    },
+    "gap_start_candidate": {
+      "candidate": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-gap-start/temporary-boot.json",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-gap-start/marble_temporary_boot.img",
+      "image_sha256": "1e1021e811f34d62a4418f277526d5805f1cf5b2cb3fab400b6e0ba127e3585c",
+      "kernel_sha256": "daf3116587853b6499780287778cc9f0a6be1bc7b346fd45268a4ece3ed08a6d",
+      "change": "通过原生 GAP 分支分配单个标准扩展广播实例。",
+      "device_status": "实例数量为 1，0x2036 与 0x2037 成功，部分 0x2039 返回 0x12。",
+      "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-gap-start/observation"
+    },
+    "set_address_candidate": {
+      "candidate": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-set-address/temporary-boot.json",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-set-address/marble_temporary_boot.img",
+      "image_sha256": "83cbc5301eac4732ef9bbb555df87b03105f8eaf836e8b83367d0c52bac4294b",
+      "kernel_sha256": "c36199e8edd84af537a480fa0678b529c7c3145a28673509324c5adecc57e768",
+      "change": "启动广播实例时下发随机地址，覆盖控制器尚未创建实例时产生的地址缓存。",
+      "device_status": "真机依次接受 0x2036、0x2037、0x2035、0x2039。鼠标可配对、重连和输入。AirPods 在盒内读取名称、型号和电量，出盒后掉线与音频异常。扫描列表刷新与键盘配对存在故障。",
+      "evidence": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-set-address/observation"
     }
+  },
+  "ios18_bluetooth_multi_peer": {
+    "kernel": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-multi-peer/kernel.macho",
+    "kernel_sha256": "4698b76d386ca7a3b1efe4f9910e58e6d59f15cf45d8c5c91cfa3d1619bdea3e",
+    "boot_image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-multi-peer/marble_temporary_boot.img",
+    "boot_image_sha256": "fef41d631dd9f9acc05e8fbc21172a21eb7a99873e68793b63ea4c27facc5b77",
+    "boot_log": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-multi-peer/boot/kernel.log",
+    "result": "UART.SK 注册，22H384 进入用户态启动。主机用例覆盖两台设备交错寻呼超时与独立重试。"
+  },
+  "ios18_bluetooth_discovery_mode": {
+    "kernel": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-discovery-mode/kernel.macho",
+    "kernel_sha256": "a6d3d165f255d5f52e69fda9e172883b906b99ae7c1bd98237a9dcd5ab7fab97",
+    "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-discovery-mode/marble_temporary_boot.img",
+    "image_sha256": "22dec0dc1d48c50bfa374a842f6215d26691d489deb866e5ecf7fac68752a76f",
+    "discovery": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-discovery-mode/ui/active-list.png",
+    "connection": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-discovery-mode/ui/control-link.json",
+    "result": "Mac 的 MB26A1 出现在其他设备。点连接后配对超时。该地址记录 36 次连接完成、35 次 0x3e 断开和一次本机终止。",
+    "radio_profile": {
+      "candidate": "rootstage-bluetooth-radio-profile",
+      "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-radio-profile/marble_temporary_boot.img",
+      "image_sha256": "e9980e84bbf6ba2ee1b8349c3015ce297d370a43c17aa15d9c919205d3740600",
+      "kernel_sha256": "a6d3d165f255d5f52e69fda9e172883b906b99ae7c1bd98237a9dcd5ab7fab97",
+      "args_added": [
+        "log-bluetooth=1"
+      ],
+      "startup": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-radio-profile/boot/radio-setup.log",
+      "firmware": [
+        "hpbtfw21.tlv",
+        "hpnv21g.bin"
+      ],
+      "build": "BTFW.HSP.2.1.0-00570-PATCHZ-1"
+    }
+  },
+  "ios18_bluetooth_connection_timing": {
+    "image": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-connection-timing/marble_temporary_boot.img",
+    "image_sha256": "c023e7fb3b211dcd6149e1cebbaec9be200189af7d2e0aba88df287c90534f8e",
+    "kernel_sha256": "13dd5c76218a396287927ceb21afc415dfea59c4bdb2f8bba98220c06dcf8e89",
+    "radio_comparison": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-compare-radio/result/controller.log",
+    "settings_trace": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-connection-timing/ui/controlled-connect.json",
+    "peer_log": "outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-connection-timing/ui/mac-pairing.log",
+    "result": "四组控制器参数协商 ATT MTU 185。22H384 快速参数组连接消失。修订内核从设置页向 Mac 发出 22 个 ATT 包，收到 21 个。Mac 拒绝配对，日志记录配对请求缺少处理程序。"
+  },
+  "ios18_native_metal_v2": {
+    "baseline": "rootstage-bluetooth-connection-timing",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/marble_temporary_boot.img",
+    "image_sha256": "3ec4125fa0a11234dbaf9cb7f9a36cc1ff77fc726a8cf6628a2fa05a4f6e6d47",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/kernel/kernel.fileset.macho",
+    "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+    "native_sha256": "4101556f40bbaf8492d8a7693b3c51357c6cebdfe7fdeefc15216f648a619c52",
+    "gpu_addon": "outputs/UniXNU_marble/ios18-port/native-metal/userspace/metal.gpuaddon",
+    "gpu_addon_sha256": "5a533bd2154a7bb560474485210e148ebc019c0318f16a0ae59a642d33dd4f15",
+    "owner_trust_cache_sha256": "2406ddb8cd6c8f521f1014c6db2d40c77b3784ca78c3c26718d8d3884280693b",
+    "adreno740_upstream": "fabdf173f4de125f4e5d09c961539658694e95f6",
+    "native_metal_upstream": "e6fc48081f8ccf01c17d11fe4aabb98128549158",
+    "native_metal_branch": "port/marble-a725-ios18",
+    "mesa_compiler_commit": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
+    "evidence": {
+      "kernel_log": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/capture/full_kernel.log",
+      "screen_unlocked": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/capture/screen_unlocked.png"
+    },
+    "result": "在 rootstage-bluetooth-connection-timing 基线上将 GPU 内核驱动同步至上游 Adreno740 fabdf17（ABI v2 SubmitManifest、GetSurfaceGen、只读共享状态页 STAT、默认开启 gpu-owned-coherent=1），并将用户态 Metal 完整替换为自研 NativeMetal V2（NativeAdrenoMetalV2，零 Vulkan/Turnip/metal2vulkan/LLVM，Adreno 725 0x07030002 寄存器/2 MiB GMEM/CCU 0x100000/无 UCHE GMEM 窗口/无隐式 fragcoord ij_linear/a7xx_gen1 OQ 适配 + iOS 18.7.11 _MTLDevice/PAC 封装）。真机验证 Adreno 725 初始化与一致性通过（dirty=64/64 enabled=1），首轮运行累计 12925 次 GPU 提交与 29073 次直扫呈现且零 GPU 故障与零拒绝；修复 air_cache mkdir_p 路径预检后次轮启动确认 /var 沙盒写入拒绝归零，桌面、高斯模糊、应用资源库、设置与 Safari 均由 NativeMetal 正常渲染。",
+    "native_metal_local_commit": "05ed286cd7cf648b1d2bd91a8432207759ec14f0"
   }
 }
