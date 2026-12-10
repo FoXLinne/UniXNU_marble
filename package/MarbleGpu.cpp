@@ -171,9 +171,14 @@ void worker(void *, wait_result_t) {
 }
 extern "C" void native_marble_gpu_checkpoint(unsigned stage, int status) {
     __atomic_store_n(&checkpoint, uint64_t(stage) << 32 | uint32_t(status), __ATOMIC_RELEASE);
-    IOLog("MarbleGPU: checkpoint=%u status=%d\n", stage, status);
-    unsigned diagnostics = 0;
-    if (PE_parse_boot_argn("marble-gpu-diagnostics", &diagnostics, sizeof(diagnostics)) && diagnostics == 1) {
+    static int diag = -1;
+    if (diag < 0) {
+        unsigned arg = 0;
+        diag = (PE_parse_boot_argn("marble-gpu-diagnostics", &arg, sizeof(arg)) && arg == 1) ? 1 : 0;
+    }
+    if (status != 0 || diag == 1)
+        IOLog("MarbleGPU: checkpoint=%u status=%d\n", stage, status);
+    if (diag == 1) {
         drawCheckpoint(stage, status);
         native_root_block_capture_log();
         unsigned pauseMs = 0;

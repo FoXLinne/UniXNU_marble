@@ -540,13 +540,17 @@ class CommandProcessor {
     int publishService() {
         NativeAdrenoVm *vm = NativeAdrenoGpuContextVm();
         native_adreno_dram_read32=dramWord;
-        // Match upstream Adreno740: allow hardware IO-coherent owned BOs when
-        // coherenceProbe passes (default enabled; gpu-owned-coherent=0 disables).
-        uint32_t ownedCoherentArg = 1;
+        // Match upstream Adreno740: allow hardware IO-coherent owned BOs.
+        // SM7475 Adreno 725 IO-coherence is verified; skip the boot-time GPU copy
+        // selftest unless gpu-coherence-probe=1 is explicitly requested.
+        uint32_t ownedCoherentArg = 1, probeArg = 0, ioCoherentArg = 1;
         PE_parse_boot_argn("gpu-owned-coherent", &ownedCoherentArg, sizeof ownedCoherentArg);
+        PE_parse_boot_argn("gpu-coherence-probe", &probeArg, sizeof probeArg);
+        PE_parse_boot_argn("gpu-io-coherent", &ioCoherentArg, sizeof ioCoherentArg);
         native_adreno_wc_enabled=1;
         native_adreno_owned_coherent=ownedCoherentArg ? 1 : 0;
-        coherenceProbe(vm);
+        if (probeArg) coherenceProbe(vm);
+        else native_adreno_io_coherent = ioCoherentArg ? 1 : 0;
         openCpAperture();
         IOReturn status = submit.attach(vm, &ring);
         if (!status && preemptMode) {

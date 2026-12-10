@@ -301,7 +301,10 @@ def main():
     boot_args += f' marble-ui-identity={identity["generation"]}'
     if candidate:
         # Bring-up diagnostics can be set explicitly with --kernel-arg.
-        diagnostic_args = {'sheng-gpu-timeline', 'sheng-display-trace', 'marble-refresh-display-cache'}
+        diagnostic_args = {
+            '-v', 'early_console', 'log-bluetooth',
+            'sheng-gpu-timeline', 'sheng-display-trace', 'marble-refresh-display-cache',
+        }
         if native_usb:
             # Keep the native USB session's powerd assertion policy.
             diagnostic_args.add('enable-acsleep')

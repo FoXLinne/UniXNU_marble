@@ -100,6 +100,17 @@ static bool phone_ui_executable(const char *path)
            !strcmp(path, "/Applications/MobileSlideShow.app/MobileSlideShow");
 }
 
+static bool ui_policy_log_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        unsigned arg = 0;
+        PE_parse_boot_argn("log-ui-policy", &arg, sizeof(arg));
+        enabled = arg != 0;
+    }
+    return enabled != 0;
+}
+
 int native_marble_ui_dyld_policy(proc_t process, int call, user_addr_t argument, int error)
 {
     if (error || call != 0x5a || !csproc_get_platform_binary(process)) return error;
@@ -118,7 +129,8 @@ int native_marble_ui_dyld_policy(proc_t process, int call, user_addr_t argument,
     // The original AMFI result and code-signature/library validation remain in force.
     flags |= 1u << 1;
     error = copyout(&flags, request.output, sizeof(flags));
-    IOLog("MarbleUI dyld path=%s flags=%llx->%llx error=%d\n", path, previous, flags, error);
+    if (error || ui_policy_log_enabled())
+        IOLog("MarbleUI dyld path=%s flags=%llx->%llx error=%d\n", path, previous, flags, error);
     return error;
 }
 
@@ -130,7 +142,8 @@ const char *native_marble_ui_environment(vnode_t executable)
     if (!executable || vn_getpath(executable, path, &length)) return NULL;
     bool layout = phone_ui_executable(path), appsync = appsync_executable(path);
     if (!layout && !appsync) return NULL;
-    IOLog("MarbleUI environment path=%s\n", path);
+    if (ui_policy_log_enabled())
+        IOLog("MarbleUI environment path=%s\n", path);
     if (appsync) {
         return layout ? "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarblePhoneUI.dylib:/usr/lib/UniXNUAppSync.dylib" :
             "DYLD_INSERT_LIBRARIES=/usr/lib/UniXNUAppSync.dylib";

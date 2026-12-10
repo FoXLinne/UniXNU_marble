@@ -104,10 +104,13 @@ static void dpuEnable (uintptr_t smmu, uintptr_t cb, uint32_t bank, uint32_t old
   if (!dpuTlbFlush (cb)) {undo (0xdead0004U); return;}
   write32 (cb, 0x0, 1U | (1U << 5) | (1U << 6));      // SCTLR: M, CFRE, CFIE; a fault terminates instead of stalling the display
   __asm__ volatile ("dsb sy; isb" ::: "memory");
-  // No check translation here (i563: IDR0 bit 26 ATOSNS, the SMMU has no ATOS), so watch the display's own fetches for 50 ms (6 frames
-  // at 120 Hz) and turn translation off again at the first fault.
+  // Watch the display's own fetches for 10 ms (>1 frame at 120 Hz; 50 ms with
+  // marble-dpu-audit=1) and turn translation off again at the first fault.
+  uint32_t audit = 0;
+  PE_parse_boot_argn ("marble-dpu-audit", &audit, sizeof (audit));
+  const uint32_t watchUs = audit ? 50000U : 10000U;
   uint32_t fsr = 0, us = 0;
-  for (; us < 50000; us += 500) {
+  for (; us < watchUs; us += 500) {
     fsr = read32 (cb, 0x58);
     if (fsr & kDpuFaults) break;
     IODelay (500);

@@ -16,6 +16,16 @@ static char policy[4096], jobs[200];
 static const char cellular_jobs[] =
  "com.apple.CommCenterMobileHelper,com.apple.CommCenterRootHelper,"
  "com.apple.telephonyutilities.callservicesd,com.apple.voicemail.vmd,com.apple.CallHistorySyncHelper";
+/* Verified unavailable hardware, diagnostic probes, crash-looping services, and
+ * telemetry uploaders on marble. Set marble-keep-bg=1 to keep them enabled. */
+static const char board_bg_jobs[] =
+ "org.unixnu.marble.haptics.probe,"
+ "com.apple.gamed,"
+ "com.apple.analyticsd,com.apple.audioanalyticsd,com.apple.wifianalyticsd,"
+ "com.apple.DumpPanic,com.apple.OTACrashCopier,com.apple.diagnosticspushd,"
+ "com.apple.symptomsd-diag,com.apple.hangtelemetryd,"
+ "com.apple.nfcd,com.apple.carkitd,"
+ "com.apple.nanoprefsyncd.2,com.apple.nanotimekitcompaniond,com.apple.wcd";
 volatile int sheng_watchdog_policy_status=-1;
 
 static int append_job(const char **cursor) {
@@ -43,6 +53,12 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(enabled==1)strlcat(policy,"<key>com.apple.watchdogd</key><true/>",sizeof(policy));
  for(const char *cursor=jobs;*cursor;)if((error=append_job(&cursor)))return error;
  for(const char *cursor=cellular_jobs;*cursor;)if((error=append_job(&cursor)))return error;
+ {
+  unsigned keep_bg=0;
+  PE_parse_boot_argn("marble-keep-bg",&keep_bg,sizeof(keep_bg));
+  if(!keep_bg)
+   for(const char *cursor=board_bg_jobs;*cursor;)if((error=append_job(&cursor)))return error;
+ }
  if(strlcat(policy,"</dict></plist>\n",sizeof(policy))>=sizeof(policy))return EINVAL;
  const char *directory="/private/var/db/com.apple.xpc.launchd";
  const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";

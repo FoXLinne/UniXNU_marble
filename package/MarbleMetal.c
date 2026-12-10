@@ -280,6 +280,32 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
 	}
 	native_gpu_addon_files = (int)count;
 	vfs_context_t ctx = vfs_context_current();
+	static const char stamp_path[] = "/private/var/ngpu/.addon-stamp";
+	static const char sentinel_path[] = "/private/var/ngpu/addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal";
+	uint64_t hash = UINT64_C(0xcbf29ce484222325);
+	for (uint64_t i = 0; i < bytes; ++i) {
+		hash = (hash ^ addon[i]) * UINT64_C(0x100000001b3);
+	}
+	char stamp[64];
+	int stamp_len = snprintf(stamp, sizeof(stamp), "NGPUADD2 %u %llu %016llx\n",
+	    count, (unsigned long long)total, (unsigned long long)hash);
+	unsigned force_sync = 0;
+	PE_parse_boot_argn("marble-addon-sync", &force_sync, sizeof(force_sync));
+	if (!force_sync && stamp_len > 0 && (size_t)stamp_len < sizeof(stamp)) {
+		vnode_t vp = NULLVP;
+		if (!vnode_open(stamp_path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx)) {
+			int equal = native_gpu_addon_equal(vp, (const uint8_t *)stamp, (uint64_t)stamp_len, 0644, ctx);
+			vnode_close(vp, FREAD, ctx);
+			if (equal) {
+				vnode_t sentinel = NULLVP;
+				if (!vnode_lookup(sentinel_path, 0, &sentinel, ctx)) {
+					vnode_put(sentinel);
+					native_gpu_addon_same = (int)count;
+					return;
+				}
+			}
+		}
+	}
 	char path[192];
 	at = 24;
 	for (uint32_t i = 0; i < count; ++i) {
@@ -313,6 +339,9 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
 			native_gpu_addon_written++;
 		}
 		at += (packed + 7) & ~7ULL;
+	}
+	if (!native_gpu_addon_failed && stamp_len > 0 && (size_t)stamp_len < sizeof(stamp)) {
+		(void)native_gpu_addon_write(stamp_path, (const uint8_t *)stamp, (uint64_t)stamp_len, 0644, ctx);
 	}
 }
 
