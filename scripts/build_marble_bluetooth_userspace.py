@@ -76,7 +76,8 @@ def optional_command_patches(image):
               for index, (before, after) in enumerate(zip(original, replacement, strict=True))))
 
 
-def extended_scan_patches(image, experimental_advertising=False):
+def extended_scan_patches(image, experimental_advertising=False, coherent_advertising=False,
+                          advertising_instances=1):
     descriptor_table = 0xa3c578
     command_descriptors = (
         (0xcc, 0x2036, 0x2404), (0xcd, 0x2037, 0x2408),
@@ -148,7 +149,9 @@ def extended_scan_patches(image, experimental_advertising=False):
         )
         advertising_patches = ((0x50c954, branch(0x50c954, 0x25c9cc, link=True), branch(0x50c954, initiate, link=True)),)
     else:
-        family_replacement, advertising_patches = experimental_advertising_patches(family, capability, complete)
+        family_replacement, advertising_patches = experimental_advertising_patches(family, capability, complete, advertising_instances)
+    if coherent_advertising:
+        advertising_patches += coherent_advertising_patches(capability)
     return ((complete, 0xd00035a1, branch(complete, publish)),
             *advertising_patches,
             (family - 4, 0x34000240, branch(family - 4, 0x50c8b4)),
@@ -162,11 +165,12 @@ def extended_scan_patches(image, experimental_advertising=False):
               for index, (before, after) in enumerate(zip(original, replacement, strict=True))))
 
 
-def experimental_advertising_patches(family, capability, complete):
+def experimental_advertising_patches(family, capability, complete, advertising_instances):
     # The board supplies no product-specific advertising-set count. The native
-    # standard advertising path needs one instance and assigns it handle zero.
-    # A controller that advertises the complete extended command set supports
-    # at least that instance. Keep any count selected by the product profile.
+    # standard advertising path allocates each configured instance. Preserve a
+    # count selected by the product profile. The native table holds five records.
+    if not 1 <= advertising_instances <= 5:
+        raise ValueError("Advertising instance count exceeds the native table")
     advertising = 0x50c6e8
     advertising_original = (0x900016E8, 0xFD44C900, 0xBD0093E0, 0xB90097F6,
                             0x90FFD7A0, 0x91000000, 0xB00022A3)
@@ -174,10 +178,10 @@ def experimental_advertising_patches(family, capability, complete):
         0x392E0540,  # strb w0, [x10, #0xb81] (native extended advertising selector)
         adrp(advertising + 4, 0xa4a9b0, 10),
         0x3966C149,  # ldrb w9, [x10, #0x9b0]
-        0x35000049,  # cbnz w9, keep the product profile's count
-        0x3926C140,  # strb w0, [x10, #0x9b0] (one advertising set)
-        branch(advertising + 20, family + 56),
-        0xD503201F,
+        0x35000069,  # cbnz w9, keep the product profile's count
+        0x52800009 | (advertising_instances << 5),
+        0x3926C149,  # strb w9, [x10, #0x9b0]
+        branch(advertising + 24, family + 56),
     )
     family_replacement = (
         adrp(family, capability, 8),
@@ -204,6 +208,74 @@ def experimental_advertising_patches(family, capability, complete):
     )
 
 
+def coherent_advertising_patches(capability):
+    # The platform setter and the broadcaster's cached model decision both run
+    # after Supported Commands has selected extended advertising. Propagate that
+    # selection to both consumers so they issue the same HCI command family.
+    setter, broadcaster = 0x67e5f0, 0x67e600
+    selector = 0xa4eb81
+    load = 0x396e0508  # ldrb w8, [x8, #0xb81]
+    original = (0x790023ff, 0xd0ffcc00, 0x91000000, 0xf0001863, 0x91289863,
+                0x910043e4, 0xaa1403e1, 0x52800002, 0x52800045, 0x9405375e)
+    replacement = (
+        adrp(setter, selector, 8), load, 0x2a080380, 0xd65f03c0,
+        adrp(broadcaster, selector, 8), load, 0x2a080000,
+        0x3907a6c0, 0xd65f03c0, 0xd503201f,
+    )
+    # The model can report zero standard instances after HCI initialization.
+    # Retain the count already published by the controller-family selection.
+    count = 0x50c798
+    count_original = (0x900016e8, 0xfd44c900, 0xbd0093e0, 0xb90097f6,
+                      0x90ffd7a0, 0x91000000, 0xb00022a3)
+    count_replacement = (
+        adrp(count, selector, 8), load,
+        0x34000068,  # cbz w8, native setter
+        adrp(count + 12, 0xa4a9b0, 8),
+        0x3966c100,  # ldrb w0, [x8, #0x9b0]
+        branch(count + 20, 0x24b914),
+        0xd503201f,
+    )
+    # The native GAP start path selects single or multiple instances using a
+    # board property. Use the published capability before that branch.
+    gap_start = count + 28
+    gap_original = (0x91283063, 0x910243e4, 0xaa1b03e1,
+                    0x52800002, 0x52800105, 0x940afef1)
+    gap_replacement = (
+        adrp(gap_start, selector, 8), load, 0x2a0802b5,
+        0x34000055,  # cbz w21, single-instance path
+        branch(gap_start + 16, 0x267ac0),
+        branch(gap_start + 20, 0x267b38),
+    )
+    # Preserve the same initiating decision on the later platform-setter path.
+    initiate = 0x50c704
+    initiating_original = (0x91276063, 0x910243e4, 0xaa1503e1,
+                           0x52800002, 0x52800105, 0x940aff1d)
+    initiating_replacement = (
+        adrp(initiate, capability, 8), 0x3952f508, 0x121b0908,
+        0x7103811f, 0x1a9f17e0, branch(initiate + 20, 0x25c9cc),
+    )
+    return (
+        # Reissue the per-set random address on start. A previous refresh can
+        # cache the same address while the controller has no advertising set.
+        (0x24d788, 0x54000320, 0xd503201f),
+        (0x267abc, 0x340003f5, branch(0x267abc, gap_start)),
+        (0x50c794, 0x340001c0, branch(0x50c794, 0x50c7cc)),
+        (0x50c948, 0xaa1c03e0, branch(0x50c948, setter, link=True)),
+        (0x50c9c8, branch(0x50c9c8, 0x24b914, link=True), branch(0x50c9c8, count, link=True)),
+        (0x50c954, branch(0x50c954, 0x25c9cc, link=True), branch(0x50c954, initiate, link=True)),
+        (0x67e4d4, 0x3907a6c0, branch(0x67e4d4, broadcaster, link=True)),
+        (0x67e5ec, 0x34000300, branch(0x67e5ec, 0x67e64c)),
+        *((setter + 4 * i, before, after)
+          for i, (before, after) in enumerate(zip(original, replacement, strict=True))),
+        *((count + 4 * i, before, after)
+          for i, (before, after) in enumerate(zip(count_original, count_replacement, strict=True))),
+        *((gap_start + 4 * i, before, after)
+          for i, (before, after) in enumerate(zip(gap_original, gap_replacement, strict=True))),
+        *((initiate + 4 * i, before, after)
+          for i, (before, after) in enumerate(zip(initiating_original, initiating_replacement, strict=True))),
+    )
+
+
 def launchd_cache(addon):
     data = addon.read_bytes()
     if data[:8] != b'NGPUADD2' or struct.unpack_from('<Q', data, 16)[0] != len(data):
@@ -223,11 +295,14 @@ def launchd_cache(addon):
     raise ValueError('Baseline lacks its signed Wi-Fi launchd cache')
 
 
-def patch_daemon(source, target, entitlement_path, experimental_advertising=False):
+def patch_daemon(source, target, entitlement_path, experimental_advertising=False,
+                 coherent_advertising=False, advertising_instances=1):
     image = bytearray(source.read_bytes())
     if hashlib.sha256(image).hexdigest() != DAEMON_SHA256:
         raise ValueError('Unrecognized 22H384 bluetoothd')
-    patches = (*DAEMON_PATCHES, *optional_command_patches(image), *extended_scan_patches(image, experimental_advertising))
+    patches = (*DAEMON_PATCHES, *optional_command_patches(image),
+               *extended_scan_patches(image, experimental_advertising or coherent_advertising,
+                                      coherent_advertising, advertising_instances))
     for offset, original, replacement in patches:
         if struct.unpack_from('<I', image, offset)[0] != original:
             raise ValueError(f'Unexpected instruction at {offset:#x}')
@@ -252,7 +327,13 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--experimental-advertising', action='store_true',
                         help='Reproduce the experimental controller advertising candidate')
+    parser.add_argument('--coherent-advertising', action='store_true',
+                        help='Synchronize the broadcaster with the controller command family')
+    parser.add_argument('--advertising-instances', type=int, choices=range(1, 6), default=1,
+                        help='Standard extended advertising instances for this board')
     args = parser.parse_args()
+    if args.advertising_instances != 1 and not args.coherent_advertising:
+        parser.error('--advertising-instances requires --coherent-advertising')
     out = args.output.resolve()
     version = plistlib.loads((args.os_root / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())
     if version['ProductBuildVersion'] != '22H384':
@@ -280,7 +361,8 @@ def main():
         raise ValueError('BlueTool entitlements differ')
     daemon = out / 'bin/bluetoothd'
     daemon_patches = patch_daemon(args.os_root / 'usr/sbin/bluetoothd', daemon,
-                                 out / 'bluetoothd.entitlements.plist', args.experimental_advertising)
+                                 out / 'bluetoothd.entitlements.plist', args.experimental_advertising,
+                                 args.coherent_advertising, args.advertising_instances)
     original = launchd_cache(args.baseline_addon)
     cache = plistlib.loads(original)
     jobs = cache['LaunchDaemons']
@@ -289,7 +371,9 @@ def main():
         raise ValueError('Expected one BlueTool launchd job')
     key = matches[0]
     job = jobs[key]
-    if job.get('ProgramArguments', [None])[0] != '/usr/sbin/BlueTool' or job.get('MachServices') != {'com.apple.BlueTool': True}:
+    blue_tool_paths = {'/usr/sbin/BlueTool', '/usr/libexec/unixnu-BlueTool'}
+    if (job.get('ProgramArguments', [None])[0] not in blue_tool_paths
+            or job.get('MachServices') != {'com.apple.BlueTool': True}):
         raise ValueError('Unexpected BlueTool entry point or Mach service')
     job.update(Program='/usr/libexec/unixnu-BlueTool', ProgramArguments=['/usr/libexec/unixnu-BlueTool'],
                UserName='root', EnableTransactions=False, EnablePressuredExit=False, ThrottleInterval=3)
@@ -298,7 +382,7 @@ def main():
         raise ValueError('Expected one bluetoothd launchd job')
     daemon_job = daemon_jobs[0]
     argv = daemon_job.get('ProgramArguments', [])
-    if not argv or argv[0] != '/usr/sbin/bluetoothd':
+    if not argv or argv[0] not in {'/usr/sbin/bluetoothd', '/usr/libexec/bluetoothd'}:
         raise ValueError('Unexpected bluetoothd entry point')
     daemon_job.update(Program='/usr/libexec/bluetoothd', ProgramArguments=['/usr/libexec/bluetoothd', *argv[1:]])
     destination = out / 'xpc/launchd.plist'
@@ -319,7 +403,8 @@ def main():
                   original_launchd_sha256=hashlib.sha256(original).hexdigest(),
                   original_bluetool_sha256=digest(source), original_entitlements_preserved=True,
                   additional_sysctl_reads=service_entitlements[allowed_reads],
-                  daemon_input_sha256=DAEMON_SHA256, daemon_patches=daemon_patches)
+                  daemon_input_sha256=DAEMON_SHA256, daemon_patches=daemon_patches,
+                  advertising_instances=args.advertising_instances)
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(out)
 

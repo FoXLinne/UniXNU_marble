@@ -19,6 +19,8 @@ void qbt_transport_power_result(bool enabled, int error, const char *firmware, u
 uint32_t qbt_transport_receive(const uint8_t *, uint32_t);
 uint32_t qbt_transport_tx_pending(void);
 uint32_t qbt_transport_tx_take(uint8_t *, uint32_t);
+uint64_t qbt_transport_session(void);
+bool qbt_transport_bind_session(uint64_t);
 bool qbt_transport_active(void);
 bool qbt_transport_connected(void);
 #ifdef __cplusplus

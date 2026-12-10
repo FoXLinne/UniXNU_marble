@@ -52,6 +52,7 @@ static struct {
     int power_result;
     char firmware[64];
     uint64_t rx_dropped;
+    uint64_t session_generation, uart_generation;
 } bt_sk={.boot=ENETDOWN,.spec={2048,16,16}};
 
 /* Native stack activity: power requests, boot-state reads, control connects, channel requests. */
@@ -115,7 +116,8 @@ uint32_t qbt_transport_receive(const uint8_t *data,uint32_t n)
 {
     if(!n) return 0;
     lck_mtx_lock(&bt_sk_lock);
-    if(!bt_sk.connected || bt_sk.closing || bt_sk.boot) {
+    if(!bt_sk.connected || bt_sk.closing || bt_sk.boot ||
+       bt_sk.uart_generation != bt_sk.session_generation) {
         bt_sk.rx_dropped+=n;lck_mtx_unlock(&bt_sk_lock);return n;
     }
     if(n>BT_SK_FIFO-bt_sk.rx_len) n=BT_SK_FIFO-bt_sk.rx_len;
@@ -134,13 +136,36 @@ uint32_t qbt_transport_tx_pending(void)
 uint32_t qbt_transport_tx_take(uint8_t *data,uint32_t max)
 {
     lck_mtx_lock(&bt_sk_lock);
-    if (bt_sk_io_status()) {lck_mtx_unlock(&bt_sk_lock);return 0;}
+    if (bt_sk_io_status() || bt_sk.uart_generation != bt_sk.session_generation) {
+        lck_mtx_unlock(&bt_sk_lock);
+        return 0;
+    }
     uint32_t n=bt_sk.tx_len<max?bt_sk.tx_len:max;
     bt_sk_fifo_get(bt_sk.tx,&bt_sk.tx_head,&bt_sk.tx_len,data,n);
     if(n && bt_sk.txring && !bt_sk.closing) bt_sk_notify(bt_sk.txring);
     else lck_mtx_unlock(&bt_sk_lock);
     return n;
 }
+/* Only the UART worker binds a control session. The generation also changes
+ * when disconnect and reopen both occur between two worker iterations. */
+uint64_t qbt_transport_session(void)
+{
+    lck_mtx_lock(&bt_sk_lock);
+    uint64_t session = bt_sk.connected && !bt_sk.closing ? bt_sk.session_generation : 0;
+    lck_mtx_unlock(&bt_sk_lock);
+    return session;
+}
+
+bool qbt_transport_bind_session(uint64_t session)
+{
+    lck_mtx_lock(&bt_sk_lock);
+    bool current = session && bt_sk.connected && !bt_sk.closing &&
+        session == bt_sk.session_generation;
+    bt_sk.uart_generation = current ? session : 0;
+    lck_mtx_unlock(&bt_sk_lock);
+    return current;
+}
+
 bool qbt_transport_active(void)
 {
     lck_mtx_lock(&bt_sk_lock);
@@ -320,6 +345,7 @@ static errno_t bt_sk_connect(kern_ctl_ref ref __unused,struct sockaddr_ctl *sac,
 {
     lck_mtx_lock(&bt_sk_lock);
     if(bt_sk.connected) {lck_mtx_unlock(&bt_sk_lock);return EBUSY;}
+    if (++bt_sk.session_generation == 0) ++bt_sk.session_generation;
     bt_sk.connected=true;bt_sk.closing=false;bt_sk.unit=sac->sc_unit;*unitinfo=&bt_sk;
     bt_sk_termios_default();
     /* A client on a stopped controller restarts it. BlueTool shares that request. */

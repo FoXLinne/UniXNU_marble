@@ -47,6 +47,7 @@ static bool slot_available;
 static struct {
     int boot, power_result;
     bool connected, closing, power_pending;
+    uint64_t session_generation, uart_generation;
     unsigned busy;
     uint32_t rx_head, rx_len, tx_head, tx_len, spec[3];
     uint8_t tx[BT_SK_FIFO];
@@ -95,6 +96,8 @@ main = r'''
 int main(void) {
     uint8_t tx[32];
     bt_sk.connected = true;
+    bt_sk.session_generation = 1;
+    assert(qbt_transport_bind_session(qbt_transport_session()));
     bt_sk.rxring = (void *)1;
     bt_sk.txring = (void *)2;
     bt_sk.spec[0] = sizeof(tx);
@@ -117,6 +120,10 @@ int main(void) {
     qbt_transport_power_result(true, 0, "WCN6855", 3000000);
     assert(!bt_sk.power_pending && !bt_sk.boot && !bt_sk.power_result);
     assert(power_wakeups == 1 && boot_wakeups == 1 && notifications >= 2);
+    ++bt_sk.session_generation;
+    assert(!qbt_transport_tx_take(tx, sizeof(tx)) && bt_sk.tx_len == sizeof(reset));
+    assert(!qbt_transport_bind_session(1));
+    assert(qbt_transport_bind_session(2));
     assert(qbt_transport_tx_take(tx, sizeof(tx)) == sizeof(reset));
     assert(!memcmp(tx, reset, sizeof(reset)) && !bt_sk.tx_len);
 
@@ -144,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='qbt-reopen-') as directory:
     executable = Path(directory) / 'reopen'
     source.write_text(headers + '\n'.join(function(name) for name in (
         'bt_sk_fifo_put', 'bt_sk_fifo_get', 'bt_sk_notify', 'bt_sk_io_status',
-        'bt_sk_request_power_locked', 'qbt_transport_tx_take', 'bt_sk_sync_tx',
+        'qbt_transport_session', 'qbt_transport_bind_session', 'bt_sk_request_power_locked', 'qbt_transport_tx_take', 'bt_sk_sync_tx',
         'qbt_transport_power_result',
     )) + main)
     subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',

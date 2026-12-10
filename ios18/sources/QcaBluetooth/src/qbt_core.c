@@ -69,8 +69,9 @@ static void trace_event(struct qbt *q, const uint8_t *p, unsigned n)
     bool keep = p[0] == 0x01 || p[0] == 0x02 || p[0] == 0x07 ||
         p[0] == 0x10 || p[0] == 0x22 || p[0] == 0x2f ||
         p[0] == 0x03 || p[0] == 0x05 || p[0] == 0x06 || p[0] == 0x08 ||
-        p[0] == 0x31 || p[0] == 0x32 || p[0] == 0x36 ||
-        (p[0] == 0x3e && n >= 4 && (p[2] == 0x01 || p[2] == 0x0a));
+        p[0] == 0x31 || p[0] == 0x32 || p[0] == 0x36 || p[0] == 0x59 ||
+        (p[0] == 0x3e && n >= 4 && (p[2] == 0x01 || p[2] == 0x03 || p[2] == 0x05 ||
+            p[2] == 0x0a || p[2] == 0x0c || p[2] == 0x29));
     if (n >= 6 && (p[0] == 0x0e || p[0] == 0x0f)) {
         unsigned at = p[0] == 0x0e ? 3 : 4;
         keep = trace_command(p[at] | (unsigned)p[at + 1] << 8);
@@ -155,11 +156,19 @@ static void note_page_result(struct qbt *q, const uint8_t *event, unsigned size)
         event[0] != 0x03 || event[1] != 11 || event[11] != 1)
         return;
     const uint8_t *peer = event + 5;
+    struct qbt_page_timeout *slot = q->page_timeouts;
+    for (unsigned i = 0; i < sizeof(q->page_timeouts) / sizeof(*slot); ++i) {
+        struct qbt_page_timeout *entry = &q->page_timeouts[i];
+        if (entry->until && !memcmp(entry->peer, peer, sizeof(entry->peer))) {
+            if (!event[2]) entry->until = 0;
+            slot = entry;
+            break;
+        }
+        if (entry->until < slot->until) slot = entry;
+    }
     if (event[2] == 0x04) {
-        memcpy(q->page_timeout_peer, peer, sizeof(q->page_timeout_peer));
-        q->page_timeout_until = now(q) + 30000000000ULL;
-    } else if (!event[2] && !memcmp(peer, q->page_timeout_peer, sizeof(q->page_timeout_peer))) {
-        q->page_timeout_until = 0;
+        memcpy(slot->peer, peer, sizeof(slot->peer));
+        slot->until = now(q) + 30000000000ULL;
     }
 }
 
@@ -168,37 +177,28 @@ static unsigned tx_index(const struct qbt *q, unsigned offset)
     return (q->tx_head + offset) % QBT_TX_CAPACITY;
 }
 
-/* Wait for a split H4 command before relying on its peer and clock fields. */
-static bool page_retry_ready(const struct qbt *q, uint64_t time)
-{
-    if (time >= q->page_timeout_until || q->tx_frame.type || !q->tx_length ||
-        q->tx[q->tx_head] != 1)
-        return true;
-    if (q->tx_length < 4)
-        return false;
-    return q->tx[tx_index(q, 1)] != 0x05 || q->tx[tx_index(q, 2)] != 0x04 ||
-        q->tx[tx_index(q, 3)] != 13 || q->tx_length >= 17;
-}
-
 static void prepare_page_retry(struct qbt *q, uint64_t time)
 {
-    if (time >= q->page_timeout_until || q->tx_frame.type || q->tx_length < 17 ||
+    if (q->ops.controller_family != QBT_WCN6855 || q->tx_frame.type || q->tx_length < 17 ||
         q->tx[q->tx_head] != 1 || q->tx[tx_index(q, 1)] != 0x05 ||
         q->tx[tx_index(q, 2)] != 0x04 || q->tx[tx_index(q, 3)] != 13 ||
         !(q->tx[tx_index(q, 15)] & 0x80))
         return;
-    for (unsigned i = 0; i < sizeof(q->page_timeout_peer); ++i) {
-        if (q->tx[tx_index(q, 4 + i)] != q->page_timeout_peer[i])
-            return;
+    uint8_t peer[6];
+    for (unsigned i = 0; i < sizeof(peer); ++i) peer[i] = q->tx[tx_index(q, 4 + i)];
+    for (unsigned i = 0; i < sizeof(q->page_timeouts) / sizeof(q->page_timeouts[0]); ++i) {
+        const struct qbt_page_timeout *entry = &q->page_timeouts[i];
+        if (time < entry->until && !memcmp(peer, entry->peer, sizeof(peer))) {
+            q->tx[tx_index(q, 12)] = 2;
+            q->tx[tx_index(q, 14)] = 0;
+            q->tx[tx_index(q, 15)] = 0;
+            break;
+        }
     }
-    q->tx[tx_index(q, 12)] = 2;
-    q->tx[tx_index(q, 14)] = 0;
-    q->tx[tx_index(q, 15)] = 0;
 }
 
-/* A WCN6855 active scan needs repeated reports for host-side discovery aging.
- * Leave the controller's duplicate filter in place for passive scanning. */
-static bool scan_command_ready(const struct qbt *q)
+/* Wait for the complete H4 command before inspecting or changing its parameters. */
+static bool controller_command_ready(const struct qbt *q)
 {
     if (q->ops.controller_family != QBT_WCN6855 || q->tx_frame.type ||
         !q->tx_length || q->tx[q->tx_head] != 1)
@@ -207,25 +207,64 @@ static bool scan_command_ready(const struct qbt *q)
         return false;
     unsigned opcode = q->tx[tx_index(q, 1)] | (unsigned)q->tx[tx_index(q, 2)] << 8;
     unsigned length = q->tx[tx_index(q, 3)];
-    return !((opcode == 0x2041 && (length == 8 || length == 13)) ||
-             (opcode == 0x2042 && length == 6)) || q->tx_length >= length + 4;
+    const bool needs_parameters = (opcode == 0x2043 && length == 26) ||
+        (opcode == 0x0c1a && length == 1) ||
+        (opcode == 0x0405 && length == 13) ||
+        (opcode == 0x0c6d && length == 2) ||
+        (opcode == 0x2041 && (length == 8 || length == 13)) ||
+        (opcode == 0x2042 && length == 6);
+    return !needs_parameters || q->tx_length >= length + 4;
 }
 
-static void prepare_scan_command(struct qbt *q)
+static void prepare_controller_command(struct qbt *q)
 {
     if (q->ops.controller_family != QBT_WCN6855 || q->tx_frame.type ||
-        q->tx_length < 10 || q->tx[q->tx_head] != 1 || q->tx[tx_index(q, 2)] != 0x20)
+        q->tx_length < 4 || q->tx[q->tx_head] != 1)
         return;
-    uint8_t opcode = q->tx[tx_index(q, 1)];
+    unsigned opcode = q->tx[tx_index(q, 1)] | (unsigned)q->tx[tx_index(q, 2)] << 8;
     unsigned length = q->tx[tx_index(q, 3)];
-    if (opcode == 0x41 && (length == 8 || length == 13)) {
+    if (q->tx_length < length + 4)
+        return;
+    /* WCN6855 loses the first data events with the 22H384 fast-start tuple.
+     * Match the complete 1M timing request. Keep the peer, address policy,
+     * scan window, and subsequent connection updates under host control. */
+    if (opcode == 0x2043 && length == 26 && q->tx[tx_index(q, 13)] == 1) {
+        static const uint8_t fast_start[] = {8, 0, 24, 0, 0, 0, 72, 0, 2, 0, 12, 0};
+        static const uint8_t stable_start[] = {24, 0, 24, 0, 0, 0, 200, 0, 0, 0, 0, 0};
+        for (unsigned i = 0; i < sizeof(fast_start); ++i) {
+            if (q->tx[tx_index(q, 18 + i)] != fast_start[i]) return;
+        }
+        for (unsigned i = 0; i < sizeof(stable_start); ++i)
+            q->tx[tx_index(q, 18 + i)] = stable_start[i];
+        return;
+    }
+    // Bluetooth 5.3 repurposed Simultaneous_LE_Host as an unused field.
+    // Keep LE_Supported_Host and clear the legacy second parameter.
+    if (opcode == 0x0c6d && length == 2) {
+        q->tx[tx_index(q, 5)] = 0;
+        return;
+    }
+    if (opcode == 0x0c1a && length == 1) {
+        q->discoverable_requested = (q->tx[tx_index(q, 4)] & 1) != 0;
+        q->discoverable_pending = true;
+        return;
+    }
+    // Let the host age repeated active-scan reports. Keep passive-scan filtering.
+    if (opcode == 0x2041 && (length == 8 || length == 13)) {
         uint8_t phys = q->tx[tx_index(q, 6)];
+        /* A general inquiry is a foreground discovery request. Collect 1M
+         * scan responses as well, so scannable devices can supply their names.
+         * Keep the original scan policy for filtered and background scans. */
+        if ((q->classic_inquiry_active || q->discoverable) && q->tx[tx_index(q, 5)] == 0 &&
+            ((phys == 1 && length == 8) || (phys == 5 && length == 13)) &&
+            q->tx[tx_index(q, 7)] == 0)
+            q->tx[tx_index(q, 7)] = 1;
         q->scan_params_pending = true;
         q->scan_pending_active =
             ((phys == 1 || phys == 4) && length == 8 && q->tx[tx_index(q, 7)] == 1) ||
             (phys == 5 && length == 13 &&
              (q->tx[tx_index(q, 7)] == 1 || q->tx[tx_index(q, 12)] == 1));
-    } else if (opcode == 0x42 && length == 6 && q->scan_active &&
+    } else if (opcode == 0x2042 && length == 6 && q->scan_active &&
                q->tx[tx_index(q, 4)] == 1 && q->tx[tx_index(q, 5)] == 1) {
         q->tx[tx_index(q, 5)] = 0;
     }
@@ -233,14 +272,28 @@ static void prepare_scan_command(struct qbt *q)
 
 static void note_scan_result(struct qbt *q, const uint8_t *event, unsigned size)
 {
+    if (event[0] == 0x01 && size == 3) {
+        q->classic_inquiry_active = false;
+        return;
+    }
+    if (size == 6 && event[0] == 0x0f && event[4] == 0x01 && event[5] == 0x04) {
+        if (!event[2]) q->classic_inquiry_active = true;
+        return;
+    }
     if (size != 6 || event[0] != 0x0e)
         return;
-    if (event[3] == 0x41 && event[4] == 0x20 && q->scan_params_pending) {
+    if (event[3] == 0x1a && event[4] == 0x0c && q->discoverable_pending) {
+        if (!event[5]) q->discoverable = q->discoverable_requested;
+        q->discoverable_pending = false;
+    } else if (event[3] == 0x02 && event[4] == 0x04 && !event[5]) {
+        q->classic_inquiry_active = false;
+    } else if (event[3] == 0x41 && event[4] == 0x20 && q->scan_params_pending) {
         if (!event[5])
             q->scan_active = q->scan_pending_active;
         q->scan_params_pending = false;
     } else if (event[3] == 0x03 && event[4] == 0x0c && !event[5]) {
-        q->scan_params_pending = q->scan_active = false;
+        q->scan_params_pending = q->scan_active = q->classic_inquiry_active = false;
+        q->discoverable_pending = q->discoverable = false;
     }
 }
 
@@ -354,7 +407,7 @@ void qbt_step(struct qbt *q) {
     if (q->info.state == 3) return;
     (void)flush(q);
     uint64_t t = now(q);
-    bool host_ready = q->service && q->tx_length && scan_command_ready(q) && page_retry_ready(q, t);
+    bool host_ready = q->service && q->tx_length && controller_command_ready(q);
     bool pending = q->command_length || host_ready;
     /* A control byte needs the UART clock as much as a packet does. */
     if (pending || q->control_length) {
@@ -382,7 +435,7 @@ void qbt_step(struct qbt *q) {
         if (cmd) { p = q->command + q->command_offset; n = q->command_length - q->command_offset; }
         else if (host_ready) {
             prepare_page_retry(q, t);
-            prepare_scan_command(q);
+            prepare_controller_command(q);
             p = q->tx + q->tx_head;
             n = QBT_TX_CAPACITY - q->tx_head;
             if (n > q->tx_length) n = q->tx_length;
@@ -431,9 +484,8 @@ uint64_t qbt_deadline(const struct qbt *q) {
     uint64_t deadline = UINT64_MAX;
     if (idle && q->tx_state != QBT_WAKING) {
         if (q->command_length) return q->write_retry_at;
-        if (q->service && q->tx_length && scan_command_ready(q)) {
-            if (page_retry_ready(q, now(q))) return q->write_retry_at;
-            deadline = q->page_timeout_until;
+        if (q->service && q->tx_length && controller_command_ready(q)) {
+            return q->write_retry_at;
         }
     }
     if (q->tx_state == QBT_WAKING && q->retry_at) return q->retry_at;
@@ -446,8 +498,9 @@ void qbt_set_service(struct qbt *q, bool enabled) {
     if (!q->service) {
         if(q->tx_frame.type){q->info.state=3;q->info.error=-ECANCELED;}
         q->drop = true;
-        q->page_timeout_until = 0;
-        q->scan_params_pending = q->scan_active = false;
+        memset(q->page_timeouts, 0, sizeof(q->page_timeouts));
+        q->scan_params_pending = q->scan_active = q->classic_inquiry_active = false;
+        q->discoverable_pending = q->discoverable = false;
         q->tx_head = q->tx_length = 0; q->forward_length = q->forward_offset = 0;
     }
 }

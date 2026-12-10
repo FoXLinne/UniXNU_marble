@@ -61,8 +61,11 @@ struct Bluetooth {
     struct qbt_geni geni;
     struct qbt *core;
     uint64_t rx_sequence;
+    uint64_t rxWakeUntil;
+    uint64_t aclHandles[64];
+    unsigned aclHandleCount;
     uint32_t pending,rx_wake,power_request,started;
-    unsigned log,baud;
+    unsigned log,baud,keepUartClock;
     uint8_t address[6];
     bool resources,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback;
     uint8_t loop_rx[16];unsigned loop_length;
@@ -73,6 +76,8 @@ static_assert((kXo+1)*4096u<=kTlmmBytes,"Bluetooth GPIO exceeds the TLMM mapping
 constexpr uint32_t kBtEnableCfg=(7u<<6)|(1u<<9); // bt-en-pins: 16 mA, no bias, output
 constexpr uint32_t kDmaBytes=32768;
 constexpr uint32_t kOperatingBaud=3000000;
+// Qualcomm retries an unacknowledged IBS WAKE_IND every 100 ms.
+constexpr uint64_t kRxWakeGraceNs = 250000000ULL;
 constexpr uint64_t kStartupGraceNs=5000000000ULL;
 constexpr uint64_t kDisconnectGraceNs=500000000ULL;
 bool map(Region &r,uint64_t base,size_t bytes) {
@@ -89,7 +94,8 @@ static bool connectionOpcode(unsigned opcode) {
     case 0x0405: case 0x0406: case 0x0408: case 0x0409: case 0x040a:
     case 0x0411: case 0x0413: case 0x0419: case 0x041b: case 0x041c:
     case 0x041d: case 0x041f: case 0x042b: case 0x0434: case 0x042c:
-    case 0x042d: case 0x200d: case 0x200e: case 0x2043:
+    case 0x042d: case 0x200d: case 0x200e: case 0x2013: case 0x2016:
+    case 0x2019: case 0x201a: case 0x201b: case 0x2043:
         return true;
     default:
         return false;
@@ -117,7 +123,24 @@ void linkEvent(unsigned direction, unsigned code, unsigned handle, unsigned stat
             direction, code, handle, status, flags, length);
 }
 static bool initializationOpcode(unsigned opcode) {
-    return (opcode >= 0x0c00 && opcode < 0x2100) || (opcode & 0xfc00) == 0xfc00;
+    return opcode == 0x0401 || opcode == 0x0402 ||
+        (opcode >= 0x0c00 && opcode < 0x2100) || (opcode & 0xfc00) == 0xfc00;
+}
+void resetAclHandles() {
+    memset(bt.aclHandles, 0, sizeof(bt.aclHandles));
+    bt.aclHandleCount = 0;
+}
+void updateAclHandle(unsigned handle, bool connected) {
+    if (handle > 0xeff) return;
+    uint64_t &word = bt.aclHandles[handle / 64];
+    const uint64_t bit = UINT64_C(1) << (handle % 64);
+    if (connected && !(word & bit)) {
+        word |= bit;
+        ++bt.aclHandleCount;
+    } else if (!connected && (word & bit)) {
+        word &= ~bit;
+        --bt.aclHandleCount;
+    }
 }
 void traceHci(void *,bool tx,uint8_t type,const uint8_t *p,size_t n) {
     if (bt.initializing) return;
@@ -130,13 +153,39 @@ void traceHci(void *,bool tx,uint8_t type,const uint8_t *p,size_t n) {
     if(tx && type==1 && n>=3) {
         unsigned op=p[0]|unsigned(p[1])<<8;
         if (!initializationOpcode(op) && !connectionOpcode(op)) return;
-        unsigned handle=(op==0x0406 || op==0x0411) && n>=5 ? p[3]|unsigned(p[4])<<8 : 0;
+        const bool hasHandle = op == 0x0406 || op == 0x0411 || op == 0x0413 ||
+            op == 0x1408 || op == 0x2013 || op == 0x2016 || op == 0x2019;
+        unsigned handle = hasHandle && n >= 5 ? p[3] | (unsigned(p[4]) << 8) : 0;
         unsigned status=op==0x0434 && n>=10?p[9]:0;
         unsigned flags=op==0x042b && n>=12?p[9]|unsigned(p[10])<<8|unsigned(p[11])<<16:0;
         if (op == 0x0405 && n >= 16) {
             unsigned packet_type = p[9] | (unsigned)p[10] << 8;
             flags = packet_type | ((unsigned)(p[11] & 3) << 16) |
                 ((unsigned)(p[14] >> 7) << 18) | ((unsigned)(p[15] & 1) << 19);
+        } else if (op == 0x0413 && n == 6) {
+            flags = p[5];
+        } else if (op == 0x0406 && n == 6) {
+            flags = p[5]; // HCI disconnect reason requested by the host
+        } else if (op == 0x0c6d && n == 5) {
+            flags = p[3] | (unsigned(p[4]) << 8);
+        } else if (op == 0x2036 && n == 28) {
+            flags = p[3] | (unsigned(p[4]) << 8) | (unsigned(p[5]) << 16) |
+                (unsigned(p[13]) << 24);
+        } else if (op == 0x2035 && n == 10) {
+            flags = p[3];
+        } else if (op == 0x2039 && n >= 5) {
+            flags = p[3] | (unsigned(p[4]) << 8);
+            if (n >= 9) {
+                handle = p[5];
+                flags |= unsigned(p[6]) << 16 | unsigned(p[7]) << 24;
+                status = p[8];
+            }
+        } else if (op == 0x2041 && n >= 11) {
+            flags = p[5] | (unsigned(p[6]) << 8) | (unsigned(p[7]) << 16) |
+                (unsigned(p[9]) << 24);
+        } else if (op == 0x2043 && n >= 29) {
+            // Initiator policy, own address type and PHY mask. Omit peer address.
+            flags = p[3] | (unsigned(p[4]) << 8) | (unsigned(p[12]) << 16);
         } else if ((op == 0x2042 || op == 0x200c) && n >= 5) {
             flags = p[3] | ((unsigned)p[4] << 8);
         }
@@ -147,21 +196,32 @@ void traceHci(void *,bool tx,uint8_t type,const uint8_t *p,size_t n) {
     if((ev==0x0e || ev==0x0f) && n>=6) {
         unsigned at=ev==0x0e?3:4,op=p[at]|unsigned(p[at+1])<<8;
         if (!initializationOpcode(op) && !connectionOpcode(op)) return;
+        if (op == 0x0c03 && ev == 0x0e && !p[5]) resetAclHandles();
         linkEvent(0,op,0,p[ev==0x0e?5:2],ev,(unsigned)n-2);return;
     }
     switch(ev) {
-    case 0x03:case 0x05:case 0x06:case 0x08:
+    case 0x03:case 0x05:case 0x06:case 0x08:case 0x59:
         if(n<5)return;
         status=p[2];handle=p[3]|unsigned(p[4])<<8;
-        if(ev==0x05 && n>=6)flags=p[5];break;
+        if (n >= 6 && (ev == 0x05 || ev == 0x08 || ev == 0x59)) flags = p[5];
+        if (!status && ev == 0x03 && n == 13 && p[11] == 1) updateAclHandle(handle, true);
+        if (!status && ev == 0x05) updateAclHandle(handle, false);
+        break;
+    case 0x01:case 0x02:case 0x22:case 0x2f:
+        if (n < 3) return;
+        flags = p[2];
+        break;
     case 0x31:break;
     case 0x32:
         if(n<11)return;
         flags=p[8]|unsigned(p[9])<<8|unsigned(p[10])<<16;break;
     case 0x36:if(n<3)return;status=p[2];break;
     case 0x3e:
-        if(n<6 || (p[2]!=1 && p[2]!=0x0a))return;
-        flags=p[2];status=p[3];handle=p[4]|unsigned(p[5])<<8;break;
+        if(n<6)return;
+        flags=p[2];status=p[3];handle=p[4]|unsigned(p[5])<<8;
+        if (!status && ((flags == 0x01 && n == 21) || (flags == 0x0a && n == 33) ||
+            (flags == 0x29 && n == 36))) updateAclHandle(handle, true);
+        break;
     default:return;
     }
     linkEvent(0,ev,handle,status,flags,(unsigned)n-2);
@@ -261,10 +321,11 @@ void pump(void *) {
         native_bluetooth_boot_state[10]=(uint32_t)stats.tlv_acks|((uint32_t)stats.tlv_sent<<16);
         native_bluetooth_boot_state[11]=(uint32_t)stats.hardware_errors|((uint32_t)stats.last_hardware_error<<8)|((uint32_t)stats.tlv_final_status<<16);
     }
-    if(__atomic_exchange_n(&bt.rx_wake,0u,__ATOMIC_ACQ_REL) && bt.powered) {
+    if (__atomic_exchange_n(&bt.rx_wake, 0u, __ATOMIC_ACQ_REL) && bt.powered) {
+        // Resume the UART on the GPIO edge. The peer retries its actual WAKE_IND
+        // if the receiver missed the first byte while the serial clock was off.
+        bt.rxWakeUntil = nowNs(nullptr) + kRxWakeGraceNs;
         qbt_rx_wake(bt.core);
-        /* The GPIO consumed the first IBS wake byte while the UART was gated. */
-        const uint8_t wakeByte=0xfd;(void)qbt_receive(bt.core,&wakeByte,1);
     }
     if(!bt.gated) {
         if(qbt_geni_service(&bt.geni))wake(nullptr);
@@ -288,6 +349,10 @@ int clockVote(void *,bool enabled) {
         disarmRxWake();IODelay(10);bt.gated=false;
         return qbt_geni_resume(&bt.geni);
     }
+    // Retain the UART receiver for the clock-gating comparison. IBS remains active.
+    if (bt.keepUartClock || bt.aclHandleCount ||
+        __atomic_load_n(&bt.rx_wake, __ATOMIC_ACQUIRE) || nowNs(nullptr) < bt.rxWakeUntil)
+        return -EBUSY;
     if(bt.gated)return 0;
     uint64_t sequence=bt.rx_sequence;
     int e=quiesce();if(e)return e;
@@ -489,6 +554,8 @@ int powerOn() {
 int powerOff() {
     if(!bt.powered)return 0;
     qbt_set_service(bt.core,false);bt.service=false;
+    resetAclHandles();
+    bt.rxWakeUntil = 0;
     int e=0;
     if(bt.geni.state!=QBT_GENI_OFF) {
         if(bt.gated){int resumed=clockVote(nullptr,true);if(!e)e=resumed;}
@@ -575,7 +642,7 @@ void worker(void *, wait_result_t) {
     native_bluetooth_stats[10] = 4;
     printf("[bluetooth] UART.SK registered, awaiting native session\n");
     uint64_t closeAt = 0;
-    bool hadSession = false;
+    uint64_t lastSession = 0;
     for (;;) {
         const uint32_t command = __atomic_exchange_n(&bt.power_request, 0u, __ATOMIC_ACQ_REL);
         if (command) {
@@ -583,22 +650,36 @@ void worker(void *, wait_result_t) {
             error = enabled ? powerOn() : powerOff();
             if (error && enabled) (void)powerOff();
             powerResult(enabled, error);
-            closeAt = bt.powered ? nowNs(nullptr) + kStartupGraceNs : 0;
-            hadSession = false;
+            closeAt = bt.powered && !bt.service ? nowNs(nullptr) + kStartupGraceNs : 0;
+            if (!bt.powered) lastSession = 0;
         }
         if (bt.powered) {
-            pump(nullptr);
-            const bool connected = qbt_transport_connected();
-            if (connected != bt.service) {
-                qbt_set_service(bt.core, connected);
-                bt.service = connected;
+            const uint64_t session = qbt_transport_session();
+            if (session && lastSession && session != lastSession) {
+                /* The new socket may have queued its first HCI command while
+                 * the old radio still has replies in flight. Drain and reset
+                 * the old controller before attaching the new RX/TX queues. */
+                (void)qbt_transport_bind_session(0);
+                error = powerOff();
+                if (!error) error = powerOn();
+                if (error && bt.powered) (void)powerOff();
+                powerResult(true, error);
+                lastSession = 0;
+                closeAt = bt.powered ? nowNs(nullptr) + kStartupGraceNs : 0;
+                continue;
             }
-            if (connected) {
-                hadSession = true;
+            if (session && !bt.service && qbt_transport_bind_session(session)) {
+                qbt_set_service(bt.core, true);
+                bt.service = true;
+                lastSession = session;
                 closeAt = 0;
-            } else if (hadSession && !closeAt) {
+            } else if (!session && bt.service) {
+                (void)qbt_transport_bind_session(0);
+                qbt_set_service(bt.core, false);
+                bt.service = false;
                 closeAt = nowNs(nullptr) + kDisconnectGraceNs;
             }
+            pump(nullptr);
             uint8_t tx[2048];
             const size_t room = qbt_transmit_capacity(bt.core);
             const uint32_t count = room ? qbt_transport_tx_take(tx, room < sizeof(tx) ? (uint32_t)room : sizeof(tx)) : 0;
@@ -612,13 +693,15 @@ void worker(void *, wait_result_t) {
                 const int cleanup = powerOff();
                 powerResult(false, error ? error : cleanup);
                 closeAt = 0;
-                hadSession = false;
+                lastSession = 0;
             }
         }
         sampleController();
         uint64_t deadline = bt.powered ? qbt_deadline(bt.core) : UINT64_MAX;
         const uint64_t serialDeadline = bt.powered && !bt.gated ? qbt_geni_deadline(&bt.geni) : UINT64_MAX;
         if (serialDeadline < deadline) deadline = serialDeadline;
+        if (bt.powered && bt.rxWakeUntil > nowNs(nullptr) && bt.rxWakeUntil < deadline)
+            deadline = bt.rxWakeUntil;
         if (closeAt && closeAt < deadline) deadline = closeAt;
         if (!deadline) {
             thread_yield_to_preemption();
@@ -663,6 +746,7 @@ extern "C" void native_marble_bluetooth_start(void) {
     native_bluetooth_stats[0]=1;
     native_bluetooth_stats[10]=1;
     PE_parse_boot_argn("log-bluetooth",&bt.log,sizeof(bt.log));
+    PE_parse_boot_argn("qbt-keep-uart-clock", &bt.keepUartClock, sizeof(bt.keepUartClock));
     if(bt.log>=2)native_bluetooth_boot_text=static_cast<char *>(IOMallocData(8192));
     thread_t thread=nullptr;
     if(kernel_thread_start(worker,nullptr,&thread)==KERN_SUCCESS)thread_deallocate(thread);
