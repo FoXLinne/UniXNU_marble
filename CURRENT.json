@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-12-10T02:11:00+08:00",
+  "updated_at": "2026-12-10T16:40:00+08:00",
   "device": "marble",
   "work_focus": "iOS 18.7.11 / 22H384 (NativeMetal V2)",
   "execution_state": {
@@ -17,7 +17,7 @@
       "seed_sha256": "65250da33018afd092796a0928f109083aaa6cf27775505c0c6a121e0880bdbe",
       "status": "Data 窗口清零并从 22H384 种子重建"
     },
-    "boot_candidate": "native-metal-v2 临时镜像",
+    "boot_candidate": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/marble_temporary_boot.img",
     "usb_mode": "RootStage2 (firmware)",
     "usb_pairing": "Apple USB 配对记录保留"
   },
@@ -97,7 +97,7 @@
     }
   },
   "feature_status": {
-    "display_gpu": "NativeMetal V2 (NativeAdrenoMetalV2, Adreno 725 0x07030002) 真机启动进入 iOS 18.7.11 桌面、应用资源库与设置，零 Vulkan/Turnip/metal2vulkan/LLVM，零 GPU 故障与零提交拒绝，硬件 IO 一致性已启用",
+    "display_gpu": "NativeMetal V2，Adreno 725，XNU pmap 非缓存页批量刷脏补丁修复动态条纹（已真机验证解决）；整仓开机速度优化 Batch 1+2 已真机实测通过：XNU ubc_subr.c 新增持久化 4K 代码签名哈希磁盘缓存 (/private/var/db/cs4k/<cdhash>.bin，仅缓存 MNT_RDONLY 且 >=1 MiB 签名块，含原 16K 验签与原子 fsync 写入，cs4k-disk-cache=0 可关)，并回退 MarbleAppPublication 跳过 LaunchServices 重建逻辑以消除跨重启 SpringBoard NSInvalidArgumentException 崩溃；暖启动实测 cs_native4k_prepare 由 19.841s（读取 4074.1 MiB）降至 0.165s（读取 46.7 MiB，38/38 命中，0 坏哈希，节省 19.676s / -99.2%），首个合成器接入（MarbleDisplay: client type 0）由基线 33.84s → Batch 1 29.40s → Batch 2 +10.974s（累计 -22.87s），真机 1815 帧直扫退役、587 次 GPU 提交、0 故障、0 拒绝、0 界面崩溃。",
     "wifi": "扫描、WPA2和DHCP存在真机证据；连接提示与重连按候选分别验收",
     "storage": "UFS上游接口迁移后候选可启动；Android与Data身份保留",
     "usb": "RootStage与Apple USB均有运行证据；断线及锁屏路径存在故障",
@@ -1698,10 +1698,10 @@
   "ios18_native_metal_v2": {
     "baseline": "rootstage-bluetooth-connection-timing",
     "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/marble_temporary_boot.img",
-    "image_sha256": "e9da3804976280088ce0ebb1c4f89fc4bc5117c70b1422669236fe0f35f759ad",
+    "image_sha256": "3b7a25dc5c1cfa71087ab020d79c4d30e41aa2f8069f13eb8194e5a9ed838290",
     "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/kernel/kernel.fileset.macho",
-    "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
-    "native_sha256": "4101556f40bbaf8492d8a7693b3c51357c6cebdfe7fdeefc15216f648a619c52",
+    "kernel_sha256": "c11611dc6b8c1b897a443c38c915729ebf11ae807faf626772ea09d5a05a9655",
+    "native_sha256": "ccda70d30987c63b32f5cbe39c7fef2f9a2a05bc0c880656f1b0047fa2ba7420",
     "gpu_addon": "outputs/UniXNU_marble/ios18-port/native-metal/userspace/metal.gpuaddon",
     "gpu_addon_sha256": "37e82e34cdc20bd56a2d169dec1661fde625bbb87c87b7ed90e7ea3cf0f499c4",
     "owner_trust_cache_sha256": "19826496a8ebf5887e574d2874f774aff345b11c1a35f7403dca7f6187c398dd",
@@ -1717,6 +1717,360 @@
       "screen_unlocked": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/capture/screen_unlocked.png"
     },
     "result": "NativeMetal V2 (NativeAdrenoMetalV2) 在 Adreno 725 (0x07030002) 与 iOS 18.7.11 (22H384) 上完成全链路持久化共享着色器缓存与预编译种子包集成：将 iOS 全部 uid 501/0 进程着色器缓存统一指向内核 metal-cache-access.patch 授权的持久化共享目录 /private/var/mobile/Library/Caches/org.unixnu.metal，同时离线预编译 100 个 iOS 18.7.11 界面与系统 metallib（3544 个 A725 .nmir3 着色器）打包为 10.69 MiB air-cache.nmpack 内置到 NativeAdrenoMetal.bundle（gpuaddon 57.76 MiB < 64 MiB UEFI 上限）。连续两次真机重启验证零着色器沙盒拒绝、零 GPU 提交拒绝、method 5 旧提交通道为 0，第二次启动实测 cameracaptured q=1 w=1 p=0 c=0、SpringBoard q=1 w=1 p=0 c=0、backboardd q=32 w=25 p=6 c=1（31/32 命中，命中率 96.9%）。",
-    "native_metal_local_commit": "663ce58cf2cc5601a02fcdeb00e2415c099b5f7e"
+    "native_metal_local_commit": "663ce58cf2cc5601a02fcdeb00e2415c099b5f7e",
+    "dynamic_stripes": {
+      "status": "已解决（XNU pmap_set_cache_attributes_priv 批量页非缓存属性转换补刷数据缓存 + 清理旧 SplashBoard 快照缓存，用户真机确认完全解决）",
+      "evidence": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/investigation.json"
+    },
+    "perf_batch1_kernel_hotpath": {
+      "status": "真机验证通过（Adreno740 5 文件热路径诊断/计时/日志门控，native_adreno_diag=0 时 ib_log_count=0）",
+      "kernel_sha256": "731b666be75b16395a29600eca8936e16055ea4c921b8f4294c123ae9fc8756c",
+      "image_sha256": "229558156db93aaa650f59827aedcf54c421cf877e2f79f3b41b26d7511280a8",
+      "live_verify": {
+        "submits": 1833,
+        "display_retirements": 1760,
+        "global_fault": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "recovery_fault": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "submit_rejections": 0,
+        "native_adreno_diag": 0,
+        "ib_log_count": 0
+      }
+    },
+    "boot_speed_batch2_cs4k_cache": {
+      "status": "真机验证通过（Boot #1 写入 38 块，Boot #2 38/38 全命中，SpringBoard/backboardd 0 崩溃）",
+      "kernel_sha256": "2f1183989d29ac2063cc84a2e9ec8517758de806d53656ab9a0edc280a8158ba",
+      "native_sha256": "ca237a669b12ef764009508e82514910fc9f95bc4e23ed68aae6db040e41eb63",
+      "image_sha256": "4c22207a7b5cf5115208ae0ea730f64ce4c94d904947fa6fbde1898cc7cdc26a",
+      "changes": [
+        "patches/xnu-11417/arm64e.patch (bsd/kern/ubc_subr.c): cs_native4k_prepare() 增加 /private/var/db/cs4k/<cdhash>.bin 持久化 4K 哈希磁盘缓存（version=2，MNT_RDONLY 且 >=1 MiB，root 0600，O_NOFOLLOW，先写 payload+fsync 再写 CS4K 头+fsync，支持 cs4k-disk-cache=0 关闭）",
+        "package/MarbleAppPublication.c: 保留启动前创建 /private/var/db/cs4k (0700)，移除 marble-ls-published 跳过逻辑（实测复用旧 LaunchServices csstore 会在跨重启后触发 SpringBoard -[__NSSetM removeObject:] nil 崩溃）"
+      ],
+      "live_verify_warm_boot": {
+        "cs_native4k_hash_cache_version": 2,
+        "cs_native4k_ready_blobs": 68,
+        "cs_native4k_cache_hits": 38,
+        "cs_native4k_cache_stores": 0,
+        "cs_validate_page_bad_hash": 0,
+        "cs_native4k_page_checks": 159175,
+        "cs_native4k_bytes_mib": {
+          "before": 4074.1,
+          "after": 46.7
+        },
+        "cs_native4k_read_s": {
+          "before": 14.008,
+          "after": 0.144
+        },
+        "cs_native4k_hash_s": {
+          "before": 5.833,
+          "after": 0.021
+        },
+        "cs_native4k_total_s": {
+          "before": 19.841,
+          "after": 0.165,
+          "saved_s": 19.676
+        },
+        "boot_milestones_from_corecrypto_s": {
+          "adreno_725_published": 1.19,
+          "launchservices_clean": 1.901,
+          "systemos_accepted": 2.001,
+          "en0_attached": 3.351,
+          "marble_display_client_type_0": 10.974
+        },
+        "display_retirements": 1815,
+        "gpu_submit_ibs": 587,
+        "gpu_submit_rejections": 0,
+        "gpu_global_fault": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "primary_ui_exit_count": [
+          0,
+          0
+        ],
+        "dmesg_lines_at_boot": 664
+      }
+    },
+    "boot_speed_batch3_console_and_bg_daemons": {
+      "status": "真机验证通过（早屏串口阻塞与冗长日志移除 + 15 个无用/崩溃循环/探针后台守护进程默认禁用，0 崩溃 0 故障）",
+      "kernel_sha256": "c11611dc6b8c1b897a443c38c915729ebf11ae807faf626772ea09d5a05a9655",
+      "native_sha256": "ccda70d30987c63b32f5cbe39c7fef2f9a2a05bc0c880656f1b0047fa2ba7420",
+      "image_sha256": "3b7a25dc5c1cfa71087ab020d79c4d30e41aa2f8069f13eb8194e5a9ed838290",
+      "changes": [
+        "scripts/pack_ios18_ufs.py: 继承基线 boot_args 时默认剥离 -v、early_console、log-bluetooth（boot_args 由 1018 字节降至 982 字节，按需可用 --kernel-arg 重新开启）",
+        "package/MarbleGpu.cpp: 缓存 marble-gpu-diagnostics 启动参数并仅在 status!=0 或 diagnostics=1 时打印 checkpoint 日志，消除开机期 40+ 行无用 IOLog 与重复参数扫描",
+        "package/RootWatchdogPolicy.c: 新增 board_bg_jobs 默认禁用 15 个无用/崩溃循环/诊断探针守护进程（org.unixnu.marble.haptics.probe、com.apple.gamed、com.apple.analyticsd/audioanalyticsd/wifianalyticsd、com.apple.DumpPanic、com.apple.OTACrashCopier、com.apple.diagnosticspushd、com.apple.symptomsd-diag、com.apple.hangtelemetryd、com.apple.nfcd、com.apple.carkitd、com.apple.nanoprefsyncd.2、com.apple.nanotimekitcompaniond、com.apple.wcd，支持 marble-keep-bg=1 回退）",
+        "scripts/build_ios18_native_metal_kernel.py: 将 MarbleGpu.cpp 与 RootWatchdogPolicy.c 纳入增量重编列表"
+      ],
+      "live_verify": {
+        "boot_args_bytes": 982,
+        "sheng_watchdog_policy_status": 0,
+        "cs_native4k_cache_hits": 38,
+        "cs_native4k_total_s": 0.179,
+        "cs_validate_page_bad_hash": 0,
+        "boot_milestones_from_corecrypto_s": {
+          "adreno_725_published": 0.675,
+          "launchservices_clean": 0.741,
+          "systemos_accepted": 0.828,
+          "en0_attached": 2.208,
+          "marble_display_client_type_0": 12.749
+        },
+        "noise_counts_at_boot": {
+          "dmesg_lines": 542,
+          "marble_gpu_checkpoint": 0,
+          "gamed_crashes": 0,
+          "haptics_probe": 0,
+          "dump_panic": 0,
+          "corpses": 0
+        },
+        "display_retirements": 14,
+        "gpu_submit_ibs": 21,
+        "gpu_submit_rejections": 0,
+        "gpu_global_fault": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "primary_ui_exit_count": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  "ios18_native_metal_stripe_investigation": {
+    "status": "只读 CPU 导入回归复现并修正；内核与常规驱动镜像打包完成",
+    "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/ccu-order",
+    "image_sha256": "bac5472ca81fae656947fe1cbb9fd36cb2fb4494cfc17e7a9f544ec68763842c",
+    "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+    "gpu_addon_sha256": "57b443d4ac0fe3ccb2f65181fe08514462150c6cd71dbac2e83e908ea513362d",
+    "variable": "CCU 写回与消费端缓存失效之间补充 WMW/WFI",
+    "evidence": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/investigation.json",
+    "visual_result": "用户复测：没有任何效果，条纹持续。",
+    "runtime_counters": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/ccu-order/runtime/counters.json",
+    "source_candidate": "CCU 写回与消费端缓存失效顺序修正",
+    "a725_start_candidate": {
+      "state": "完成本轮动态复测",
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/a725-start",
+      "image_sha256": "62be58f24d4abd3c24e779146298b859f9adca228218de27d4296b02fc8de678",
+      "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+      "gpu_addon_sha256": "c4ac8bfd82fbb1a74a70b1fe966842004714a30582af4c8860187caecdcad69b",
+      "source_hashes": "source-hashes.json",
+      "tests": {
+        "startup_cpp_asan_ubsan": "通过",
+        "shader_tail_backend": "通过",
+        "backend_suite": "20 通过，1 项缓存池回滚失败；移除本轮修改的副本复现。",
+        "cpp_suite": "错误位置诊断用例失败；移除新增用例的副本复现。"
+      },
+      "visual_result": "用户手动复测：条纹持续出现。"
+    },
+    "seed_skip_candidate": {
+      "state": "完成用户复测",
+      "variable": "gpu-impw-seed-skip=0",
+      "observation": "硬件一致性关闭时，运行计数记录 8200 次按更新标记省略提交清理。",
+      "userspace": "a725-userspace，沿用前一轮二进制",
+      "source_capacity_followup": "源码补充空分段预算识别；该改动单独构建和记录。",
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/seed-skip-off",
+      "image_sha256": "94b0720848c3ea45b0e59f21d8fb1f1f7af5fdd3110688e3b5720eaf68d8e613",
+      "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+      "gpu_addon_sha256": "c4ac8bfd82fbb1a74a70b1fe966842004714a30582af4c8860187caecdcad69b",
+      "runtime_evidence": "seed-skip-off/runtime/counters.json",
+      "kernel_log": "seed-skip-off/runtime/kernel.log",
+      "runtime_io_coherent": 0,
+      "runtime_seed_skip_mode": 0,
+      "runtime_seed_clean_skips": 0,
+      "runtime_submits": 508,
+      "runtime_global_fault": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "runtime_submit_rejections": 0,
+      "visual_result": "用户复核三轮缓存实验：条纹持续，所有减轻判断撤回；性能下降。"
+    },
+    "latest_source_build": {
+      "state": "候选在真机运行，定向检查通过，动态条纹待用户复测",
+      "userspace": "ccu-order-userspace/userspace.json",
+      "gpu_addon_sha256": "57b443d4ac0fe3ccb2f65181fe08514462150c6cd71dbac2e83e908ea513362d",
+      "source_hashes": "source-hashes-ccu-order.json",
+      "validation": "gpu-transfer-sync-results.log",
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/ccu-order",
+      "image_sha256": "bac5472ca81fae656947fe1cbb9fd36cb2fb4494cfc17e7a9f544ec68763842c"
+    },
+    "restore_candidate": {
+      "state": "系统界面进程与 GPU 运行",
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2",
+      "image_sha256": "7c69d6e0e62ee86437107ef3de1c8e3e201e923339de6efd3aac91107916a4b2",
+      "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+      "gpu_addon_sha256": "4185c0b0fc457ee1c6cffac35f15878fa54c71e61c96490116ee939c6a582264",
+      "runtime_evidence": "restored/runtime/counters.json"
+    },
+    "user_operating_constraint": "用户要求根据修复进展安排启动，跟进至系统可用；2026-12-10 本轮继续启动 CCU 顺序候选。",
+    "gpu_transfer_sync": {
+      "state": "真机复测无效",
+      "source": "work/upstream/NativeMetal/cpp/pm4-a740/src/ib_writer.cpp:967",
+      "change": "CCU 写回与消费端缓存失效之间补充 WMW/WFI；纯 UCHE 写入保留单次等待。",
+      "coverage": "Adreno 725/740/750，GMEM 结束、完整屏障、framebuffer fetch、A2D 上传到纹理读取、纯 UCHE 写入。",
+      "reproduction": "gpu-transfer-before-results.log，移除顺序修正时同一断言失败，进程退出 -6。",
+      "checks": {
+        "targeted_asan_ubsan": "gpu-transfer-sync-results.log，通过",
+        "broader_functional": "render-functional-after-results.log，经过渲染同步检查后在 GMEM 瓦片裁剪断言退出 -6；该副本排除两类错误位置诊断断言。",
+        "scissor_comparison": "scissor-before-results.log，移除本次顺序修正的副本复现相同瓦片裁剪断言。",
+        "diff_check": "NativeMetal 与设备仓库通过",
+        "pack_validation": {
+          "baseline_boot_arg_tokens_match": true,
+          "baseline_kernel_match": true,
+          "addon_manifest_match": true,
+          "trust_cache_manifest_match": true,
+          "boot_args_bytes": 1017
+        }
+      },
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/ccu-order",
+      "image_sha256": "bac5472ca81fae656947fe1cbb9fd36cb2fb4494cfc17e7a9f544ec68763842c",
+      "gpu_addon_sha256": "57b443d4ac0fe3ccb2f65181fe08514462150c6cd71dbac2e83e908ea513362d",
+      "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+      "userspace": "ccu-order-userspace/userspace.json",
+      "source_hashes": "source-hashes-ccu-order.json",
+      "source_patch": "native-metal-ccu-order-source.patch",
+      "device_result": {
+        "boot": "fastboot 临时启动成功",
+        "runtime_evidence": "ccu-order/runtime/counters.json",
+        "kernel_log": "ccu-order/runtime/kernel.log",
+        "system_clients": [
+          "cameracaptured",
+          "backboardd",
+          "chronod",
+          "SpringBoard",
+          "WidgetRenderer_Defa",
+          "PhotosPosterProvide",
+          "iconservicesagent"
+        ],
+        "submits": 1933,
+        "gpu_global_fault": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "gpu_recovery_fault": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "submit_rejections": 0,
+        "addon_files": 798,
+        "addon_written": 1,
+        "addon_same": 797,
+        "addon_failed": 0,
+        "io_coherent": 1,
+        "seed_skip_mode": 2,
+        "visual": "用户复测：没有任何效果，条纹持续。"
+      },
+      "interpretation": "宿主检查验证命令顺序；条纹效果待真机动态复测。Mesa tu6_emit_flushes 在同一事件序列尾部等待，本次增加的完成等待采取现有 framebuffer-fetch 屏障的顺序。",
+      "boot_log": "ccu-order-boot.log"
+    },
+    "first_visibility_investigation": {
+      "triggers": [
+        "网页页面刷新",
+        "冷启动首屏静止且实际渲染画面尚未显示",
+        "动态内容首次出现",
+        "滚动内容首次从视口外进入视口"
+      ],
+      "focus": "资源首次初始化、局部更新区域、IOSurface 导入及首次合成的数据传递",
+      "state": "六项真机像素校验通过；同一校验扩展片元采样读取",
+      "validation_cases": [
+        "CPU 写入后首次导入与重复读取",
+        "导入空表面后 CPU 写入与重复读取",
+        "GPU 清空首次导入表面，再经 CPU 更新",
+        "新建私有 UBWC 纹理首次清空与重复读取",
+        "堆纹理首次清空与重复读取",
+        "堆纹理首次计算写入与重复读取"
+      ],
+      "host_scissor_result": "A740 局部覆盖用例实际 4/4 瓦片；失败项为 A750 切换至 SYSMEM 后仍按 GMEM 瓦片计数的用例。该断言与漏写像素之间缺少关联证据。",
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/first-use-userspace/boot",
+      "image_sha256": "3957dc732c0a3583584a77c13c39815292adc22748894daba36543d1e956fa86",
+      "gpu_addon_sha256": "68cc660d46491013c1051e567814cea175c8f8610bc4d1963e00537e013f2aae",
+      "kernel_sha256": "00c23617034a0c38588c69aec874c5798d959a9e7e9efb846ca57b0c929b07ff",
+      "build_command": "tools/marble-build/venv/bin/python work/UniXNU-marble/scripts/build_ios18_native_metal.py --first-use-probe --output outputs/UniXNU_marble/ios18-port/native-metal/stripe-investigation/first-use-userspace",
+      "diagnostic_rows": {
+        "symbol": "_native_adreno_metal_rows",
+        "row_bytes": 96,
+        "begin": 30,
+        "status": 31,
+        "cases": [
+          32,
+          43
+        ]
+      },
+      "source_sha256": {
+        "work/UniXNU-marble/scripts/build_ios18_native_metal.py": "f26dd02cc5423eaec5f7c189d532aa9a01e7296150035b11a6a0824c792fb4f9",
+        "work/UniXNU-marble/scripts/metal_first_use_probe.mm": "1b76020ccf49ba42cfaa8ea77c0baa23dd9ac2f16d1a1abed83073bd38ff9a15",
+        "work/UniXNU-marble/scripts/metal_first_use_probe.metal": "d880241b22b3348fc5f905eca8a359a7938cea6d177dc25bc253b79c55b4d55f"
+      },
+      "boot_log": "first-use-userspace/boot.log",
+      "first_six_cases_result": {
+        "captured_at": "2026-12-10T11:49:47.114953+08:00",
+        "rows": {
+          "0": "backboardd#0:driver error -5: MTLBinaryArchive is unsupported",
+          "30": "FU1 begin 129x37 known-pattern TPL readback",
+          "31": "FU1 done errors=0 cases=6 reads=12",
+          "32": "FU1 c=0 p=0 bad=0 at=0 got=00000000 exp=00000000",
+          "33": "FU1 c=0 p=1 bad=0 at=0 got=00000000 exp=00000000",
+          "34": "FU1 c=1 p=0 bad=0 at=0 got=00000000 exp=00000000",
+          "35": "FU1 c=1 p=1 bad=0 at=0 got=00000000 exp=00000000",
+          "36": "FU1 c=2 p=0 bad=0 at=0 got=00000000 exp=00000000",
+          "37": "FU1 c=2 p=1 bad=0 at=0 got=00000000 exp=00000000",
+          "38": "WidgetRender#0:driver error -5: MTLBinaryArchive is unsupported",
+          "39": "FU1 c=3 p=1 bad=0 at=0 got=00000000 exp=00000000",
+          "40": "FU1 c=4 p=0 bad=0 at=0 got=00000000 exp=00000000",
+          "41": "FU1 c=4 p=1 bad=0 at=0 got=00000000 exp=00000000",
+          "42": "FU1 c=5 p=0 bad=0 at=0 got=00000000 exp=00000000",
+          "43": "FU1 c=5 p=1 bad=0 at=0 got=00000000 exp=00000000"
+        },
+        "image_sha256": "3957dc732c0a3583584a77c13c39815292adc22748894daba36543d1e956fa86",
+        "gpu_addon_sha256": "68cc660d46491013c1051e567814cea175c8f8610bc4d1963e00537e013f2aae",
+        "result": "六项首用与重复读取共 12 次像素比对通过。"
+      }
+    },
+    "kernel_import_guard": {
+      "state": "只读 CPU 导入回归复现并修正；内核与常规驱动镜像打包完成",
+      "source": "work/UniXNU-marble/ios18/sources/Adreno740/NativeAdrenoUserClient.cpp:371",
+      "source_sha256": "d5b6de33e456d88c6a5470c46c1fdefcc626cf2b23375835058ab5848b77d74b",
+      "kernel_manifest": "outputs/UniXNU_marble/ios18-port/native-metal/kernel/kernel-manifest.json",
+      "kernel_sha256": "14a39f62c8d84db02c14244090c5deb3ebdfc753654725fc371333d6392bcfc1",
+      "native_sha256": "20c40ce562db2f3f25bdd5779c42e7a723a854bce4b5e56d5f94805620b95ae6",
+      "build_log": "kernel-build.log",
+      "host_check": "kernel-host-check.log",
+      "reason": "CPU 只读导入使写权限探测失败后返回 RO 路径；排除 WC 页自动升级为写回映射的情况。",
+      "device_result": "待启动",
+      "candidate": "outputs/UniXNU_marble/ios18-port/native-metal/kernel/boot",
+      "image_sha256": "4c0d0bebe24ce61445c3428b38b9263b678372b4cabd09e895c4131e5df3e580",
+      "gpu_addon_sha256": "57b443d4ac0fe3ccb2f65181fe08514462150c6cd71dbac2e83e908ea513362d",
+      "tests": {
+        "readonly_cpu_wc_import": "旧代码在页表共享属性断言退出 1；修正后完整 userclient 用例退出 0。",
+        "prelink": "通过，映射完整、缺失符号为零",
+        "upstream_component_entry": "通用 build-arm-driver.py 缺少 ShengGmu.h；设备构建入口使用 marble 的头文件并完成编译及预链接。",
+        "upstream_host_wrapper": "上游固定预期故障控制 16 项，设备当前 17 项，且缺少旧 SMMU 报告；按其编译命令执行用户客户端用例，保留全部断言。"
+      }
+    }
   }
 }

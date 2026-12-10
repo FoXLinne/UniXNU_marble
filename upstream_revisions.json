@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-11-20T03:34:13.113948+08:00",
+  "updated_at": "2026-11-20T22:47:02.530538+08:00",
   "repositories": [
     {
       "url": "https://github.com/UniXNU/UniXNU-sheng.git",
@@ -9,7 +9,7 @@
       "commit_date": "2026-11-18T16:21:35+08:00",
       "subject": "fix(touch): include the recorded Novatek validation",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:12.427214+08:00"
+      "fetched_at": "2026-11-20T22:45:58.986287+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ShengHidInput.git",
@@ -19,7 +19,7 @@
       "commit_date": "2026-11-10T12:00:00+08:00",
       "subject": "feat: pair the touch screen with the macOS display",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:12.313373+08:00"
+      "fetched_at": "2026-11-20T22:45:58.966535+08:00"
     },
     {
       "url": "https://github.com/UniXNU/GopFramebuffer.git",
@@ -29,7 +29,7 @@
       "commit_date": "2026-11-11T00:00:00+08:00",
       "subject": "feat: count the presented formats and the path of each frame",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:12.372625+08:00"
+      "fetched_at": "2026-11-20T22:45:58.979776+08:00"
     },
     {
       "url": "https://github.com/UniXNU/UniXNU.git",
@@ -39,7 +39,7 @@
       "commit_date": "2026-11-19T06:56:11Z",
       "subject": "docs: refresh device records",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:12.470362+08:00"
+      "fetched_at": "2026-11-20T22:45:59.443931+08:00"
     },
     {
       "url": "https://github.com/UniXNU/AdrenoMetal.git",
@@ -49,7 +49,7 @@
       "commit_date": "2026-11-18T16:24:51+08:00",
       "subject": "docs(metal): describe copied buffer page checks",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:15.241217+08:00"
+      "fetched_at": "2026-11-20T22:46:01.652780+08:00"
     },
     {
       "url": "https://github.com/UniXNU/Adreno740.git",
@@ -59,7 +59,7 @@
       "commit_date": "2026-11-16T10:04:55+08:00",
       "subject": "perf(runtime): merge pull request #29: integrate Adreno740 runtime changes",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:15.275017+08:00"
+      "fetched_at": "2026-11-20T22:46:01.947231+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ArmSmmu4K.git",
@@ -69,7 +69,7 @@
       "commit_date": "2026-11-01T05:24:21+08:00",
       "subject": "docs(live): exclusive map covers aliases the caller checked itself",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:15.665737+08:00"
+      "fetched_at": "2026-11-20T22:46:01.934541+08:00"
     },
     {
       "url": "https://github.com/UniXNU/AdrenoPM4.git",
@@ -79,7 +79,7 @@
       "commit_date": "2026-10-25T02:03:54+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:15.305051+08:00"
+      "fetched_at": "2026-11-20T22:46:02.704796+08:00"
     },
     {
       "url": "https://github.com/UniXNU/AdrenoFirmware.git",
@@ -89,7 +89,7 @@
       "commit_date": "2026-10-25T02:03:54+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:18.158633+08:00"
+      "fetched_at": "2026-11-20T22:46:04.243355+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeRamBlock.git",
@@ -99,7 +99,7 @@
       "commit_date": "2026-11-13T06:03:49+08:00",
       "subject": "fix(storage): restore RamBlock publication behavior",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:18.165702+08:00"
+      "fetched_at": "2026-11-20T22:46:04.795821+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ArmVirtPlatform.git",
@@ -109,7 +109,7 @@
       "commit_date": "2026-10-25T02:03:51+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:18.124780+08:00"
+      "fetched_at": "2026-11-20T22:46:04.713850+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeVirtioConsole.git",
@@ -119,7 +119,7 @@
       "commit_date": "2026-10-25T02:03:54+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:18.564722+08:00"
+      "fetched_at": "2026-11-20T22:46:06.136763+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeGeniSpi.git",
@@ -129,7 +129,7 @@
       "commit_date": "2026-10-25T02:03:52+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:20.923983+08:00"
+      "fetched_at": "2026-11-20T22:46:08.189566+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeAdreno.git",
@@ -139,7 +139,7 @@
       "commit_date": "2026-11-16T10:04:55+08:00",
       "subject": "perf(runtime): merge pull request #29: integrate Adreno740 runtime changes",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:20.942394+08:00"
+      "fetched_at": "2026-11-20T22:46:08.912085+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeUfs.git",
@@ -149,7 +149,7 @@
       "commit_date": "2026-11-16T04:38:27+08:00",
       "subject": "chore(shengufs): merge pull request #12 from CrossDarwin/storage/internal-media-identity",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:20.934249+08:00"
+      "fetched_at": "2026-11-20T22:46:08.200619+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ArmDTPlatform.git",
@@ -159,7 +159,7 @@
       "commit_date": "2026-11-10T16:54:21+08:00",
       "subject": "fix: register the board clock instead of weak imports",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:21.290018+08:00"
+      "fetched_at": "2026-11-20T22:46:09.284268+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeMobileDisplay.git",
@@ -169,7 +169,7 @@
       "commit_date": "2026-11-11T00:00:00+08:00",
       "subject": "feat: count the presented formats and the path of each frame",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:23.640529+08:00"
+      "fetched_at": "2026-11-20T22:46:10.722136+08:00"
     },
     {
       "url": "https://github.com/UniXNU/DarwinBoot.git",
@@ -179,7 +179,7 @@
       "commit_date": "2026-11-11T00:00:00+08:00",
       "subject": "feat(boot): list the free memory outside the window",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:23.657819+08:00"
+      "fetched_at": "2026-11-20T22:46:10.750495+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeVirtioBlock.git",
@@ -189,7 +189,7 @@
       "commit_date": "2026-11-01T05:23:20+08:00",
       "subject": "fix(block): update the verified block policy header",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:23.638061+08:00"
+      "fetched_at": "2026-11-20T22:46:11.830395+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeMetal.git",
@@ -199,7 +199,7 @@
       "commit_date": "2026-11-18T16:24:51+08:00",
       "subject": "docs(metal): describe copied buffer page checks",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:24.087042+08:00"
+      "fetched_at": "2026-11-20T22:46:11.905861+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ArmCpu.git",
@@ -209,7 +209,7 @@
       "commit_date": "2026-11-17T15:46:00+08:00",
       "subject": "docs(power): publish platform sleep interface guidance",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:26.355397+08:00"
+      "fetched_at": "2026-11-20T22:46:13.161323+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeKeyStoreEvents.git",
@@ -219,7 +219,7 @@
       "commit_date": "2026-11-09T01:22:39+08:00",
       "subject": "docs: name the boot arguments without the sheng- prefix",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:26.369271+08:00"
+      "fetched_at": "2026-11-20T22:46:13.249225+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeHidInput.git",
@@ -229,7 +229,7 @@
       "commit_date": "2026-11-10T12:00:00+08:00",
       "subject": "feat: pair the touch screen with the macOS display",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:26.349777+08:00"
+      "fetched_at": "2026-11-20T22:46:14.337892+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativeAES.git",
@@ -239,7 +239,7 @@
       "commit_date": "2026-11-11T00:00:00+08:00",
       "subject": "feat: count the bytes and the time of completed requests",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:26.752224+08:00"
+      "fetched_at": "2026-11-20T22:46:14.610164+08:00"
     },
     {
       "url": "https://github.com/UniXNU/AirNir.git",
@@ -249,7 +249,7 @@
       "commit_date": "2026-10-25T02:03:54+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:29.104710+08:00"
+      "fetched_at": "2026-11-20T22:46:15.711711+08:00"
     },
     {
       "url": "https://github.com/UniXNU/NativePrelink.git",
@@ -259,7 +259,7 @@
       "commit_date": "2026-11-12T01:42:40+08:00",
       "subject": "feat(fileset): place native __TEXT by its sections",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:29.081921+08:00"
+      "fetched_at": "2026-11-20T22:46:15.706006+08:00"
     },
     {
       "url": "https://github.com/UniXNU/VerifiedRoot.git",
@@ -269,7 +269,7 @@
       "commit_date": "2026-11-01T05:23:27+08:00",
       "subject": "feat(root): verified root policy and signature handling updates",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:29.089015+08:00"
+      "fetched_at": "2026-11-20T22:46:16.752187+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/libplatform.git",
@@ -279,7 +279,7 @@
       "commit_date": "2026-04-17T00:41:55Z",
       "subject": "libplatform-375.100.10",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:29.586474+08:00"
+      "fetched_at": "2026-11-20T22:46:17.089075+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/libdispatch.git",
@@ -289,7 +289,7 @@
       "commit_date": "2025-10-16T22:35:48Z",
       "subject": "libdispatch-1542.0.4",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:31.756736+08:00"
+      "fetched_at": "2026-11-20T22:46:18.269133+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/IOStorageFamily.git",
@@ -299,7 +299,7 @@
       "commit_date": "2026-04-17T00:41:51Z",
       "subject": "IOStorageFamily-337.100.1",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:31.800150+08:00"
+      "fetched_at": "2026-11-20T22:46:18.273067+08:00"
     },
     {
       "url": "https://github.com/ONLYA/corecrypto-2023.git",
@@ -309,7 +309,7 @@
       "commit_date": "2024-03-30T17:48:39Z",
       "subject": "Merge pull request #2 from ONLYA/ONLYA-patch-1",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:31.813077+08:00"
+      "fetched_at": "2026-11-20T22:46:19.352860+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/libpthread.git",
@@ -319,7 +319,7 @@
       "commit_date": "2025-10-16T22:35:50Z",
       "subject": "libpthread-539",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:32.368393+08:00"
+      "fetched_at": "2026-11-20T22:46:19.697396+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/xnu.git",
@@ -329,7 +329,7 @@
       "commit_date": "2025-10-16T22:36:30Z",
       "subject": "xnu-12377.1.9",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:34.638313+08:00"
+      "fetched_at": "2026-11-20T22:46:20.929598+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/AvailabilityVersions.git",
@@ -339,7 +339,7 @@
       "commit_date": "2026-04-17T00:41:39Z",
       "subject": "AvailabilityVersions-157.2",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:34.578017+08:00"
+      "fetched_at": "2026-11-20T22:46:20.780896+08:00"
     },
     {
       "url": "https://github.com/steelbrain/metal2vulkan",
@@ -349,17 +349,17 @@
       "commit_date": "2026-11-17T02:01:49-08:00",
       "subject": "Re-pin the runtime sources at the landing tip",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:34.730233+08:00"
+      "fetched_at": "2026-11-20T22:46:22.147228+08:00"
     },
     {
       "url": "https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa",
       "path": "work/UniXNU/.cache/mesa-work",
       "branch": "upstream/main",
-      "revision": "342b904e1bf7739c7d8026d82b95ccf971247ed6",
-      "commit_date": "2026-11-19T18:03:56Z",
-      "subject": "freedreno/common: Add some asserts for GMEM cache",
+      "revision": "257ad4001cb63b6f4ce153960dc0876cab234539",
+      "commit_date": "2026-11-20T13:23:05Z",
+      "subject": "vulkan/wsi: Preserve the swapchain image type",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:36.280793+08:00"
+      "fetched_at": "2026-11-20T22:46:24.466580+08:00"
     },
     {
       "url": "https://github.com/UniXNU/XnuPrelink.git",
@@ -369,7 +369,7 @@
       "commit_date": "2026-11-12T01:42:40+08:00",
       "subject": "feat(fileset): place native __TEXT by its sections",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:37.341839+08:00"
+      "fetched_at": "2026-11-20T22:46:23.210892+08:00"
     },
     {
       "url": "https://github.com/UniXNU/SoftwareAES.git",
@@ -379,7 +379,7 @@
       "commit_date": "2026-11-11T00:00:00+08:00",
       "subject": "feat: count the bytes and the time of completed requests",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:37.335293+08:00"
+      "fetched_at": "2026-11-20T22:46:23.375604+08:00"
     },
     {
       "url": "https://github.com/UniXNU/AppleKeyStoreState.git",
@@ -389,17 +389,17 @@
       "commit_date": "2026-11-09T01:22:39+08:00",
       "subject": "docs: name the boot arguments without the sheng- prefix",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:37.472808+08:00"
+      "fetched_at": "2026-11-20T22:46:24.532438+08:00"
     },
     {
       "url": "https://github.com/Project-Silicium/Mu-Silicium.git",
       "path": "work/upstream/Mu-Silicium",
       "branch": "main",
-      "revision": "433e5ba9bc2cb1c78b14592547b8dae0e5c05451",
-      "commit_date": "2026-11-19T14:41:20+01:00",
-      "subject": "peridot: fix softbrick by adding os version and patch level and fix mmap (#2195)",
+      "revision": "d31c2b8a0968f5d3c7c85b92f7009a2d5b570852",
+      "commit_date": "2026-11-20T10:46:40+01:00",
+      "subject": "peridot: actually clean up MemoryMap (#2197)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:39.494923+08:00"
+      "fetched_at": "2026-11-20T22:46:26.312362+08:00"
     },
     {
       "url": "https://github.com/apple-oss-distributions/IOHIDFamily.git",
@@ -409,17 +409,17 @@
       "commit_date": "2026-04-17T00:41:50Z",
       "subject": "IOHIDFamily-2238.100.59",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:40.177376+08:00"
+      "fetched_at": "2026-11-20T22:46:25.873671+08:00"
     },
     {
       "url": "https://github.com/microsoft/mu_basecore.git",
       "path": "work/upstream/mu_basecore",
       "branch": "release/202608",
-      "revision": "fed358abe60ecac673287c2dc8d647eb4a2f97a7",
-      "commit_date": "2026-11-19T18:23:00Z",
-      "subject": ".pytool: Honor Cargo workspace exclusions in Rust tests (#2031)",
+      "revision": "28593032cc6419b6c1449433f5603da985f391b0",
+      "commit_date": "2026-11-20T00:27:51-04:00",
+      "subject": "SecurityPkg: Add GoogleTests for KEK self-signed append",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:40.380342+08:00"
+      "fetched_at": "2026-11-20T22:46:27.589370+08:00"
     },
     {
       "url": "https://github.com/Project-Silicium/Device-Binaries.git",
@@ -429,7 +429,7 @@
       "commit_date": "2026-11-19T14:41:46+01:00",
       "subject": "Update patched macan binaries from ColorOS 17 (#204)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:41.548452+08:00"
+      "fetched_at": "2026-11-20T22:46:27.016405+08:00"
     },
     {
       "url": "https://github.com/UniXNU/QcomGeniSpi.git",
@@ -439,7 +439,7 @@
       "commit_date": "2026-10-25T02:03:52+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:42.287691+08:00"
+      "fetched_at": "2026-11-20T22:46:28.425174+08:00"
     },
     {
       "url": "https://github.com/UniXNU/RamBlock.git",
@@ -449,7 +449,7 @@
       "commit_date": "2026-11-13T06:03:49+08:00",
       "subject": "fix(storage): restore RamBlock publication behavior",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:43.045292+08:00"
+      "fetched_at": "2026-11-20T22:46:28.827211+08:00"
     },
     {
       "url": "https://github.com/UniXNU/VirtioMmioBlock.git",
@@ -459,7 +459,7 @@
       "commit_date": "2026-11-01T05:23:20+08:00",
       "subject": "fix(block): update the verified block policy header",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:43.073931+08:00"
+      "fetched_at": "2026-11-20T22:46:29.769968+08:00"
     },
     {
       "url": "https://github.com/UniXNU/VirtioMmioConsole.git",
@@ -469,7 +469,7 @@
       "commit_date": "2026-10-25T02:03:54+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:44.290859+08:00"
+      "fetched_at": "2026-11-20T22:46:30.189071+08:00"
     },
     {
       "url": "https://github.com/UniXNU/QcomBaseband.git",
@@ -479,7 +479,7 @@
       "commit_date": "2026-11-04T15:16:35+08:00",
       "subject": "feat(coachz): add the CommCenter compatibility tool (#5)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:44.952671+08:00"
+      "fetched_at": "2026-11-20T22:46:30.971442+08:00"
     },
     {
       "url": "https://github.com/microsoft/mu_plus.git",
@@ -489,7 +489,7 @@
       "commit_date": "2026-11-18T14:45:28-08:00",
       "subject": "Switch CI to use VS2026 (#965)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:45.994721+08:00"
+      "fetched_at": "2026-11-20T22:46:32.611946+08:00"
     },
     {
       "url": "https://github.com/microsoft/mu_oem_sample.git",
@@ -499,27 +499,27 @@
       "commit_date": "2026-11-18T14:47:56-08:00",
       "subject": "Switch CI to use VS2026 (#382)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:45.868709+08:00"
+      "fetched_at": "2026-11-20T22:46:32.712319+08:00"
     },
     {
       "url": "https://github.com/Project-Silicium/Silicium-ACPI.git",
       "path": "work/upstream/Silicium-ACPI",
       "branch": "main",
-      "revision": "8c4cdc43abf23cffdeb588621126253bb2c559da",
-      "commit_date": "2026-11-08T20:06:05+01:00",
-      "subject": "Add Galaxy A10 ACPI Tables (credits to halal-beef) (#62)",
+      "revision": "f798933508a8750e75af3ea65ad63424fa8da0ac",
+      "commit_date": "2026-11-20T12:06:12+01:00",
+      "subject": "palawan: DSDT and PPTT for windows, peridot: add DSDT and PPTT (#63)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:47.125152+08:00"
+      "fetched_at": "2026-11-20T22:46:32.816001+08:00"
     },
     {
       "url": "https://github.com/openssl/openssl.git",
       "path": "work/upstream/openssl",
       "branch": "master",
-      "revision": "354f1cf64842dc03f30a97a3a4fd8a7b48e40807",
-      "commit_date": "2026-11-19T16:57:34+01:00",
-      "subject": ".github/CODEOWNERS: add gkarat to .github/workflows",
+      "revision": "21d4b79c0b9c8a585e226cf3cc4e228affc3e2d3",
+      "commit_date": "2026-11-20T15:14:44+01:00",
+      "subject": "statem_srvr.c: clear the freed inner ClientHello pointer in tls_process_client_hello()",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:48.559353+08:00"
+      "fetched_at": "2026-11-20T22:46:40.180003+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ShengUfs.git",
@@ -529,7 +529,7 @@
       "commit_date": "2026-11-16T04:38:27+08:00",
       "subject": "chore(shengufs): merge pull request #12 from CrossDarwin/storage/internal-media-identity",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:48.832265+08:00"
+      "fetched_at": "2026-11-20T22:46:35.143189+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ShengNovatekTouch.git",
@@ -539,7 +539,7 @@
       "commit_date": "2026-11-18T16:21:24+08:00",
       "subject": "docs(touch): specify the panel reference update interval",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:48.775237+08:00"
+      "fetched_at": "2026-11-20T22:46:35.132568+08:00"
     },
     {
       "url": "https://github.com/UniXNU/UniXNU-sm8550-common.git",
@@ -549,7 +549,7 @@
       "commit_date": "2026-11-07T21:16:16+08:00",
       "subject": "fix(smmu): map the whole apps SMMU window",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:50.043990+08:00"
+      "fetched_at": "2026-11-20T22:46:35.305234+08:00"
     },
     {
       "url": "https://github.com/UniXNU/Ath12kWifi.git",
@@ -559,7 +559,7 @@
       "commit_date": "2026-11-17T21:14:08+08:00",
       "subject": "docs(wifi): publish channel scan and age interfaces",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:51.508130+08:00"
+      "fetched_at": "2026-11-20T22:46:37.644183+08:00"
     },
     {
       "url": "https://github.com/UniXNU/QcaBluetooth.git",
@@ -569,7 +569,7 @@
       "commit_date": "2026-11-16T05:09:36+08:00",
       "subject": "diag(bluetooth): trace LE event-mask setup (#4)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:51.493477+08:00"
+      "fetched_at": "2026-11-20T22:46:37.781792+08:00"
     },
     {
       "url": "https://github.com/UniXNU/QcomDwc3.git",
@@ -579,7 +579,7 @@
       "commit_date": "2026-11-16T10:10:15+08:00",
       "subject": "docs(runtime): describe current QcomDwc3 runtime integration",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:51.600295+08:00"
+      "fetched_at": "2026-11-20T22:46:37.800040+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ShengPreflight.git",
@@ -589,7 +589,7 @@
       "commit_date": "2026-10-25T02:03:55+08:00",
       "subject": "docs: document component scope and shared porting workflow",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:52.771711+08:00"
+      "fetched_at": "2026-11-20T22:46:40.158492+08:00"
     },
     {
       "url": "https://github.com/tianocore/edk2-cmocka.git",
@@ -599,7 +599,7 @@
       "commit_date": "2024-10-03T11:42:54-07:00",
       "subject": "Update repo-sync.yml",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:54.343385+08:00"
+      "fetched_at": "2026-11-20T22:46:40.166009+08:00"
     },
     {
       "url": "https://github.com/kkos/oniguruma",
@@ -609,17 +609,17 @@
       "commit_date": "2025-04-24T21:42:06+09:00",
       "subject": "update README.md",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:54.376420+08:00"
+      "fetched_at": "2026-11-20T22:46:40.154150+08:00"
     },
     {
       "url": "https://github.com/google/brotli",
       "path": "work/upstream/google-brotli",
       "branch": "master",
-      "revision": "5516943f69130987002357bb0dd3764ce7c9670b",
-      "commit_date": "2026-11-18T02:55:23-08:00",
-      "subject": "Get rid of relative (\"../\") includes.",
+      "revision": "fed075f48eaffa447243a8e0452a88b103506118",
+      "commit_date": "2026-11-20T06:22:23-08:00",
+      "subject": "Avoid nullptr arithmetic after OOM (harmless)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:54.592229+08:00"
+      "fetched_at": "2026-11-20T22:46:43.243695+08:00"
     },
     {
       "url": "https://github.com/google/googletest.git",
@@ -629,7 +629,7 @@
       "commit_date": "2026-11-16T19:17:14-08:00",
       "subject": "Automated Code Change",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:55.778375+08:00"
+      "fetched_at": "2026-11-20T22:46:43.258919+08:00"
     },
     {
       "url": "https://github.com/tianocore/edk2-subhook.git",
@@ -639,7 +639,7 @@
       "commit_date": "2022-03-13T12:46:47+06:00",
       "subject": "Merge pull request #65 from r4nx/cmake-modernize",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:57.093298+08:00"
+      "fetched_at": "2026-11-20T22:46:42.625748+08:00"
     },
     {
       "url": "https://github.com/devicetree-org/pylibfdt.git",
@@ -649,7 +649,7 @@
       "commit_date": "2026-08-31T19:12:23-05:00",
       "subject": "Pin swig to 4.4.x",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:57.096954+08:00"
+      "fetched_at": "2026-11-20T22:46:42.644012+08:00"
     },
     {
       "url": "https://github.com/MIPI-Alliance/public-mipi-sys-t.git",
@@ -659,37 +659,37 @@
       "commit_date": "2023-12-14T14:43:58-06:00",
       "subject": "Merge pull request #8 from l0ud/catalog_64bit",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:57.257318+08:00"
+      "fetched_at": "2026-11-20T22:46:45.124340+08:00"
     },
     {
       "url": "https://github.com/DMTF/libspdm.git",
       "path": "work/upstream/DMTF-libspdm",
       "branch": "main",
-      "revision": "b86d7f397811fd9d14c15e58de9c017d7d6aefff",
-      "commit_date": "2026-11-19T11:33:54-08:00",
-      "subject": "Initialize the response size in the vendor_cmds fuzzer",
+      "revision": "72559054672704bf7c79748f587d84ddd79c74bb",
+      "commit_date": "2026-11-19T15:20:52-08:00",
+      "subject": "Check the result of libspdm_x509_get_cert_from_cert_chain in the tests",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:33:58.733894+08:00"
+      "fetched_at": "2026-11-20T22:46:46.013260+08:00"
     },
     {
       "url": "https://github.com/pyca/cryptography.git",
       "path": "work/upstream/pyca-cryptography",
       "branch": "main",
-      "revision": "3bfdf7d656ceda7adf10688cd912064f7da493e2",
-      "commit_date": "2026-11-19T10:21:32-06:00",
-      "subject": "Add brainpoolP320r1 elliptic curve (#14906)",
+      "revision": "49ce9b016b3c854f354bdc84bb5a0ced642b9d50",
+      "commit_date": "2026-11-20T13:46:48Z",
+      "subject": "chore(deps): bump ruff from 0.17.5 to 0.17.6 (#16036)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:00.326595+08:00"
+      "fetched_at": "2026-11-20T22:46:47.495998+08:00"
     },
     {
       "url": "https://github.com/krb5/krb5",
       "path": "work/upstream/krb5-krb5",
       "branch": "master",
-      "revision": "9bbee39b7275f1257c93afb372a9da00b1bca4eb",
-      "commit_date": "2026-11-18T19:18:33-05:00",
-      "subject": "Prevent read underrun in glob_to_regexp()",
+      "revision": "55aa29f03495fac22cc852e6004cdbf5ae7fdebd",
+      "commit_date": "2026-11-20T02:08:06-05:00",
+      "subject": "Prevent KDC read overrun on empty service type",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:00.325373+08:00"
+      "fetched_at": "2026-11-20T22:46:46.269407+08:00"
     },
     {
       "url": "https://github.com/gost-engine/engine",
@@ -699,7 +699,7 @@
       "commit_date": "2026-11-19T15:31:50+01:00",
       "subject": "Merge pull request #551 from allBoo/fix-04-pkey-test",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:00.230491+08:00"
+      "fetched_at": "2026-11-20T22:46:47.716350+08:00"
     },
     {
       "url": "https://github.com/google/wycheproof",
@@ -709,7 +709,7 @@
       "commit_date": "2026-11-11T17:04:54-05:00",
       "subject": "vectorgen: document Go version requirements",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:01.521067+08:00"
+      "fetched_at": "2026-11-20T22:46:48.593387+08:00"
     },
     {
       "url": "https://github.com/tlsfuzzer/tlsfuzzer",
@@ -719,7 +719,7 @@
       "commit_date": "2026-11-18T16:24:32+01:00",
       "subject": "Merge pull request #1046 from tlsfuzzer/hashml-dsa",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:03.068576+08:00"
+      "fetched_at": "2026-11-20T22:46:48.926804+08:00"
     },
     {
       "url": "https://github.com/tlsfuzzer/python-ecdsa",
@@ -729,7 +729,7 @@
       "commit_date": "2026-11-08T13:07:28+01:00",
       "subject": "Merge pull request #385 from tlsfuzzer/new-python",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:03.482358+08:00"
+      "fetched_at": "2026-11-20T22:46:49.956699+08:00"
     },
     {
       "url": "https://github.com/tlsfuzzer/tlslite-ng",
@@ -739,7 +739,7 @@
       "commit_date": "2026-08-03T12:53:11+02:00",
       "subject": "update versions in SECURITY, more explicit about side-channels",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:03.575103+08:00"
+      "fetched_at": "2026-11-20T22:46:50.292280+08:00"
     },
     {
       "url": "https://github.com/open-quantum-safe/oqs-provider.git",
@@ -749,7 +749,7 @@
       "commit_date": "2026-11-19T17:42:23+01:00",
       "subject": "drop wrong mlkem hybrid OIDs (#878)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:04.719747+08:00"
+      "fetched_at": "2026-11-20T22:46:51.071293+08:00"
     },
     {
       "url": "https://github.com/cloudflare/quiche",
@@ -759,7 +759,7 @@
       "commit_date": "2026-11-18T18:34:15+01:00",
       "subject": "tokio-quiche: reserve cmsg space for packet info (#2897)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:06.175227+08:00"
+      "fetched_at": "2026-11-20T22:46:53.109143+08:00"
     },
     {
       "url": "https://github.com/openssl/fuzz-corpora",
@@ -769,7 +769,7 @@
       "commit_date": "2026-10-21T16:38:56+02:00",
       "subject": "Add initial store corpus",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:06.270192+08:00"
+      "fetched_at": "2026-11-20T22:46:52.416547+08:00"
     },
     {
       "url": "https://github.com/latchset/pkcs11-provider.git",
@@ -779,7 +779,7 @@
       "commit_date": "2026-11-19T12:35:31-05:00",
       "subject": "Implement OSSL_FUNC_KEYMGMT_DUP",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:06.487880+08:00"
+      "fetched_at": "2026-11-20T22:46:53.345770+08:00"
     },
     {
       "url": "https://github.com/zeux/pugixml.git",
@@ -789,7 +789,7 @@
       "commit_date": "2026-11-17T12:18:32-08:00",
       "subject": "Restrict + sign handling in charconv mode to positive inputs",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:07.645760+08:00"
+      "fetched_at": "2026-11-20T22:46:53.547028+08:00"
     },
     {
       "url": "https://github.com/Mbed-TLS/mbedtls",
@@ -799,7 +799,7 @@
       "commit_date": "2026-11-17T11:54:08Z",
       "subject": "Merge pull request #11081 from Mbed-TLS/mbedtls-4.3.0_mergeback",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:09.230357+08:00"
+      "fetched_at": "2026-11-20T22:46:57.393079+08:00"
     },
     {
       "url": "https://gitlab.com/cmocka/cmocka.git",
@@ -809,7 +809,7 @@
       "commit_date": "2026-02-19T11:41:32+01:00",
       "subject": "fix(cmocka): Align arguments",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:09.495819+08:00"
+      "fetched_at": "2026-11-20T22:47:01.657609+08:00"
     },
     {
       "url": "https://github.com/provider-corner/libprov.git",
@@ -819,7 +819,7 @@
       "commit_date": "2025-05-15T13:41:27+02:00",
       "subject": "Have provnum_copy() return an error if either input data pointer is NULL",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:09.264725+08:00"
+      "fetched_at": "2026-11-20T22:46:55.780324+08:00"
     },
     {
       "url": "https://github.com/Mbed-TLS/mbedtls-framework",
@@ -829,17 +829,17 @@
       "commit_date": "2026-11-16T13:17:08+01:00",
       "subject": "Merge pull request #331 from rohankl-arm/include-path-fix",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:10.391934+08:00"
+      "fetched_at": "2026-11-20T22:46:56.379076+08:00"
     },
     {
       "url": "https://github.com/Mbed-TLS/TF-PSA-Crypto.git",
       "path": "work/upstream/Mbed-TLS-TF-PSA-Crypto",
       "branch": "development",
-      "revision": "2e168c9603888ebefa25e0f0e4ae5f834cf9190a",
-      "commit_date": "2026-11-17T11:52:40Z",
-      "subject": "Merge pull request #986 from Mbed-TLS/tf-psa-crypto-1.3.0_mergeback",
+      "revision": "0adb5330307fdedd456a0b1c4a1b4d3aae881e6d",
+      "commit_date": "2026-11-19T19:00:57Z",
+      "subject": "Merge pull request #995 from minosgalanakis/docs/1.3_changelog_fixes",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:12.071315+08:00"
+      "fetched_at": "2026-11-20T22:46:58.320620+08:00"
     },
     {
       "url": "https://github.com/Mbed-TLS/mldsa-native",
@@ -849,7 +849,7 @@
       "commit_date": "2026-06-08T11:34:36+02:00",
       "subject": "Merge pull request #3 from gilles-peskine-arm/merge-upstream-v1.0.0-beta",
       "status": "fetched",
-      "fetched_at": "2026-11-20T03:34:12.054938+08:00"
+      "fetched_at": "2026-11-20T22:46:58.827660+08:00"
     }
   ]
 }
