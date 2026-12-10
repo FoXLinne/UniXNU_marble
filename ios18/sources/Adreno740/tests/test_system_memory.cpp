@@ -5,6 +5,7 @@
 #include "NativeAdrenoMemory.h"
 #include <cstdio>
 #define CHECK(x) do {if(!(x)){std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);std::exit(1);}}while(0)
+extern "C" volatile uint32_t native_adreno_diag;
 extern "C" volatile uint32_t native_adreno_bo_memory[8];
 extern "C" volatile uint32_t native_adreno_bo_owners[24][4],native_adreno_import_memory[4],native_adreno_import_owners[24][4];
 static int self_pid=7;
@@ -22,6 +23,7 @@ void NativeAdrenoNotePhase(unsigned,size_t) {}
 extern "C" unsigned int native_pmap_user_mappings(ppnum_t,void **,uint64_t *,char *) {return 0;}
 int main()
 {
+    native_adreno_diag=1;
     fixture.mode=ScatterUnlessContiguous;
     /* Write-combined: the entry carries the mode, the VM sets the pages' attribute; nothing here touches a page or its attribute. */
     NativeAdrenoMemory a,b,c,d;

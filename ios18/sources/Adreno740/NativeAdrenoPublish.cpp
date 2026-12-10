@@ -991,9 +991,10 @@ static void lockTimed(uint64_t *clock)
 }
 static void unlockTimed(uint64_t *clock)
 {
+    if(!clock) {IOLockUnlock(g.lock);return;}
     const uint64_t now=mach_absolute_time();
     IOLockUnlock(g.lock);
-    if(clock)clock[LockHeld]+=now-clock[LockSince];
+    clock[LockHeld]+=now-clock[LockSince];
 }
 static uint32_t microseconds(uint64_t from,uint64_t to)
 {
@@ -1137,29 +1138,33 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
         NativeAdrenoSystemPages pages{};
         const bool alloc=method==NativeAdrenoMethodBoAlloc && input && input_size==sizeof(NativeAdrenoAbiBoAlloc);
         NativeAdrenoAbiBoAlloc request{};
+        void (*bo_hook)(const NativeAdrenoBoTrace *)=nullptr;
+        bool trace_bo=false;
         uint64_t began=0,limited=0,made=0,wired=0,prepared=0,locked=0,dispatched=0;
         uint32_t spans=0;
         bool offered=false,cleaned=false,pooled=false;
         if(alloc) {
             memcpy(&request,input,sizeof(request));
-            began=mach_absolute_time();
+            bo_hook=native_adreno_bo_hook;
+            trace_bo=__builtin_expect(bo_hook!=nullptr && request.bytes>=(UINT64_C(256)<<10),0);
+            if(trace_bo)began=mach_absolute_time();
             lockTimed(lockWait);
             const uint64_t limit=connection->live_?connection->core_->boLimit():0;
             const unsigned bits=connection->live_?connection->core_->outputBits():0;
             unlockTimed(lockWait);
-            limited=mach_absolute_time();
+            if(trace_bo)limited=mach_absolute_time();
             /* Pool pages when the board registered some (zero-filled here), else the VM's. */
             if(!request.contiguous && request.bytes && !(request.bytes&4095) && request.bytes<=limit)
                 (void)NativeAdrenoMemory::prepareSystem((size_t)request.bytes,NativeAdrenoUserClient::systemWriteCombined(),&pages,bits,
                     NativeAdrenoUserClient::ownedCoherent());
             offered=pages.held();pooled=pages.grant!=nullptr;made=pages.made;wired=pages.wired;cleaned=pages.cleaned;
-            prepared=mach_absolute_time();
+            if(trace_bo)prepared=mach_absolute_time();
         }
         /* i e38a0b1eb: a BoFree held the lock up to 38 ms, unwiring and freeing a large BO's pages; they now go after the lock. */
         NativeAdrenoSystemPages freed{};
         const bool freeing=method==NativeAdrenoMethodBoFree;
         lockTimed(lockWait);
-        locked=mach_absolute_time();
+        if(trace_bo)locked=mach_absolute_time();
         spans=native_adreno_bo_memory[1];
         /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */
         if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);
@@ -1203,7 +1208,7 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
             if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))
                 if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);
         spans=native_adreno_bo_memory[1]-spans;
-        dispatched=mach_absolute_time();
+        if(trace_bo)dispatched=mach_absolute_time();
         unlockTimed(lockWait);
 #ifndef MARBLE_IOS18_GPU
         if((method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest) &&
@@ -1214,19 +1219,18 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
         const bool taken=offered && !pages.held();
         NativeAdrenoMemory::discardSystem(&pages);
         if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}
-        if(alloc && request.bytes>=(UINT64_C(256)<<10))
-            if(void (*hook)(const NativeAdrenoBoTrace *)=native_adreno_bo_hook) {
-                NativeAdrenoBoTrace trace{};
-                trace.entered=began;trace.kib=uint32_t(request.bytes>>10);
-                trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u)|(pooled?16u:0u);
-                trace.limit_us=microseconds(began,limited);
-                trace.create_us=microseconds(limited,offered?made:prepared);
-                trace.wire_us=offered?microseconds(made,wired):0;
-                trace.clean_us=offered?microseconds(wired,prepared):0;
-                trace.lock_us=microseconds(prepared,locked);trace.dispatch_us=microseconds(locked,dispatched);
-                trace.discard_us=microseconds(dispatched,mach_absolute_time());trace.spans=spans;trace.status=int32_t(status);
-                hook(&trace);
-            }
+        if(trace_bo) {
+            NativeAdrenoBoTrace trace{};
+            trace.entered=began;trace.kib=uint32_t(request.bytes>>10);
+            trace.flags=(NativeAdrenoUserClient::systemWriteCombined()?1u:0u)|(taken?2u:0u)|(cleaned?4u:0u)|(offered?8u:0u)|(pooled?16u:0u);
+            trace.limit_us=microseconds(began,limited);
+            trace.create_us=microseconds(limited,offered?made:prepared);
+            trace.wire_us=offered?microseconds(made,wired):0;
+            trace.clean_us=offered?microseconds(wired,prepared):0;
+            trace.lock_us=microseconds(prepared,locked);trace.dispatch_us=microseconds(locked,dispatched);
+            trace.discard_us=microseconds(dispatched,mach_absolute_time());trace.spans=spans;trace.status=int32_t(status);
+            bo_hook(&trace);
+        }
     }
     native_adreno_metal_diag.inflight=0;
     native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;
@@ -1236,6 +1240,7 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
 }
 IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)
 {
+    if(__builtin_expect(native_adreno_call_ring==nullptr,1))return runTimed(method,input,input_size,output,output_size,nullptr);
     uint64_t lockClock[LockClockWords]={};
     const uint64_t entered=mach_absolute_time();
     const IOReturn status=runTimed(method,input,input_size,output,output_size,lockClock);

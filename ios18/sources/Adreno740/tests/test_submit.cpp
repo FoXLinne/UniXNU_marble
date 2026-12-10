@@ -183,6 +183,7 @@ int main()
     {
         Path p;CHECK(exposed(p,true)==kIOReturnSuccess);
         NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};
+        native_adreno_diag=1;
         const uint32_t timed=native_adreno_job_time[0],slow=native_adreno_job_time[7],over=native_adreno_job_time[2];
         uint32_t fence=0;
         clock_us=1000;p.submit.nextOwner(77);
@@ -191,6 +192,7 @@ int main()
         CHECK(p.submit.submit(&p.vm,&buffer,1,5,&second,&ringclock)==kIOReturnSuccess && second==2);
         clock_us=11000;fencemem[1]=1;CHECK(p.submit.retireCompleted()==kIOReturnSuccess);   /* 10 ms from its submission */
         clock_us=12000;fencemem[1]=2;CHECK(p.submit.retireCompleted()==kIOReturnSuccess);   /* 1 ms after the first retired */
+        native_adreno_diag=0;
         CHECK(native_adreno_job_time[0]==timed+2 && native_adreno_job_time[2]==over+1 && native_adreno_job_time[7]==slow+1);
         const volatile uint64_t *row=native_adreno_slow_jobs[slow&15];
         CHECK((uint32_t)row[0]==1 && (row[0]>>32&0xff)==1 && (row[0]>>52&15)==2 && row[1]==10000 && row[2]==4096 && (uint32_t)row[3]==77 &&
@@ -612,16 +614,16 @@ int main()
         static_cast<volatile uint32_t *>(p.object.mapping())[0]=0x70970001u;
         uint32_t fence=0;
         native_adreno_diag=0;
+        const uint32_t ib_before=native_adreno_ib_log_count;
         CHECK(p.submit.submit(&buffer,1,0,&fence)==kIOReturnSuccess && fence==1);
-        const volatile uint32_t *row=native_adreno_ib_log[(native_adreno_ib_log_count-1)&3];
-        CHECK(row[0]==1 && row[1]==0x800000 && row[3]==4096 && row[4]==0);
+        CHECK(native_adreno_ib_log_count==ib_before);
         fencemem[1]=1;CHECK(p.submit.wait(1,&ringclock,1000)==kIOReturnSuccess);
         native_adreno_diag=1;
         const uint64_t timed=native_adreno_submit_us[0],total=native_adreno_submit_us[6];
         clock_us=50;
         CHECK(p.submit.submit(&p.vm,&buffer,1,0,&fence,&ringclock)==kIOReturnSuccess && fence==2);
-        row=native_adreno_ib_log[(native_adreno_ib_log_count-1)&3];
-        CHECK(row[0]==2 && row[4]==0x70970001u);
+        const volatile uint32_t *row=native_adreno_ib_log[(native_adreno_ib_log_count-1)&3];
+        CHECK(native_adreno_ib_log_count==ib_before+1 && row[0]==2 && row[1]==0x800000 && row[3]==4096 && row[4]==0x70970001u);
         CHECK(native_adreno_submit_us[0]==timed+1 && native_adreno_submit_us[6]==total);   /* the host's clock stands still */
         native_adreno_diag=0;
         fencemem[1]=2;CHECK(p.submit.wait(2,&ringclock,1000)==kIOReturnSuccess);

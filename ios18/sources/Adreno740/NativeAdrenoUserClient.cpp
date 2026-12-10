@@ -5,7 +5,7 @@
 #include "NativeAdrenoSubmitDiagnostic.h"
 #include <kern/task.h>
 #include <sys/resource_private.h>   /* PRIO_DARWIN_GPU_*: the process's GPU role, set by the system */
-extern "C" volatile uint32_t native_adreno_trace_stage;
+extern "C" volatile uint32_t native_adreno_diag;
 /* 0 keeps user BOs cacheable and maintained before every submission (int-070..097); the board sets it from the gpu-wc boot argument. */
 /* gpu-owned-coherent=1: the GPU's own BOs use the IO-coherent path (CPU write-back view, GPU write-back inner-shareable mapping) instead of
  * write-combine: no write-combined audit and no cache maintenance per submission. Effective only once the board proved IO coherence. */
@@ -368,7 +368,7 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
         if(!importRwCoherentAllowed() || entry->memory.ownerUncached() || request->shareability!=3u)
             return kIOReturnBadArgument;
     }
-    const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u)) || (!entry->memory.imported() && ownedCoherent());
+    const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u) && !entry->memory.ownerUncached()) || (!entry->memory.imported() && ownedCoherent());
     const IOReturn status=vm_->map(&entry->memory,0,request->iova,permissions,
         coherent?1u:request->writeback,coherent?3u:request->shareability,&handle);
     if(status)return status;
@@ -386,20 +386,16 @@ static void noteFreeRefused(bool imported,uint64_t handle,IOReturn status)
 }
 IOReturn NativeAdrenoUserClient::freeBo(const NativeAdrenoAbiBoFree *request)
 {
-    native_adreno_trace_stage=1;
     if(!request)return kIOReturnBadArgument;
     if(!open_)return kIOReturnNotReady;
     Entry *entry=find(request->handle);
     if(!entry)return kIOReturnBadArgument;
     if(entry->unreleasable) {noteFreeRefused(entry->imported,entry->handle,kIOReturnBusy);return kIOReturnBusy;}
     if(entry->mapping_leases) {noteFreeRefused(entry->imported,entry->handle,kIOReturnBusy);return kIOReturnBusy;}
-    native_adreno_trace_stage=2;
     if(entry->mapped_state) {
         /* Completed jobs must not pin the buffer: retire what the CP has passed before the unmap decides. */
         submit_->retireCompleted(); /* a poisoned execbuf refuses and the unmap below stays refused too */
-        native_adreno_trace_stage=3;
         const IOReturn unmap=vm_->unmap(entry->mapped);
-        native_adreno_trace_stage=4;
         if(unmap) {noteFreeRefused(entry->imported,entry->handle,unmap);return unmap;}
         if(entry->memory.imported())submit_->trackImportedSurfaceUnmap(&entry->memory);
         entry->mapped_state=false;entry->mapped=0;entry->iova=0;
@@ -669,24 +665,27 @@ size_t NativeAdrenoUserClient::outputSize(uint32_t method)
 IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
     size_t input_size,void *output,size_t output_size,const NativeAdrenoRingClock *clock)
 {
+    const bool diag_on=__builtin_expect(native_adreno_diag!=0,0);
     struct Tally {
-        uint32_t method;uint64_t began;IOReturn *result;const NativeAdrenoRingClock *clock;
-        Tally(uint32_t m,IOReturn *r,const NativeAdrenoRingClock *c):method(m),began(c && c->now_us?c->now_us(c->cookie):0),result(r),clock(c) {}
+        uint32_t method;uint64_t began;IOReturn *result;const NativeAdrenoRingClock *clock;bool timed;
+        Tally(uint32_t m,IOReturn *r,const NativeAdrenoRingClock *c,bool t):method(m),began(t && c && c->now_us?c->now_us(c->cookie):0),result(r),clock(c),timed(t) {}
         ~Tally() {
             if(method>=20)return;
-            const uint64_t now=clock && clock->now_us?clock->now_us(clock->cookie):0;
             native_adreno_method_stats[method][0]=native_adreno_method_stats[method][0]+1;
             if(*result)native_adreno_method_stats[method][1]=native_adreno_method_stats[method][1]+1;
             native_adreno_method_stats[method][2]=(uint32_t)*result;
-            native_adreno_method_stats[method][3]=native_adreno_method_stats[method][3]+(uint32_t)(now-began);
+            if(timed) {
+                const uint64_t now=clock && clock->now_us?clock->now_us(clock->cookie):0;
+                native_adreno_method_stats[method][3]=native_adreno_method_stats[method][3]+(uint32_t)(now-began);
+            }
         }
     };
-    /* The same clock times the VM's table transactions (the board service's probe never ran on this path, so nothing else installed it). */
+    /* The same clock times the VM's table transactions only when diagnostic mode is active. */
     static const NativeAdrenoRingClock *vm_clock=nullptr;
     vm_clock=clock;
-    native_adreno_vm_now_us=[]()->uint64_t{return vm_clock && vm_clock->now_us?vm_clock->now_us(vm_clock->cookie):0;};
+    native_adreno_vm_now_us=diag_on?[]()->uint64_t{return vm_clock && vm_clock->now_us?vm_clock->now_us(vm_clock->cookie):0;}:nullptr;
     IOReturn tally_result=kIOReturnSuccess;
-    Tally tally(method,&tally_result,clock);
+    Tally tally(method,&tally_result,clock,diag_on);
     const size_t expected_in=inputSize(method),expected_out=outputSize(method);
     if(expected_in==SIZE_MAX || expected_out==SIZE_MAX)return kIOReturnUnsupported;
     if(input_size!=expected_in || output_size!=expected_out) {

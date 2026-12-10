@@ -805,12 +805,32 @@ int main()
         p.client.setRenderServer(true);
         NativeAdrenoAbiBoMap uncProbe{uncRep.handle, 0x80c000, 3u, 0u, 2u, NativeAdrenoMapFlagRequireUncached};
         CHECK(p.client.mapBo(&uncProbe, &mrep) == kIOReturnSuccess && mrep.iova == 0x80c000);
+
+        /* A read-only CPU mapping cannot take the RW uncached probe. Its RO fallback must
+         * retain the non-cacheable class requested for WC pages. */
+        fixture.write_protected_imports = true;
+        NativeAdrenoAbiBoAllocReply uncRoRep{};
+        CHECK(p.client.importBo(&impUnc, task, &uncRoRep) == kIOReturnSuccess && uncRoRep.handle != 0);
+        fixture.write_protected_imports = false;
+        NativeAdrenoAbiBoMap uncRoProbe{uncRoRep.handle, 0x80e000, 3u, 0u, 2u, NativeAdrenoMapFlagRequireUncached};
+        CHECK(p.client.mapBo(&uncRoProbe, &mrep) == kIOReturnBadArgument);
+        NativeAdrenoAbiBoMap uncRo{uncRoRep.handle, 0x80e000, 1u, 0u, 2u, 0u};
+        CHECK(p.client.mapBo(&uncRo, &mrep) == kIOReturnSuccess && mrep.iova == 0x80e000);
+        bool foundUncachedReadOnlyLeaf = false;
+        for (size_t page = 0; page < p.tables.pageCount(); ++page) {
+            const uint64_t pte = p.tables.pageMapping(page)[(uncRo.iova >> 12) & 511u];
+            if ((pte & 3u) != 3u || !(pte & (1u << 7))) continue;
+            CHECK(((pte >> 8) & 3u) == 2u);
+            foundUncachedReadOnlyLeaf = true;
+        }
+        CHECK(foundUncachedReadOnlyLeaf);
         p.client.setRenderServer(false);
         test_import_uncached_override = false;
 
-        NativeAdrenoAbiBoFree f1{impRep.handle}, f2{uncRep.handle};
+        NativeAdrenoAbiBoFree f1{impRep.handle}, f2{uncRep.handle}, f3{uncRoRep.handle};
         CHECK(p.client.freeBo(&f1) == kIOReturnSuccess);
         CHECK(p.client.freeBo(&f2) == kIOReturnSuccess);
+        CHECK(p.client.freeBo(&f3) == kIOReturnSuccess);
         CHECK(p.client.close() == kIOReturnSuccess);
         native_adreno_io_coherent = saved_io;
         native_adreno_owned_coherent = saved_owned;

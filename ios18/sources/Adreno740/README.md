@@ -28,6 +28,8 @@ The GPU maps its own memory non-cacheable, so it sees what DRAM holds. User BOs 
 
 ## Memory accounting
 
+Imported pages whose owner is uncached retain the requested GPU cache attributes for read-only mappings too. A CPU read-only import falls back from the RW `REQUIRE_UNCACHED` probe to an ordinary RO map; that map must not be upgraded to write-back inner-shareable. The user-client host check covers this fallback and inspects its leaf page-table shareability.
+
 `native_adreno_bo_owners` and `native_adreno_bo_sizes` count the system BOs by allocating process and by size. `native_adreno_import_memory` and `native_adreno_import_owners` count the imported memory the driver keeps wired, in all and by importing process. `native_adreno_view_owners` counts the BO views each process maps; the VM bills a view to the mapping task by its size.
 
 ## Pool of DRAM outside the kernel's

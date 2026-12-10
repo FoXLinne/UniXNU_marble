@@ -189,7 +189,7 @@ extern "C" {volatile uint32_t native_adreno_recover_trace[4];}
  * ring the CP ran at submit << 16 | switch in flight << 20 | restarts that replayed it << 24, [7] when it was last replayed (us, 0 never).
  * native_adreno_tl_count is the total. */
 /* diag=1, set by the service before any client attaches: the driver's diagnostics (the jobs' timeline, the CP stamps) run only then. */
-extern "C" {volatile uint32_t native_adreno_diag;}
+extern "C" volatile uint32_t native_adreno_diag;
 extern "C" {volatile uint64_t (*native_adreno_tl)[8]=nullptr;volatile uint32_t native_adreno_tl_cap=0;volatile uint32_t native_adreno_tl_count;}
 /* The stall handler's actions (the newest 32): [0] time (us), [1] fence, [2] event (1 write pointer given again and translations dropped, 3 bus drain,
  * 4 snapshot, 0 the stall ended) | timed-out waits << 8, [3] time the fence had been pending (us), [4] read and write pointer before | after << 32 for
@@ -798,12 +798,12 @@ IOReturn NativeAdrenoSubmit::release(Job &job,bool acquire_imports)
     if(status)return poison();
     if(acquire_imports && vm->acquireImportedScoped(job.manifest,job.is_ws))return poison();
     vm->obs3AuditComplete(job.manifest,job.is_ws);
-    {
+    if(__builtin_expect(native_adreno_diag!=0 || native_adreno_tl_cap!=0,0)) {
         uint64_t start=0,end=0;
         NativeAdrenoRing *r=ringOfFence(job.fence);
         const uint32_t stamped=r?r->timeline(job.fence,&start,&end):0;
         gpuTraceEvent(GpuTraceRetire,job.owner,job.fence,job.queue,job.ring,job.submit_us,start,end,stamped,job.replays);
-        noteJobTime(job,stamped,start,end);
+        if(native_adreno_diag)noteJobTime(job,stamped,start,end);
         if(native_adreno_tl_cap) {
             const uint32_t n=native_adreno_tl_count;volatile uint64_t *slot=native_adreno_tl[n&(native_adreno_tl_cap-1)];
             slot[0]=(uint64_t)job.fence|(uint64_t)job.count<<32|(uint64_t)stamped<<58;slot[1]=job.submit_us;
@@ -855,8 +855,9 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
     /* msm_ioctl_gem_submit refuses a VM a hang made unusable. */
     if(vm->unusable())return kIOReturnNotPermitted;
     if(!buffers || !count || count>SubmitMaxBuffers)return kIOReturnBadArgument;
+    const bool diag_on=__builtin_expect(native_adreno_diag!=0,0);
     /* The phases' clock: each lap takes the time since the one before; an accepted submission adds them to native_adreno_submit_us. */
-    uint64_t lap_us=clock && clock->now_us?clock->now_us(clock->cookie):0,laps[6]={};
+    uint64_t lap_us=diag_on && clock && clock->now_us?clock->now_us(clock->cookie):0,laps[6]={};
     const uint64_t began_us=lap_us;
     auto lap=[&](unsigned slot) {
         if(!began_us)return;
@@ -1013,9 +1014,9 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
     for(const auto &earlier:jobs_)
         if(earlier.active && earlier.queue==queue) {index=earlier.ring;break;}
     NativeAdrenoRing *const target=ring(index);
-    {
+    if(diag_on) {
         const uint32_t slot=native_adreno_ib_log_count&3;uint32_t head[28]={};
-        if(native_adreno_diag)(void)vm_->headWords(buffers[0].handle,buffers[0].iova,head,28);
+        (void)vm_->headWords(buffers[0].handle,buffers[0].iova,head,28);
         native_adreno_ib_log[slot][0]=target->lastSubmitted()+1;native_adreno_ib_log[slot][1]=(uint32_t)buffers[0].iova;
         native_adreno_ib_log[slot][2]=(uint32_t)(buffers[0].iova>>32);native_adreno_ib_log[slot][3]=(uint32_t)buffers[0].bytes;
         for(unsigned i=0;i<28;++i)native_adreno_ib_log[slot][4+i]=head[i];
@@ -1058,7 +1059,7 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
     job->ib_bytes=(uint32_t)(ib_bytes>UINT32_MAX?UINT32_MAX:ib_bytes);
     job->loaded=uint8_t(preemption()?preempt_.loaded():0);job->flight=preemption() && preempt_.inFlight()?1:0;
     if(preemption()) {fence_issued_=value;noteFence(value,uint8_t(index));}
-    job->submit_us=clock && clock->now_us?clock->now_us(clock->cookie):0;
+    job->submit_us=(preemption() || diag_on) && clock && clock->now_us?clock->now_us(clock->cookie):0;
     if(clock && clock->now_us) {clock_now_=clock->now_us;clock_cookie_=clock->cookie;}
     job->level=&native_gpu_dcvs?native_gpu_dcvs[1]:0;
     job->owner=next_owner_;next_owner_=0;

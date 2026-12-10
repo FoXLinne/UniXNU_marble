@@ -2,7 +2,7 @@
 #include "NativeAdrenoMemory.h"
 #include "NativeAdrenoPool.h"
 /* Where a call that never returns is stuck: the free/unmap/release path stores a stage number here, the board page shows it. */
-extern "C" {volatile uint32_t native_adreno_trace_stage;}
+extern "C" {volatile uint32_t native_adreno_trace_stage;volatile uint32_t native_adreno_diag;}
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <kern/task.h>
@@ -39,6 +39,7 @@ unsigned sizeClass(uint64_t bytes)
 }
 void NativeAdrenoNoteHolder(volatile uint32_t (*table)[4],int32_t pid,int64_t bytes)
 {
+    if(__builtin_expect(!native_adreno_diag,1))return;
     const uint32_t kib=(uint32_t)((uint64_t)(bytes<0?-bytes:bytes)>>10);
     unsigned row=24,spare=24,least=0;
     for(unsigned i=0;i<24;++i) {
@@ -459,7 +460,6 @@ extern "C" unsigned int native_pmap_user_mappings(ppnum_t,void **,uint64_t *,cha
 #endif
 IOReturn NativeAdrenoMemory::release()
 {
-    native_adreno_trace_stage=30;
     if(device_references_ || quarantined_)return kIOReturnBusy;
     /* System memory's pages go back to the VM with the default attribute (vm_object_reap), as they came. */
     if(system_)write_combined_=false;
@@ -494,15 +494,11 @@ IOReturn NativeAdrenoMemory::release()
 #endif
     if(descriptor_) {
         if(prepared_) {
-            native_adreno_trace_stage=31;
             IOReturn status=descriptor_->complete();
-            native_adreno_trace_stage=32;
             if(status!=kIOReturnSuccess) {quarantined_=true;return status;}
             prepared_=false;
         }
-        native_adreno_trace_stage=33;
         descriptor_->release();descriptor_=nullptr;
-        native_adreno_trace_stage=34;
     }
     /* Pool pages: the BO's reference goes; the pages return to the pool once no client view holds the grant. */
     if(grant_) {NativeAdrenoPoolRelease(grant_);grant_=nullptr;prepared_=false;}

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoVm.h"
 #include "NativeAdrenoVmAlias.h"
-extern "C" volatile uint32_t native_adreno_trace_stage;
+extern "C" volatile uint32_t native_adreno_diag;
 extern "C" {int (*native_adreno_dram_read32)(uint64_t,uint32_t *);int (*native_adreno_cached_read32)(uint64_t,uint32_t *);
     int (*native_adreno_line_audit)(uint64_t,size_t,uint32_t *,uint32_t *);}
 #include <string.h>
@@ -491,13 +491,11 @@ IOReturn NativeAdrenoVm::map(NativeAdrenoMemory *memory,unsigned upper,uint64_t 
 }
 IOReturn NativeAdrenoVm::unmap(uint64_t handle)
 {
-    native_adreno_trace_stage=10;
     result_={};if(!attached_ || poisoned_)return kIOReturnNotReady;
     Mapping *record=find(handle);if(!record)return kIOReturnBadArgument;
     if(record->jobs || record->maint_pins)return kIOReturnBusy;
     PhaseClock clock;
     ArmSmmu4KStatus status=observeCheap();
-    native_adreno_trace_stage=11;
     if(status)return fail(status);
     clock.lap(1,1);
     const unsigned upper=record->upper;
@@ -525,16 +523,13 @@ IOReturn NativeAdrenoVm::unmap(uint64_t handle)
     }
     ArmSmmu4KLiveRegion lower=upper?region(0):region(0,changes_,spans),high=upper?region(1,changes_,spans):region(1);
     ArmSmmu4KLiveResult update;
-    native_adreno_trace_stage=12;
     status=ArmSmmu4KLiveUpdateContextBatch(&io_,streams_->bank,context_,lower.arena?&lower:nullptr,
         high.arena?&high:nullptr,upper,&visibility_[upper],changes_,spans,0,budget_,&update);
-    native_adreno_trace_stage=13;
     if(status)return fail(status);
     clock.lap(1,3);
     if(!erase(record))return fail(ArmSmmu4KStateMismatch);
     delist(record);
     record->mapped_spans=0;result_.completed_spans=spans;
-    native_adreno_trace_stage=14;
     clock.lap(1,4);
     if(record->memory->retireAfterQuiescence()!=kIOReturnSuccess)return fail(ArmSmmu4KStateMismatch);
     clock.lap(1,5);clock.done(1,record->memory->bytes());
@@ -1227,15 +1222,18 @@ void NativeAdrenoVm::obs3AuditSubmit(const NativeAdrenoSubmitManifest *in,Native
     if(!attached_ || poisoned_)return;
     sync();
 
-    /* Walk care_[] once for baseline byte & import-written counts (zero cap, zero alloc). */
+    const bool diag_on=__builtin_expect(native_adreno_diag!=0,0);
     uint32_t care_impw=0;
     uint64_t actual_submit_bytes=0;
-    for(size_t i=0;i<care_count_;++i) {
-        const Mapping &m=mappings_[care_[i]];
-        if(!m.memory)continue;
-        if(m.work&WorkSubmit) {
-            actual_submit_bytes+=m.memory->bytes();
-            if(m.kind==NativeAdrenoKindImportWritten)++care_impw;
+    if(diag_on) {
+        /* Walk care_[] once for baseline byte & import-written counts (diagnostic stats only). */
+        for(size_t i=0;i<care_count_;++i) {
+            const Mapping &m=mappings_[care_[i]];
+            if(!m.memory)continue;
+            if(m.work&WorkSubmit) {
+                actual_submit_bytes+=m.memory->bytes();
+                if(m.kind==NativeAdrenoKindImportWritten)++care_impw;
+            }
         }
     }
     if(alias_degraded_ || imported_aliases_owned_>0) {
@@ -1379,6 +1377,7 @@ void NativeAdrenoVm::obs3AuditSubmit(const NativeAdrenoSubmitManifest *in,Native
         }
     }
 
+    if(!diag_on)return;
     uint64_t scoped_submit_bytes=0,scoped_wholebo_bytes=0,scoped_ro_clean_bytes=0;
     if(!resolved->complete) {
         scoped_submit_bytes=actual_submit_bytes;
@@ -1449,6 +1448,7 @@ void NativeAdrenoVm::obs3AuditSubmit(const NativeAdrenoSubmitManifest *in,Native
 }
 void NativeAdrenoVm::obs3AuditComplete(const NativeAdrenoSubmitManifest &manifest,bool is_ws)
 {
+    if(__builtin_expect(!native_adreno_diag,1))return;
     if(!attached_ || poisoned_)return;
     sync();
     uint64_t actual_complete_bytes=0,scoped_complete_bytes=0;

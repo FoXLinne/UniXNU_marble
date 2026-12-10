@@ -8,6 +8,7 @@
 #include <cstring>
 #include <vector>
 
+extern "C" volatile uint32_t native_adreno_diag;
 extern "C" volatile uint32_t native_adreno_io_coherent;
 extern "C" volatile uint32_t native_adreno_coherent_skips[4];
 extern "C" volatile uint32_t native_adreno_maint_all;
@@ -182,6 +183,7 @@ static uint32_t makePagesFlags(uint32_t pages, uint32_t access_flags)
 
 int main()
 {
+    native_adreno_diag = 1;
     native_adreno_io_coherent = 1;
     resetObs3Stats();
 

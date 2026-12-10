@@ -269,10 +269,12 @@ def main():
         help='Optional NMAIRPK1 precompiled shader seed pack to bundle into NativeAdrenoMetal.bundle/air-cache.nmpack',
     )
     parser.add_argument('--no-seed-pack', action='store_true', help='Omit air-cache.nmpack from bundle')
+    parser.add_argument('--output', type=Path, default=OUT_ROOT / 'userspace',
+                        help='Directory for this signed userspace candidate')
     args = parser.parse_args()
 
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-    out_dir = OUT_ROOT / 'userspace'
+    out_dir = args.output.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     pac_ffi = build_rust_ffi(out_dir)

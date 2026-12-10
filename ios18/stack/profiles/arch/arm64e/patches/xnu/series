@@ -65,3 +65,4 @@
 ../../../../../patches/xnu-12377/trustcache-runtime-layout.patch
 ../../../../../patches/xnu-12377/fileset-unmapped-call.patch
 ../../../../../patches/xnu-12377/native-4k-block-split.patch
+../../../../../patches/xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch
