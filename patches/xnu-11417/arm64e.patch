@@ -232,10 +232,19 @@ index b544bf3..3edde7c 100644
  		return ENOTSUP;
  	}
 diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
-index 69b9d1f..c998c10 100644
+index 69b9d1f..300b5b7 100644
 --- a/bsd/kern/ubc_subr.c
 +++ b/bsd/kern/ubc_subr.c
-@@ -103,6 +103,9 @@ static void ubc_cs_free(struct ubc_info *uip);
+@@ -44,6 +44,8 @@
+ #include <sys/mount_internal.h>
+ #include <sys/vnode_internal.h>
+ #include <sys/ubc_internal.h>
++#include <sys/trust_caches.h>
++#include <pexpert/pexpert.h>
+ #include <sys/ucred.h>
+ #include <sys/proc_internal.h>
+ #include <sys/kauth.h>
+@@ -103,6 +105,9 @@ static void ubc_cs_free(struct ubc_info *uip);
  
  static boolean_t ubc_cs_supports_multilevel_hash(struct cs_blob *blob);
  static kern_return_t ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob);
@@ -245,7 +254,7 @@ index 69b9d1f..c998c10 100644
  
  ZONE_DEFINE_TYPE(ubc_info_zone, "ubc_info zone", struct ubc_info,
      ZC_ZFREE_CLEARMEM);
-@@ -366,7 +369,11 @@ cs_validate_codedirectory(const CS_CodeDirectory *cd, size_t length)
+@@ -366,7 +371,11 @@ cs_validate_codedirectory(const CS_CodeDirectory *cd, size_t length)
  	if (ntohl(cd->magic) != CSMAGIC_CODEDIRECTORY) {
  		return EBADEXEC;
  	}
@@ -258,7 +267,7 @@ index 69b9d1f..c998c10 100644
  		printf("disallowing unsupported code signature page shift: %u\n", cd->pageSize);
  		return EBADEXEC;
  	}
-@@ -3948,6 +3955,13 @@ ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob)
+@@ -3948,6 +3957,13 @@ ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob)
  static void
  cs_blob_cleanup(struct cs_blob *blob)
  {
@@ -272,7 +281,30 @@ index 69b9d1f..c998c10 100644
  	if (blob->csb_entitlements != NULL) {
  		amfi->OSEntitlements_invalidate(blob->csb_entitlements);
  		osobject_release(blob->csb_entitlements);
-@@ -4945,6 +4959,14 @@ ubc_cs_blob_add(
+@@ -4800,6 +4816,22 @@ ubc_cs_blob_add(
+ 	tmp_blob.csb_ro_addr = blob_ro;
+ 	tmp_blob.csb_vnode = vp;
+ 
++	/* Register installed or staged user code before AMFI queries the cache.
++	 * cs_blob_init_validated has checked the signature structure and computed
++	 * this CDHash. VM still verifies executable page hashes when they fault. */
++	uint32_t appsync_enabled = 0;
++	PE_parse_boot_argn("appsync", &appsync_enabled, sizeof(appsync_enabled));
++	if (appsync_enabled == 1) {
++		int path_length = MAXPATHLEN;
++		char *path = kalloc_data(MAXPATHLEN, Z_WAITOK);
++		if (!path) { error = ENOMEM; goto out; }
++		errno_t path_error = vn_getpath(vp, path, &path_length);
++		kern_return_t trusted = path_error ? KERN_FAILURE :
++		    appsync_trust_user_code(path, tmp_blob.csb_cdhash, cs_hash_type(tmp_blob.csb_hashtype));
++		kfree_data(path, MAXPATHLEN);
++		if (!path_error && trusted != KERN_SUCCESS) { error = EACCES; goto out; }
++	}
++
+ 	/* AMFI needs to see the current blob state at the RO address */
+ 	zalloc_ro_update_elem(ZONE_ID_CS_BLOB, blob_ro, &tmp_blob);
+ 
+@@ -4945,6 +4977,14 @@ ubc_cs_blob_add(
  		goto out;
  	}
  
@@ -287,15 +319,17 @@ index 69b9d1f..c998c10 100644
  	/*
  	 * The vnode_lock, linked list traversal, and marking of the memory object as
  	 * signed can all be blocking operations. Compute a PAC over the tmp_blob.
-@@ -5812,6 +5834,145 @@ ubc_get_cs_mtime(
+@@ -5812,6 +5852,314 @@ ubc_get_cs_mtime(
  
  unsigned long cs_validate_page_no_hash = 0;
  unsigned long cs_validate_page_bad_hash = 0;
 +#if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
-+__attribute__((used)) const uint32_t cs_native4k_hash_cache_version = 1;
++__attribute__((used)) const uint32_t cs_native4k_hash_cache_version = 2;
 +unsigned long cs_native4k_full_blocks = 0;
 +unsigned long cs_native4k_page_checks = 0;
 +unsigned long cs_native4k_ready_blobs = 0;
++unsigned long cs_native4k_cache_hits = 0;
++unsigned long cs_native4k_cache_stores = 0;
 +/* The boot cost, for a board's diagnostics: mach_absolute_time ticks in vn_rdwr (the storage driver's work included) and in the
 + * hashing, and the bytes read. */
 +uint64_t cs_native4k_read_ticks = 0, cs_native4k_hash_ticks = 0, cs_native4k_bytes = 0;
@@ -311,6 +345,158 @@ index 69b9d1f..c998c10 100644
 + * uncached: through the page cache they left almost no free memory when the first daemons started. */
 +#define CS_NATIVE4K_CHUNK       (1024 * 1024)
 +#define CS_NATIVE4K_UNCACHED    (32 * 1024 * 1024)
++#define CS_NATIVE4K_DISK_MIN    (1024 * 1024)
++#define CS_NATIVE4K_DISK_MAGIC  0x4353344bU
++
++struct cs_native4k_disk_header {
++	uint32_t magic;
++	uint32_t version;
++	uint64_t limit;
++	uint64_t hash_bytes;
++	uint32_t cs_size;
++	uint32_t hash_type;
++	uint8_t  cdhash[CS_CDHASH_LEN];
++	uint8_t  reserved[12];
++};
++
++static int
++cs_native4k_disk_enabled(void)
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		unsigned arg = 1;
++		PE_parse_boot_argn("cs4k-disk-cache", &arg, sizeof(arg));
++		enabled = arg != 0;
++	}
++	return enabled;
++}
++
++static void
++cs_native4k_disk_path(char *out, size_t cap, const uint8_t cdhash[CS_CDHASH_LEN])
++{
++	static const char hex[] = "0123456789abcdef";
++	const char prefix[] = "/private/var/db/cs4k/";
++	size_t pos = sizeof(prefix) - 1;
++	if (cap < pos + CS_CDHASH_LEN * 2 + 5) {
++		out[0] = 0;
++		return;
++	}
++	memcpy(out, prefix, pos);
++	for (unsigned i = 0; i < CS_CDHASH_LEN; ++i) {
++		out[pos++] = hex[cdhash[i] >> 4];
++		out[pos++] = hex[cdhash[i] & 0xf];
++	}
++	memcpy(out + pos, ".bin", 5);
++}
++
++static int
++cs_native4k_disk_load(const struct cs_blob *blob, uint64_t limit, vm_size_t hash_bytes,
++    uint32_t cs_size, uint32_t hash_type, vm_offset_t storage)
++{
++	char path[96];
++	cs_native4k_disk_path(path, sizeof(path), blob->csb_cdhash);
++	if (!path[0]) {
++		return 0;
++	}
++	vfs_context_t kctx = vfs_context_kernel();
++	vnode_t cvp = NULLVP;
++	if (vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &cvp, kctx) != 0) {
++		return 0;
++	}
++	int ok = 0;
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_type);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_data_size);
++	if (vnode_getattr(cvp, &va, kctx) == 0 &&
++	    va.va_type == VREG && va.va_uid == 0 &&
++	    va.va_data_size == (uint64_t)(sizeof(struct cs_native4k_disk_header) + hash_bytes)) {
++		struct cs_native4k_disk_header hdr;
++		int resid = 0;
++		const uint64_t t0 = mach_absolute_time();
++		if (vn_rdwr(UIO_READ, cvp, (caddr_t)&hdr, (int)sizeof(hdr), 0,
++		    UIO_SYSSPACE, IO_NOAUTH | IO_NOCACHE, vfs_context_ucred(kctx),
++		    &resid, vfs_context_proc(kctx)) == 0 && resid == 0 &&
++		    hdr.magic == CS_NATIVE4K_DISK_MAGIC && hdr.version == 1 &&
++		    hdr.limit == limit && hdr.hash_bytes == (uint64_t)hash_bytes &&
++		    hdr.cs_size == cs_size && hdr.hash_type == hash_type &&
++		    bcmp(hdr.cdhash, blob->csb_cdhash, CS_CDHASH_LEN) == 0) {
++			ok = 1;
++			for (vm_size_t at = 0; at < hash_bytes; at += CS_NATIVE4K_CHUNK) {
++				int len = (int)MIN((vm_size_t)CS_NATIVE4K_CHUNK, hash_bytes - at);
++				resid = 0;
++				if (vn_rdwr(UIO_READ, cvp, (caddr_t)(storage + at), len,
++				    (off_t)(sizeof(hdr) + at), UIO_SYSSPACE, IO_NOAUTH | IO_NOCACHE,
++				    vfs_context_ucred(kctx), &resid, vfs_context_proc(kctx)) != 0 || resid != 0) {
++					ok = 0;
++					break;
++				}
++			}
++			os_atomic_add(&cs_native4k_read_ticks, mach_absolute_time() - t0, relaxed);
++			if (ok) {
++				os_atomic_add(&cs_native4k_bytes, (uint64_t)hash_bytes, relaxed);
++			}
++		}
++	}
++	(void)vnode_close(cvp, FREAD, kctx);
++	return ok;
++}
++
++static void
++cs_native4k_disk_store(const struct cs_blob *blob, uint64_t limit, vm_size_t hash_bytes,
++    uint32_t cs_size, uint32_t hash_type, vm_offset_t storage)
++{
++	char path[96];
++	cs_native4k_disk_path(path, sizeof(path), blob->csb_cdhash);
++	if (!path[0]) {
++		return;
++	}
++	vfs_context_t kctx = vfs_context_kernel();
++	vnode_t cvp = NULLVP;
++	if (vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, 0600, 0, &cvp, kctx) != 0) {
++		return;
++	}
++	int error = 0;
++	for (vm_size_t at = 0; !error && at < hash_bytes; at += CS_NATIVE4K_CHUNK) {
++		int len = (int)MIN((vm_size_t)CS_NATIVE4K_CHUNK, hash_bytes - at);
++		int resid = 0;
++		error = vn_rdwr(UIO_WRITE, cvp, (caddr_t)(storage + at), len,
++		    (off_t)(sizeof(struct cs_native4k_disk_header) + at), UIO_SYSSPACE,
++		    IO_NOAUTH | IO_UNIT, vfs_context_ucred(kctx), &resid, vfs_context_proc(kctx));
++		if (!error && resid) {
++			error = EIO;
++		}
++	}
++	if (!error) {
++		error = VNOP_FSYNC(cvp, MNT_WAIT, kctx);
++	}
++	if (!error) {
++		struct cs_native4k_disk_header hdr;
++		bzero(&hdr, sizeof(hdr));
++		hdr.magic = CS_NATIVE4K_DISK_MAGIC;
++		hdr.version = 1;
++		hdr.limit = limit;
++		hdr.hash_bytes = (uint64_t)hash_bytes;
++		hdr.cs_size = cs_size;
++		hdr.hash_type = hash_type;
++		memcpy(hdr.cdhash, blob->csb_cdhash, CS_CDHASH_LEN);
++		int resid = 0;
++		error = vn_rdwr(UIO_WRITE, cvp, (caddr_t)&hdr, (int)sizeof(hdr), 0,
++		    UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(kctx), &resid,
++		    vfs_context_proc(kctx));
++		if (!error && resid) {
++			error = EIO;
++		}
++		if (!error) {
++			error = VNOP_FSYNC(cvp, MNT_WAIT, kctx);
++		}
++	}
++	(void)vnode_close(cvp, FWRITE, kctx);
++	if (!error) {
++		os_atomic_inc(&cs_native4k_cache_stores, relaxed);
++	}
++}
 +
 +__attribute__((noinline))
 +static int
@@ -319,10 +505,11 @@ index 69b9d1f..c998c10 100644
 +	const CS_CodeDirectory *cd = blob->csb_cd;
 +	const struct cs_hash *md = blob->csb_hashtype;
 +	vm_offset_t storage = 0;
-+	vm_size_t allocation = 0, count = 0;
++	vm_size_t allocation = 0, count = 0, hash_bytes = 0;
 +	uint8_t *buffer = NULL;
 +	uint64_t limit, offset, chunk;
 +	int error = EBADEXEC, ioflags;
++	int cacheable = 0;
 +	kern_return_t kr;
 +
 +	if (blob->csb_hash_pageshift <= PAGE_SHIFT) {
@@ -342,14 +529,21 @@ index 69b9d1f..c998c10 100644
 +		return ENOTSUP;
 +	}
 +	count = (limit + PAGE_MASK) >> PAGE_SHIFT;
-+	if (os_mul_overflow(count, (vm_size_t)md->cs_size, &allocation) ||
-+	    round_page_overflow(allocation, &allocation)) {
++	if (os_mul_overflow(count, (vm_size_t)md->cs_size, &hash_bytes) ||
++	    round_page_overflow(hash_bytes, &allocation)) {
 +		return EOVERFLOW;
 +	}
 +	kr = kmem_alloc(kernel_map, &storage, allocation,
 +	    KMA_KOBJECT | KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_SECURITY);
 +	if (kr != KERN_SUCCESS) {
 +		return ENOMEM;
++	}
++	cacheable = cs_native4k_disk_enabled() && limit >= CS_NATIVE4K_DISK_MIN &&
++	    vp != NULLVP && vnode_mount(vp) != NULL && (vnode_mount(vp)->mnt_flag & MNT_RDONLY) != 0;
++	if (cacheable && cs_native4k_disk_load(blob, limit, hash_bytes, (uint32_t)md->cs_size,
++	    (uint32_t)md->cs_type, storage)) {
++		os_atomic_inc(&cs_native4k_cache_hits, relaxed);
++		goto publish;
 +	}
 +	buffer = kalloc_data(CS_NATIVE4K_CHUNK, Z_WAITOK);
 +	if (buffer == NULL) {
@@ -411,6 +605,11 @@ index 69b9d1f..c998c10 100644
 +		}
 +		os_atomic_add(&cs_native4k_hash_ticks, mach_absolute_time() - hash_start, relaxed);
 +	}
++	if (cacheable) {
++		cs_native4k_disk_store(blob, limit, hash_bytes, (uint32_t)md->cs_size,
++		    (uint32_t)md->cs_type, storage);
++	}
++publish:
 +	kr = mach_vm_protect(kernel_map, storage, allocation, FALSE, VM_PROT_READ);
 +	if (kr != KERN_SUCCESS) {
 +		error = EPERM;
@@ -423,7 +622,9 @@ index 69b9d1f..c998c10 100644
 +	os_atomic_inc(&cs_native4k_ready_blobs, relaxed);
 +	error = 0;
 +out:
-+	kfree_data(buffer, CS_NATIVE4K_CHUNK);
++	if (buffer != NULL) {
++		kfree_data(buffer, CS_NATIVE4K_CHUNK);
++	}
 +	if (storage) {
 +		kmem_free(kernel_map, storage, allocation);
 +	}
@@ -433,7 +634,7 @@ index 69b9d1f..c998c10 100644
  static boolean_t
  cs_validate_hash(
  	struct cs_blob          *blobs,
-@@ -5834,6 +5995,7 @@ cs_validate_hash(
+@@ -5834,6 +6182,7 @@ cs_validate_hash(
  	size_t                  size;
  	off_t                   codeLimit = 0;
  	const char              *lower_bound, *upper_bound;
@@ -441,7 +642,7 @@ index 69b9d1f..c998c10 100644
  	vm_offset_t             kaddr, blob_addr;
  
  	/* retrieve the expected hash */
-@@ -5870,15 +6032,31 @@ cs_validate_hash(
+@@ -5870,15 +6219,31 @@ cs_validate_hash(
  			if (hashtype->cs_digest_size > sizeof(actual_hash)) {
  				panic("hash size too large");
  			}
@@ -481,7 +682,7 @@ index 69b9d1f..c998c10 100644
  			if (hash != NULL) {
  				bcopy(hash, expected_hash, hashtype->cs_size);
  				found_hash = TRUE;
-@@ -5908,7 +6086,7 @@ cs_validate_hash(
+@@ -5908,7 +6273,7 @@ cs_validate_hash(
  	} else {
  		*tainted = 0;
  
@@ -490,7 +691,7 @@ index 69b9d1f..c998c10 100644
  		*bytes_processed = size;
  
  		const uint32_t *asha1, *esha1;
-@@ -5974,6 +6152,185 @@ cs_validate_hash(
+@@ -5974,6 +6339,185 @@ cs_validate_hash(
  	return validated;
  }
  
@@ -2672,118 +2873,6 @@ index 67b6106..308d638 100644
  $(SOBJS): .SFLAGS
  .SFLAGS: ALWAYS
  	$(_v)$(REPLACECONTENTS) $@ $(S_KCC) $(SFLAGS) $(INCFLAGS)
-diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
-index 412f9ec..518bfe4 100644
---- a/bsd/miscfs/bindfs/bind_vfsops.c
-+++ b/bsd/miscfs/bindfs/bind_vfsops.c
-@@ -140,7 +140,8 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
- 	}
- 
- 	/* check entitlement */
--	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {
-+	extern int native_marble_bindfs_allowed(void);
-+	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) && !native_marble_bindfs_allowed()) {
- 		return EPERM;
- 	}
- 
-@@ -222,6 +223,8 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
- 	vfs_setfsprivate(mp, xmp);
- 	vfs_getnewfsid(mp);
- 	vfs_setlocklocal(mp);
-+	/* Paths from file IDs (fsgetpath, volfs): mount_lookupby_volfsid only finds a mount that says it can. See bindfs_vget. */
-+	mp->mnt_kern_flag |= MNTK_PATH_FROM_ID;
- 
- 	/* fill in the stat block */
- 	sp = vfs_statfs(mp);
-@@ -410,13 +413,10 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
- 	if (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0) {
- 		if (VFSATTR_IS_SUPPORTED(&vfa, f_capabilities)) {
- 			memcpy(&capabilities, &vfa.f_capabilities, sizeof(capabilities));
--			/* don't support vget */
--			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
--
-+			/* File IDs are the lower file system's and bindfs_vget resolves them, so its persistent object IDs and paths
-+			 * from IDs are kept (CoreFoundation gives no file ID, which LaunchServices records bundles by, without them). */
- 			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
- 
--			capabilities.valid[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
--
- 			capabilities.valid[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
- 
- 			/* dont' support interfaces that only make sense on a writable file system
-@@ -536,6 +536,64 @@ bindfs_vfs_start(__unused struct mount * mp, __unused int flags, __unused vfs_co
- 	return 0;
- }
- 
-+/*
-+ * Lookup by file ID (fsgetpath, volfs paths). LaunchServices records a bundle's files by volume and file ID and resolves them
-+ * back through fsgetpath; without a vfs_vget every bundle seen through a bind mount came back unresolvable, so it was registered
-+ * with no platform and its plug-ins with no extension point (a widget extension then looks "restricted" to chronod). bindfs
-+ * reports the lower file system's file IDs, so: get the lower vnode, take its path relative to the bound root, and look that
-+ * path up from our root -- the vnode returned is ours, named and parented under the mount point, as build_path needs. An ID
-+ * outside the bound tree is not found.
-+ */
-+static int
-+bindfs_vget(struct mount * mp, ino64_t ino, struct vnode ** vpp, vfs_context_t ctx)
-+{
-+	struct bind_mount * bindm = MOUNTTOBINDMOUNT(mp);
-+	vnode_t lowervp = NULLVP;
-+	char * lowerpath = NULL;
-+	char * rootpath = NULL;
-+	const char * relative = NULL;
-+	size_t rootlen;
-+	int len, error;
-+
-+	*vpp = NULLVP;
-+	if (bindm == NULL || bindm->bindm_rootvp == NULLVP || bindm->bindm_lowerrootvp == NULLVP) {
-+		return ENOTSUP;
-+	}
-+	error = VFS_VGET(vnode_mount(bindm->bindm_lowerrootvp), ino, &lowervp, ctx);
-+	if (error) {
-+		return error;
-+	}
-+	if (lowervp == bindm->bindm_lowerrootvp) {
-+		vnode_put(lowervp);
-+		error = vnode_get(bindm->bindm_rootvp);
-+		if (error == 0) {
-+			*vpp = bindm->bindm_rootvp;
-+		}
-+		return error;
-+	}
-+	lowerpath = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL);
-+	rootpath = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL);
-+	len = MAXPATHLEN;
-+	error = vn_getpath(lowervp, lowerpath, &len);
-+	vnode_put(lowervp);
-+	if (error == 0) {
-+		len = MAXPATHLEN;
-+		error = vn_getpath(bindm->bindm_lowerrootvp, rootpath, &len);
-+	}
-+	if (error == 0) {
-+		rootlen = strlen(rootpath);
-+		if (rootlen == 1 && rootpath[0] == '/') {
-+			relative = lowerpath + 1;
-+		} else if (strncmp(lowerpath, rootpath, rootlen) == 0 && lowerpath[rootlen] == '/') {
-+			relative = lowerpath + rootlen + 1;
-+		}
-+		error = relative && *relative ? vnode_lookupat(relative, VNODE_LOOKUP_NOFOLLOW, vpp, ctx, bindm->bindm_rootvp) : ENOENT;
-+	}
-+	kfree_data(lowerpath, MAXPATHLEN);
-+	kfree_data(rootpath, MAXPATHLEN);
-+	return error;
-+}
-+
- extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;
- 
- const struct vnodeopv_desc * bindfs_vnodeopv_descs[] = {
-@@ -549,6 +607,7 @@ struct vfsops bindfs_vfsops = {
- 	.vfs_root               = bindfs_root,
- 	.vfs_getattr            = bindfs_vfs_getattr,
- 	.vfs_sync               = bindfs_sync,
-+	.vfs_vget               = bindfs_vget,
- 	.vfs_init               = bindfs_init,
- 	.vfs_sysctl             = NULL,
- 	.vfs_setattr            = NULL,
 diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
 index 488969f..f9d2dcf 100644
 --- a/bsd/vfs/vfs_attrlist.c
@@ -2986,3 +3075,261 @@ index c6b87b0..fb859e5 100644
 +	if (native_root_block_boot_args) return native_root_block_boot_args;
  	return (char *)((boot_args *)PE_state.bootArgs)->CommandLine;
  }
+diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
+index 412f9ec..c494694 100644
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -83,6 +83,39 @@
+ #define SIZEOF_MEMBER(type, member) (sizeof(((type *)0)->member))
+ #define MAX_MNT_FROM_LENGTH (SIZEOF_MEMBER(struct vfsstatfs, f_mntfromname))
+ 
++static void
++bindfs_derive_uuid(uuid_t out, const uuid_t lower_uuid, bool has_lower, const char *from, const char *on)
++{
++	uint64_t h1 = 0xcbf29ce484222325ULL;
++	uint64_t h2 = 0xaf63dc4c8601ec8cULL;
++	if (has_lower) {
++		for (size_t i = 0; i < sizeof(uuid_t); i++) {
++			h1 ^= lower_uuid[i];
++			h1 *= 0x100000001b3ULL;
++			h2 ^= (uint8_t)(lower_uuid[i] ^ 0x5a);
++			h2 *= 0x100000001b3ULL;
++		}
++	}
++	for (const unsigned char *p = (const unsigned char *)from; p && *p; p++) {
++		h1 ^= *p;
++		h1 *= 0x100000001b3ULL;
++		h2 ^= (uint8_t)(*p + 0x1f);
++		h2 *= 0x100000001b3ULL;
++	}
++	h1 ^= 0xff; h1 *= 0x100000001b3ULL;
++	h2 ^= 0xee; h2 *= 0x100000001b3ULL;
++	for (const unsigned char *p = (const unsigned char *)on; p && *p; p++) {
++		h1 ^= *p;
++		h1 *= 0x100000001b3ULL;
++		h2 ^= (uint8_t)(*p + 0x3d);
++		h2 *= 0x100000001b3ULL;
++	}
++	memcpy(out, &h1, 8);
++	memcpy(out + 8, &h2, 8);
++	out[6] = (uint8_t)((out[6] & 0x0f) | 0x50); /* RFC 4122 version 5 */
++	out[8] = (uint8_t)((out[8] & 0x3f) | 0x80); /* RFC 4122 variant */
++}
++
+ static int
+ bindfs_vfs_getlowerattr(mount_t mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ {
+@@ -97,6 +130,8 @@ bindfs_vfs_getlowerattr(mount_t mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 	VFSATTR_WANTED(vfap, f_files);
+ 	VFSATTR_WANTED(vfap, f_ffree);
+ 	VFSATTR_WANTED(vfap, f_capabilities);
++	VFSATTR_WANTED(vfap, f_uuid);
++	VFSATTR_WANTED(vfap, f_create_time);
+ 
+ 	return vfs_getattr(mp, vfap, ctx);
+ }
+@@ -140,7 +175,8 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
+ 	}
+ 
+ 	/* check entitlement */
+-	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {
++	extern int native_marble_bindfs_allowed(void);
++	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) && !native_marble_bindfs_allowed()) {
+ 		return EPERM;
+ 	}
+ 
+@@ -161,10 +197,21 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
+ 		goto error;
+ 	}
+ 
+-	error = vnode_lookup(data, 0, &lowerrootvp, ctx);
+-	if (error) {
+-		BINDFSERROR("lookup of %s failed error: %d\n", data, error);
+-		goto error;
++	extern vnode_t native_bindfs_boot_lowerrootvp;
++	if (native_marble_bindfs_allowed() && native_bindfs_boot_lowerrootvp != NULLVP) {
++		lowerrootvp = native_bindfs_boot_lowerrootvp;
++		error = vnode_getwithref(lowerrootvp);
++		if (error) {
++			lowerrootvp = NULL;
++			BINDFSERROR("boot lowerrootvp getwithref failed error: %d\n", error);
++			goto error;
++		}
++	} else {
++		error = vnode_lookup(data, 0, &lowerrootvp, ctx);
++		if (error) {
++			BINDFSERROR("lookup of %s failed error: %d\n", data, error);
++			goto error;
++		}
+ 	}
+ 
+ 	/* lowervrootvp has an iocount after vnode_lookup, drop that for a usecount.
+@@ -222,6 +269,8 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
+ 	vfs_setfsprivate(mp, xmp);
+ 	vfs_getnewfsid(mp);
+ 	vfs_setlocklocal(mp);
++	/* Paths from file IDs (fsgetpath, volfs): mount_lookupby_volfsid only finds a mount that says it can. See bindfs_vget. */
++	mp->mnt_kern_flag |= MNTK_PATH_FROM_ID;
+ 
+ 	/* fill in the stat block */
+ 	sp = vfs_statfs(mp);
+@@ -263,6 +312,12 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
+ 				xmp->bindm_flags &= ~BINDM_CASEINSENSITIVE;
+ 			}
+ 		}
++		if (VFSATTR_IS_SUPPORTED(&vfa, f_create_time)) {
++			xmp->bindm_create_time = vfa.f_create_time;
++		}
++		bindfs_derive_uuid(xmp->bindm_uuid, vfa.f_uuid,
++		    VFSATTR_IS_SUPPORTED(&vfa, f_uuid) != 0,
++		    sp->f_mntfromname, sp->f_mntonname);
+ 	} else {
+ 		goto error;
+ 	}
+@@ -410,13 +465,10 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 	if (bindfs_vfs_getlowerattr(vnode_mount(bind_mp->bindm_lowerrootvp), &vfa, ctx) == 0) {
+ 		if (VFSATTR_IS_SUPPORTED(&vfa, f_capabilities)) {
+ 			memcpy(&capabilities, &vfa.f_capabilities, sizeof(capabilities));
+-			/* don't support vget */
+-			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
+-
++			/* File IDs are the lower file system's and bindfs_vget resolves them, so its persistent object IDs and paths
++			 * from IDs are kept (CoreFoundation gives no file ID, which LaunchServices records bundles by, without them). */
+ 			capabilities.capabilities[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+-			capabilities.valid[VOL_CAPABILITIES_FORMAT] &= ~(VOL_CAP_FMT_PERSISTENTOBJECTIDS | VOL_CAP_FMT_PATH_FROM_ID);
+-
+ 			capabilities.valid[VOL_CAPABILITIES_FORMAT] |= VOL_CAP_FMT_HIDDEN_FILES; /* Always support UF_HIDDEN */
+ 
+ 			/* dont' support interfaces that only make sense on a writable file system
+@@ -430,7 +482,7 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_create_time)) {
+-		VFSATTR_RETURN(vfap, f_create_time, tzero);
++		VFSATTR_RETURN(vfap, f_create_time, bind_mp->bindm_create_time);
+ 	}
+ 
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_modify_time)) {
+@@ -487,17 +539,22 @@ bindfs_vfs_getattr(struct mount * mp, struct vfs_attr * vfap, vfs_context_t ctx)
+ 		VFSATTR_SET_SUPPORTED(vfap, f_capabilities);
+ 	}
+ 
++	if (VFSATTR_IS_ACTIVE(vfap, f_uuid)) {
++		memcpy(vfap->f_uuid, bind_mp->bindm_uuid, sizeof(vfap->f_uuid));
++		VFSATTR_SET_SUPPORTED(vfap, f_uuid);
++	}
++
+ 	if (VFSATTR_IS_ACTIVE(vfap, f_attributes)) {
+ 		vol_attributes_attr_t * volattr = &vfap->f_attributes;
+ 
+ 		volattr->validattr.commonattr = 0;
+-		volattr->validattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
++		volattr->validattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_UUID | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
+ 		volattr->validattr.dirattr    = 0;
+ 		volattr->validattr.fileattr   = 0;
+ 		volattr->validattr.forkattr   = 0;
+ 
+ 		volattr->nativeattr.commonattr = 0;
+-		volattr->nativeattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
++		volattr->nativeattr.volattr    = ATTR_VOL_NAME | ATTR_VOL_UUID | ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
+ 		volattr->nativeattr.dirattr    = 0;
+ 		volattr->nativeattr.fileattr   = 0;
+ 		volattr->nativeattr.forkattr   = 0;
+@@ -536,6 +593,75 @@ bindfs_vfs_start(__unused struct mount * mp, __unused int flags, __unused vfs_co
+ 	return 0;
+ }
+ 
++/*
++ * Lookup by file ID (fsgetpath, volfs paths). LaunchServices records a bundle's files by volume and file ID and resolves them
++ * back through fsgetpath; without a vfs_vget every bundle seen through a bind mount came back unresolvable, so it was registered
++ * with no platform and its plug-ins with no extension point (a widget extension then looks "restricted" to chronod). bindfs
++ * reports the lower file system's file IDs, so: get the lower vnode, take its path relative to the bound root, and look that
++ * path up from our root -- the vnode returned is ours, named and parented under the mount point, as build_path needs. An ID
++ * outside the bound tree is not found.
++ */
++static int
++bindfs_vget(struct mount * mp, ino64_t ino, struct vnode ** vpp, vfs_context_t ctx)
++{
++	struct bind_mount * bindm = MOUNTTOBINDMOUNT(mp);
++	vnode_t lowervp = NULLVP;
++	char * lowerpath = NULL;
++	char * rootpath = NULL;
++	const char * relative = NULL;
++	size_t rootlen;
++	int len, error;
++
++	*vpp = NULLVP;
++	if (bindm == NULL || bindm->bindm_rootvp == NULLVP || bindm->bindm_lowerrootvp == NULLVP) {
++		return ENOTSUP;
++	}
++	if (ino == 2) {
++		error = vnode_get(bindm->bindm_rootvp);
++		if (error == 0) {
++			*vpp = bindm->bindm_rootvp;
++		}
++		return error;
++	}
++	error = VFS_VGET(vnode_mount(bindm->bindm_lowerrootvp), ino, &lowervp, ctx);
++	if (error) {
++		return error;
++	}
++	if (lowervp == bindm->bindm_lowerrootvp) {
++		vnode_put(lowervp);
++		error = vnode_get(bindm->bindm_rootvp);
++		if (error == 0) {
++			*vpp = bindm->bindm_rootvp;
++		}
++		return error;
++	}
++	lowerpath = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL);
++	rootpath = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_NOFAIL);
++	len = MAXPATHLEN;
++	error = vn_getpath_fsenter(lowervp, lowerpath, &len);
++	vnode_put(lowervp);
++	if (error == 0) {
++		error = vnode_getwithref(bindm->bindm_lowerrootvp);
++		if (error == 0) {
++			len = MAXPATHLEN;
++			error = vn_getpath_fsenter(bindm->bindm_lowerrootvp, rootpath, &len);
++			vnode_put(bindm->bindm_lowerrootvp);
++		}
++	}
++	if (error == 0) {
++		rootlen = strlen(rootpath);
++		if (rootlen == 1 && rootpath[0] == '/') {
++			relative = lowerpath + 1;
++		} else if (strncmp(lowerpath, rootpath, rootlen) == 0 && lowerpath[rootlen] == '/') {
++			relative = lowerpath + rootlen + 1;
++		}
++		error = relative && *relative ? vnode_lookupat(relative, VNODE_LOOKUP_NOFOLLOW, vpp, ctx, bindm->bindm_rootvp) : ENOENT;
++	}
++	kfree_data(lowerpath, MAXPATHLEN);
++	kfree_data(rootpath, MAXPATHLEN);
++	return error;
++}
++
+ extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;
+ 
+ const struct vnodeopv_desc * bindfs_vnodeopv_descs[] = {
+@@ -549,6 +675,7 @@ struct vfsops bindfs_vfsops = {
+ 	.vfs_root               = bindfs_root,
+ 	.vfs_getattr            = bindfs_vfs_getattr,
+ 	.vfs_sync               = bindfs_sync,
++	.vfs_vget               = bindfs_vget,
+ 	.vfs_init               = bindfs_init,
+ 	.vfs_sysctl             = NULL,
+ 	.vfs_setattr            = NULL,
+diff --git a/bsd/miscfs/bindfs/bindfs.h b/bsd/miscfs/bindfs/bindfs.h
+index c3bebc8..ee98425 100644
+--- a/bsd/miscfs/bindfs/bindfs.h
++++ b/bsd/miscfs/bindfs/bindfs.h
+@@ -92,6 +92,8 @@ struct bind_mount {
+ 	uint32_t bindm_lowerrootvid;       /* store the lower root vid so we can check
+ 	                                    * before we build the shadow vnode lazily */
+ 	uint64_t bindm_flags;
++	uuid_t bindm_uuid;                 /* deterministic persistent volume UUID */
++	struct timespec bindm_create_time; /* inherited lower volume create time */
+ };
+ 
+ #ifdef KERNEL

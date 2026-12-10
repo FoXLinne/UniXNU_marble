@@ -2,6 +2,7 @@
 // LaunchServices rebuild policy adapted from UniXNU-sheng 5ef48217d479bdf3adaf909032bc3d56d410b7de.
 #include <sys/param.h>
 #include <sys/proc.h>
+#include <sys/mount_internal.h>
 #include <sys/vnode_internal.h>
 #include <sys/sysproto.h>
 #include <sys/systm.h>
@@ -9,6 +10,7 @@
 #include <sys/dirent.h>
 #include <sys/fcntl.h>
 #include <kern/kalloc.h>
+#include <pexpert/pexpert.h>
 
 volatile int marble_ls_store_status = -1;
 volatile int marble_ls_store_error;
@@ -57,6 +59,71 @@ static int names(const char *path, const char *prefix, char (*result)[64], unsig
 
 void native_marble_ls_store_rebuild(proc_t process, user_addr_t scratch)
 {
+    /* Ensure the root-only persistent 4K code-signature cache directory exists
+     * before launchd maps dyld_shared_cache. */
+    {
+        static const char cs4k_dir[] = "/private/var/db/cs4k";
+        if (!copyout(cs4k_dir, scratch + 0xc00, sizeof(cs4k_dir))) {
+            struct mkdir_args md = {.path = scratch + 0xc00, .mode = 0700};
+            int32_t md_result = 0;
+            (void)mkdir(process, &md, &md_result);
+        }
+    }
+    /* Once LaunchServices has rebuilt once with top-layer Applications bindfs
+     * + persistent UUID + cold-cache bindfs_vget (marked by
+     * /private/var/db/.marble-ls-bindfs-v4), reuse the database across reboots
+     * unless marble-rebuild-ls=1 is passed.
+     *
+     * On iOS 18, lsd checks sem_open("com.apple.lsd.firstboot", 0) on startup;
+     * if absent, it runs _LSServerCleanEphemeralMobileContainersForFirstBoot(),
+     * which deletes every container not equal to /, /private/var, /private/preboot,
+     * or /private/var/mobile — wiping out our bindfs overlays at /Applications
+     * (staged system apps) and /System/Library/CoreServices (SpringBoard.app).
+     * Pre-creating the semaphore when reusing .csstore preserves those containers. */
+    static const char ls_marker[] = "/private/var/db/.marble-ls-bindfs-v4";
+    int force_rebuild = 0;
+    (void)PE_parse_boot_argn("marble-rebuild-ls", &force_rebuild, sizeof(force_rebuild));
+    if (!force_rebuild) {
+        vnode_t mvp = NULLVP;
+        if (vnode_lookup(ls_marker, VNODE_LOOKUP_NOFOLLOW, &mvp, vfs_context_current()) == 0) {
+            vnode_put(mvp);
+            static const char firstboot_sem[] = "com.apple.lsd.firstboot";
+            int sem_err = copyout(firstboot_sem, scratch + 0xc00, sizeof(firstboot_sem));
+            if (!sem_err) {
+                struct sem_open_args sreq = {
+                    .name = scratch + 0xc00,
+                    .oflag = O_CREAT,
+                    .mode = 0666,
+                    .value = 0,
+                };
+                user_addr_t sem_fd = 0;
+                sem_err = sem_open(process, &sreq, &sem_fd);
+                if (!sem_err) {
+                    struct sem_close_args creq = {.sem = sem_fd};
+                    int32_t cres = 0;
+                    (void)sem_close(process, &creq, &cres);
+                }
+            }
+            marble_ls_store_status = 0;
+            printf("MarbleApps: LaunchServices reused (marker present, firstboot sem=%d)\n", sem_err);
+            return;
+        }
+    }
+    /* Clean up superseded v1/v2/v3 markers if present. */
+    {
+        static const char *old_markers[] = {
+            "/private/var/db/.marble-ls-bindfs-v1",
+            "/private/var/db/.marble-ls-bindfs-v2",
+            "/private/var/db/.marble-ls-bindfs-v3"
+        };
+        for (unsigned i = 0; i < sizeof(old_markers) / sizeof(old_markers[0]); ++i) {
+            if (!copyout(old_markers[i], scratch + 0xc00, strlen(old_markers[i]) + 1)) {
+                struct unlink_args req = {.path = scratch + 0xc00};
+                int32_t res = 0;
+                (void)unlink(process, &req, &res);
+            }
+        }
+    }
     /* lsd container UUIDs belong to each Data installation. Discover them;
      * remove the generated database before lsd scans the published apps. */
     static const char *parents[] = {
@@ -89,6 +156,12 @@ void native_marble_ls_store_rebuild(proc_t process, user_addr_t scratch)
                 if (!error) ++removed;
                 else marble_ls_store_error = error;
             }
+        }
+    }
+    if (!marble_ls_store_error) {
+        vnode_t mvp = NULLVP;
+        if (vnode_open(ls_marker, O_CREAT | FWRITE | O_TRUNC, 0600, 0, &mvp, vfs_context_current()) == 0 && mvp) {
+            (void)vnode_close(mvp, FWRITE, vfs_context_current());
         }
     }
 done:

@@ -101,6 +101,7 @@ def main():
 
     gpu_sources = [
         DEVICE / 'package/MarbleAdreno.cpp',
+        DEVICE / 'package/MarbleGpu.cpp',
         *[adreno_src / ('NativeAdreno' + name + '.cpp') for name in (
             'Memory', 'Pool', 'Cpu', 'SmmuMemory', 'SmmuContext', 'Vm', 'GpuContext',
             'Ring', 'CpInit', 'Pwrup', 'Preempt', 'Submit', 'UserClient', 'Publish',
@@ -125,14 +126,43 @@ def main():
                 obj = late
             updated_gpu_objs.append(obj)
 
-    # Carry forward the exact bluetooth connection-timing boot objects from the last known-good kernel.
+    # Carry forward the exact bluetooth connection-timing boot objects from the last known-good kernel,
+    # and recompile optimized marble-boot sources from the current tree.
     bt_objs = [bt_kernel_dir / name for name in (
-        'MarbleBluetooth.o', 'MarbleBluetoothFirmware.o', 'MarbleMetal.o',
-        'MarbleSystemOS.o', 'qbt_transport.o', 'qbt_core.o', 'qbt_linux.o',
+        'MarbleBluetooth.o', 'MarbleBluetoothFirmware.o',
+        'qbt_transport.o', 'qbt_core.o', 'qbt_linux.o',
     )]
     for obj in bt_objs:
         if not obj.is_file():
             raise RuntimeError(f'Missing baseline object: {obj}')
+
+    boot_out = out / 'marble-boot'
+    boot_out.mkdir(exist_ok=True)
+    boot_flags = [
+        '-O2', '-g', '-fno-sanitize=signed-integer-overflow', '-DMARBLE_IOS18_GPU=1',
+        '-UDEVELOPMENT', '-UDEBUG', '-USCHED_HYGIENE_DEBUG', '-DRELEASE=1',
+        '-Wno-error', '-Wno-c99-designator', '-Wno-deprecated-enum-enum-conversion',
+        '-Wno-missing-include-dirs', '-Wno-unused-parameter', '-Wno-overloaded-virtual',
+        '-I', str(tree / '.cache/xnu-work/osfmk'),
+        '-I', str(DEVICE / 'package'),
+        '-I', str(DEVICE / 'package/MarblePkg/Include'),
+    ]
+    boot_sources = [
+        DEVICE / 'package/MarbleSystemOS.c',
+        DEVICE / 'package/MarbleMetal.c',
+        DEVICE / 'package/MarbleAppPublication.c',
+        DEVICE / 'package/MarbleUiPolicy.c',
+        DEVICE / 'package/MarbleScanout.cpp',
+        DEVICE / 'package/RootWatchdogPolicy.c',
+    ]
+    updated_boot_objs = list(bt_objs)
+    with (boot_out / 'compile.log').open('w') as log:
+        for src in boot_sources:
+            obj = boot_out / (src.stem + '.o')
+            print('BOOT:', src.name, flush=True)
+            rec = c_rec if src.suffix == '.c' else cxx_rec
+            compile_from_record(rec, src, obj, boot_flags, env, log)
+            updated_boot_objs.append(obj)
 
     gpu_archive = gpu_dir / 'libMarbleGpu.a'
     gpu_backup = out / 'base-libMarbleGpu.a'
@@ -142,11 +172,13 @@ def main():
     shutil.copy2(boot_archive, boot_backup)
     try:
         subprocess.run(['xcrun', 'ar', 'r', gpu_archive, *updated_gpu_objs], check=True)
-        subprocess.run(['xcrun', 'ar', 'r', boot_archive, *bt_objs], check=True)
+        subprocess.run(['xcrun', 'ar', 'r', boot_archive, *updated_boot_objs], check=True)
         release(tree, out, env, tomllib.loads(PROFILE.read_text()))
     finally:
         shutil.copy2(gpu_backup, gpu_archive)
         shutil.copy2(boot_backup, boot_archive)
+        gpu_backup.unlink(missing_ok=True)
+        boot_backup.unlink(missing_ok=True)
 
     subprocess.run([sys.executable, DEVICE / 'scripts/build_ios18_arm64e.py', 'prelink', '--output', out],
                    env=env, check=True)

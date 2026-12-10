@@ -207,24 +207,49 @@ static int bindCryptex(proc_t process, user_addr_t scratch, const char *source, 
 
 volatile int marble_app_union_status = -1;
 volatile unsigned marble_app_union_visible;
+vnode_t native_bindfs_boot_lowerrootvp = NULLVP;
 
-static void publishSystemApps(proc_t process, user_addr_t scratch)
+static vnode_t captureStagedAppsRoot(void)
+{
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("owner-staged-apps", &enabled, sizeof(enabled)) || enabled != 1) return NULLVP;
+    vnode_t node = NULLVP;
+    if (vnode_lookup("/private/var/staged_system_apps", 0, &node, vfs_context_current())) return NULLVP;
+    int error = vnode_ref(node);
+    vnode_put(node);
+    return error ? NULLVP : node;
+}
+
+static void publishSystemApps(proc_t process, user_addr_t scratch, vnode_t staged_root)
 {
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("owner-staged-apps", &enabled, sizeof(enabled)) || enabled != 1) return;
     struct mount_args request = {.type = scratch + 0x100, .path = scratch + 0x120,
                                 .flags = MNT_RDONLY | MNT_UNION, .data = scratch + 0x200};
-    int error = copyout("bindfs", request.type, sizeof("bindfs"));
+    int error = staged_root ? 0 : ENOENT;
+    if (!error) error = copyout("bindfs", request.type, sizeof("bindfs"));
     if (!error) error = copyout("/Applications", request.path, sizeof("/Applications"));
     if (!error) error = copyout("/private/var/staged_system_apps", request.data, sizeof("/private/var/staged_system_apps"));
     int32_t result = 0;
     if (!error) {
+        native_bindfs_boot_lowerrootvp = staged_root;
         bootBindMount = 1;
         error = mount(process, &request, &result);
         bootBindMount = 0;
+        native_bindfs_boot_lowerrootvp = NULLVP;
+    }
+    if (staged_root && vnode_getwithref(staged_root) == 0) {
+        vnode_rele(staged_root);
+        vnode_put(staged_root);
     }
     marble_app_union_status = error;
+    const char *app_fs = "unknown";
     if (!error) {
+        vnode_t apps_dir = NULLVP;
+        if (!vnode_lookup("/Applications", 0, &apps_dir, vfs_context_current())) {
+            app_fs = vfs_statfs(vnode_mount(apps_dir))->f_fstypename;
+            vnode_put(apps_dir);
+        }
         static const char *paths[] = {"/Applications/Preferences.app/Info.plist", "/Applications/Weather.app/Info.plist",
                                      "/Applications/MobileSafari.app/Info.plist", "/Applications/Calculator.app/Info.plist"};
         for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
@@ -235,12 +260,12 @@ static void publishSystemApps(proc_t process, user_addr_t scratch)
             }
         }
     }
-    printf("MarbleApps: sealed Applications union status=%d visible=%x\n", error, marble_app_union_visible);
+    printf("MarbleApps: sealed Applications union status=%d visible=%x fs=%s\n", error, marble_app_union_visible, app_fs);
 }
 
-static int prepareData(proc_t process, user_addr_t scratch)
+static int prepareData(proc_t process, user_addr_t scratch, vnode_t *staged_root)
 {
-    publishSystemApps(process, scratch);
+    *staged_root = captureStagedAppsRoot();
     dev_t selected = NODEV;
     char path[64] = {0};
     if (!native_marble_data_volume(&selected, path, sizeof(path))) return ENOENT;
@@ -286,7 +311,8 @@ int native_marble_prepare_systemos(proc_t process, user_addr_t scratch, user_add
     dev_t root_device = device_vnode ? vnode_specrdev(device_vnode) : NODEV;
     if (device_vnode) vnode_put(device_vnode);
     if (!(vfs_flags(root) & MNT_RDONLY) || !native_root_block_authorized(root_device)) return EAUTH;
-    int error = prepareData(process, scratch);
+    vnode_t staged_root = NULLVP;
+    int error = prepareData(process, scratch, &staged_root);
     if (!error) error = preparePreboot(process, scratch);
     if (error) return error;
     dev_t selected = NODEV;
@@ -334,6 +360,7 @@ int native_marble_prepare_systemos(proc_t process, user_addr_t scratch, user_add
     int cache_visible = vnode_mount(cache) == mounted;
     vnode_put(cache);
     if (!cache_visible) return EAUTH;
+    publishSystemApps(process, scratch, staged_root);
     if (!marble_app_union_status) native_marble_ls_store_rebuild(process, scratch);
     error = sheng_boot_watchdog_policy(process, scratch);
     if (error) return error;
