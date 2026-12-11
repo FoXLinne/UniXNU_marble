@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 #import <Foundation/Foundation.h>
+#include <CoreGraphics/CGAffineTransform.h>
 #include <CoreGraphics/CGGeometry.h>
 #include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <stdlib.h>
 #include <string.h>
 #include "MarbleScreenGeometry.h"
 #include "MarbleScreenGeometryProfile.h"
@@ -27,6 +29,12 @@ static id zoomMode(id self, SEL selector, NSUInteger option, NSString *name, CGS
         self, selector, option, name, size);
 }
 
+static BOOL matchesPanelDimensions(double shortSide, double longSide, double width, double height)
+{
+    return fabs(shortSide - fmin(width, height)) < 0.5 &&
+           fabs(longSide - fmax(width, height)) < 0.5;
+}
+
 static BOOL panelScreen(id screen)
 {
     SEL embedded = sel_registerName("_isEmbeddedScreen");
@@ -38,8 +46,9 @@ static BOOL panelScreen(id screen)
         bounds.size = ((CGSize (*)(id, SEL))objc_msgSend)(configuration, sel_registerName("pixelSize"));
     double shortSide = fmin(bounds.size.width, bounds.size.height);
     double longSide = fmax(bounds.size.width, bounds.size.height);
-    return fabs(shortSide - MARBLE_UI_NATIVE_WIDTH) < 0.5 &&
-           fabs(longSide - MARBLE_UI_NATIVE_HEIGHT) < 0.5;
+    return matchesPanelDimensions(shortSide, longSide, MARBLE_UI_NATIVE_WIDTH, MARBLE_UI_NATIVE_HEIGHT) ||
+           matchesPanelDimensions(shortSide, longSide, MARBLE_UI_STANDARD_WIDTH, MARBLE_UI_STANDARD_HEIGHT) ||
+           matchesPanelDimensions(shortSide, longSide, MARBLE_UI_ZOOMED_WIDTH, MARBLE_UI_ZOOMED_HEIGHT);
 }
 
 static NSInteger screenType(id self, SEL selector)
@@ -54,6 +63,7 @@ static NSInteger screenType(id self, SEL selector)
     return type;
 }
 
+
 static void ensureDensity(id self, SEL selector)
 {
     if (!panelScreen(self)) {
@@ -64,9 +74,9 @@ static void ensureDensity(id self, SEL selector)
     CGFloat nativeScale = ((CGFloat (*)(id, SEL))objc_msgSend)(self, sel_registerName("nativeScale"));
     if (!(scale > 0)) scale = MARBLE_UI_DISPLAY_SCALE;
     if (!(nativeScale > 0)) nativeScale = MARBLE_UI_DISPLAY_SCALE;
-    // UIKeyboardDockView uses this physical measurement for button placement
-    // and touch regions. The panel dimensions supply it before Gestalt's cache.
-    CGFloat inch = MARBLE_UI_PIXELS_PER_INCH / scale;
+    // UIKeyboardDockView and Dynamic Type density queries use nativeScale so
+    // Standard (375pt) and Display Zoom (320pt) scale consistently.
+    CGFloat inch = MARBLE_UI_PIXELS_PER_INCH / nativeScale;
     CGFloat millimeter = MARBLE_UI_PIXELS_PER_INCH / (25.4 * nativeScale);
     memcpy((uint8_t *)(void *)self + ivar_getOffset(pointsPerInchCache), &inch, sizeof(inch));
     memcpy((uint8_t *)(void *)self + ivar_getOffset(pointsPerMillimeterCache), &millimeter, sizeof(millimeter));
@@ -137,9 +147,10 @@ static id exclusionArea(id self, SEL selector)
 
 static MarbleEdgeInsets peripheryInsets(id self, SEL selector)
 {
+    MarbleEdgeInsets native = ((MarbleEdgeInsets (*)(id, SEL))originalPeripheryInsets)(self, selector);
     if (panelScreen(self))
-        return (MarbleEdgeInsets){sensorTop() + sensorSize().height, 0, 0, 0};
-    return ((MarbleEdgeInsets (*)(id, SEL))originalPeripheryInsets)(self, selector);
+        return (MarbleEdgeInsets){2.0 * sensorTop() + sensorSize().height, native.left, native.bottom, native.right};
+    return native;
 }
 
 static CGRect interSensor(id self, SEL selector)
@@ -163,8 +174,18 @@ static id edgeInfo(id self, SEL selector)
 {
     id native = ((id (*)(id, SEL))originalEdgeInfo)(self, selector);
     id info = [[native copy] autorelease];
+    // Symmetric top/bottom margin around the slim sensor pill (2*sensorTop + sensorHeight)
+    // places status bar text center at (sensorTop + sensorHeight/2), dead-level with the pill.
+    CGFloat top = 2.0 * sensorTop() + sensorSize().height;
+    id oldPeriphery = ((id (*)(id, SEL))objc_msgSend)(native, sel_registerName("peripheryInsets"));
+    CGFloat pLeft = 0, pBottom = 0, pRight = 0;
+    if (oldPeriphery) {
+        pLeft = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("leftInset"));
+        pBottom = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("bottomInset"));
+        pRight = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("rightInset"));
+    }
     ((void (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("setPeripheryInsets:"),
-        insetWrapper(sensorTop() + sensorSize().height, 0, 0, 0));
+        insetWrapper(top, pLeft, pBottom, pRight));
     return info;
 }
 
@@ -200,8 +221,67 @@ static void replaceMethod(const char *name, const char *selector, BOOL classMeth
     Method method = classMethod ? class_getClassMethod(cls, sel_registerName(selector)) :
                                  class_getInstanceMethod(cls, sel_registerName(selector));
     if (!method || method_getImplementation(method) == replacement) return;
-    *original = method_getImplementation(method);
+    if (original) *original = method_getImplementation(method);
     method_setImplementation(method, replacement);
+}
+
+static IMP originalScreenNativeScale, originalEffectiveScale, originalEffectiveScaleTransform;
+static IMP originalDynamicSetupContainer, originalDynamicAvoidanceUpdated;
+static _Thread_local int statusBarNativeScaleOverride;
+
+static CGFloat screenNativeScale(id self, SEL selector)
+{
+    CGFloat nativeScale = ((CGFloat (*)(id, SEL))originalScreenNativeScale)(self, selector);
+    if (statusBarNativeScaleOverride > 0 && panelScreen(self)) {
+        CGFloat scale = ((CGFloat (*)(id, SEL))objc_msgSend)(self, sel_registerName("_scale"));
+        // DynamicSplit was only designed for nativeScale == scale (e.g. 3.0 == 3.0).
+        // In Standard mode (2.88 < 3.0), normalizing _nativeScale to _scale inside
+        // STUIStatusBar eliminates the 360pt vs 375pt width/scale mismatch between
+        // Home Screen, apps, and Control Center compact/expanded status bars.
+        if (scale > 0 && nativeScale > 0 && nativeScale < scale)
+            return scale;
+    }
+    return nativeScale;
+}
+
+static CGFloat statusBarEffectiveScale(id self, SEL selector, Class cls, id screen)
+{
+    statusBarNativeScaleOverride++;
+    CGFloat result = ((CGFloat (*)(id, SEL, Class, id))originalEffectiveScale)(self, selector, cls, screen);
+    statusBarNativeScaleOverride--;
+    return result;
+}
+
+static CGAffineTransform statusBarEffectiveScaleTransform(id self, SEL selector)
+{
+    statusBarNativeScaleOverride++;
+    CGAffineTransform result = ((CGAffineTransform (*)(id, SEL))originalEffectiveScaleTransform)(self, selector);
+    statusBarNativeScaleOverride--;
+    return result;
+}
+
+static id dynamicSplitSetupContainer(id self, SEL selector, id containerView)
+{
+    statusBarNativeScaleOverride++;
+    id result = ((id (*)(id, SEL, id))originalDynamicSetupContainer)(self, selector, containerView);
+    statusBarNativeScaleOverride--;
+    return result;
+}
+
+static void dynamicSplitAvoidanceUpdated(id self, SEL selector, CGRect oldFrame, id settings, NSUInteger options)
+{
+    if ((options & 1) && [self respondsToSelector:sel_registerName("statusBar")]) {
+        id sb = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("statusBar"));
+        if (sb && [sb respondsToSelector:sel_registerName("avoidanceFrame")]) {
+            CGRect current = ((CGRect (*)(id, SEL))objc_msgSend)(sb, sel_registerName("avoidanceFrame"));
+            if (current.size.width <= 120.0)
+                options &= ~(NSUInteger)1;
+        }
+    }
+    statusBarNativeScaleOverride++;
+    ((void (*)(id, SEL, CGRect, id, NSUInteger))originalDynamicAvoidanceUpdated)(
+        self, selector, oldFrame, settings, options);
+    statusBarNativeScaleOverride--;
 }
 
 static void installLayoutConsumers(void)
@@ -209,6 +289,7 @@ static void installLayoutConsumers(void)
     if (__atomic_exchange_n(&integrations, 1, __ATOMIC_ACQUIRE)) return;
     replaceMethod("DBSDisplayZoomMode", "initWithDisplayZoomOption:localizedName:size:",
                   NO, (IMP)zoomMode, &originalZoomMode);
+    replaceMethod("UIScreen", "_nativeScale", NO, (IMP)screenNativeScale, &originalScreenNativeScale);
     replaceMethod("UIScreen", "_displayCornerRadius", NO, (IMP)cornerRadius, &originalCornerRadius);
     replaceMethod("UIScreen", "_displayCornerRadiusIgnoringZoom", NO, (IMP)cornerRadius, &originalCornerIgnoringZoom);
     replaceMethod("UIScreen", "_exclusionArea", NO, (IMP)exclusionArea, &originalExclusionArea);
@@ -225,6 +306,15 @@ static void installLayoutConsumers(void)
                   (IMP)apertureInset, &originalApertureInset);
     replaceMethod("SBUISystemApertureLayoutMetrics", "_deviceNativeScreenSizeInPoints", YES,
                   (IMP)apertureCanvas, &originalApertureCanvas);
+    replaceMethod("STUIStatusBar", "_effectiveScaleForVisualProviderClass:targetScreen:",
+                  YES, (IMP)statusBarEffectiveScale, &originalEffectiveScale);
+    replaceMethod("STUIStatusBar", "_effectiveScaleTransform",
+                  NO, (IMP)statusBarEffectiveScaleTransform, &originalEffectiveScaleTransform);
+    replaceMethod("STUIStatusBarVisualProvider_DynamicSplit", "setupInContainerView:",
+                  NO, (IMP)dynamicSplitSetupContainer, &originalDynamicSetupContainer);
+    replaceMethod("STUIStatusBarVisualProvider_DynamicSplit",
+                  "avoidanceFrameUpdatedFromFrame:withAnimationSettings:options:",
+                  NO, (IMP)dynamicSplitAvoidanceUpdated, &originalDynamicAvoidanceUpdated);
     __atomic_store_n(&integrations, 0, __ATOMIC_RELEASE);
 }
 

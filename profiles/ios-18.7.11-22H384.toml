@@ -52,12 +52,12 @@ product = "iPhone16,2"
 name = "iPhone 15 Pro Max"
 target_type = "D84"
 hardware_model = "D84AP"
-artwork_device_subtype = 2796
-# Standard 375-point mini screen family; product capabilities come from D84.
+artwork_device_subtype = 2556
+# Standard 375-point mini screen family; use compact Dynamic Island (2556) metrics instead of 430pt Pro Max (2796).
 screen_category = 11
 compatible_device_fallback = "iPhone15,3"
 generation = 1602
-large_format_phone = true
+large_format_phone = false
 island_notch_location = 144
 chrome_identifier = "com.apple.dt.devicekit.chrome.phone8"
 oled_display = true
