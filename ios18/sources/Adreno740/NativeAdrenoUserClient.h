@@ -148,6 +148,8 @@ public:
         const NativeAdrenoRingClock *);
     IOReturn submitManifest(const NativeAdrenoAbiSubmitManifest *,NativeAdrenoAbiSubmitReply *,
         const NativeAdrenoRingClock *);
+    IOReturn submitManifestFlex(const void *,size_t,NativeAdrenoAbiSubmitReply *,
+        const NativeAdrenoRingClock *);
     IOReturn getSurfaceGen(const NativeAdrenoAbiSurfaceGenQuery *,NativeAdrenoAbiSurfaceGenReply *);
 private:
     IOReturn submitInner(const NativeAdrenoAbiSubmit *,const NativeAdrenoSubmitManifest *,

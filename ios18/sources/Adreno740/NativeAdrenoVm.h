@@ -95,7 +95,7 @@ struct NativeAdrenoSubmitManifest {
     uint32_t reasons; /* bits 0..7 wire reasons, bit 8 kernel_invalid_handle */
     uint32_t count;
     uint64_t seq;
-    NativeAdrenoManifestEntry entries[NativeAdrenoAbiMaxManifestLegacyAccesses];
+    NativeAdrenoManifestEntry entries[NativeAdrenoAbiMaxManifestFlexAccesses];
 };
 /* OPT-E1: physical page identity of a GPU-written mapping captured at submit time. */
 struct NativeAdrenoWriteTarget {

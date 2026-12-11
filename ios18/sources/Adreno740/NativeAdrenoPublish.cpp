@@ -1169,7 +1169,7 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
         /* Offered for every BoAlloc, held or not: allocateSystem then knows it runs under the lock and leaves the pool alone. */
         if(connection->live_)connection->core_->offerSystemPages(alloc?&pages:nullptr);
         if(connection->live_ && freeing)connection->core_->collectFreedPages(&freed);
-        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest);
+        const bool is_submit=(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodSubmitManifestFlex);
         if(connection->live_ && is_submit && &native_marble_gpu_power_activity)
             status=native_marble_gpu_power_activity(false,g.submit?g.submit->outstanding():0);
         else status=kIOReturnSuccess;
@@ -1200,7 +1200,7 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
                 } else status=kIOReturnNotReady;
             }
         }
-        if(method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodWaitFence)
+        if(is_submit || method==NativeAdrenoMethodWaitFence)
             publishSharedStatus();
         if(connection->live_)connection->core_->offerSystemPages(nullptr);
         if(connection->live_ && freeing)connection->core_->collectFreedPages(nullptr);
@@ -1211,7 +1211,7 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
         if(trace_bo)dispatched=mach_absolute_time();
         unlockTimed(lockWait);
 #ifndef MARBLE_IOS18_GPU
-        if((method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest) &&
+        if(is_submit &&
            !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&
            &sheng_sched_note_gpu_client_thread)
             sheng_sched_note_gpu_client_thread();
@@ -1402,7 +1402,8 @@ IOReturn AGXDeviceUserClient::externalMethod(uint32_t selector,IOExternalMethodA
         {&action,0,sizeof(NativeAdrenoAbiPriority),0,0},
         {&action,0,sizeof(NativeAdrenoAbiNote),0,0},
         {&action,0,sizeof(NativeAdrenoAbiSubmitManifest),0,sizeof(NativeAdrenoAbiSubmitReply)},
-        {&action,0,sizeof(NativeAdrenoAbiSurfaceGenQuery),0,sizeof(NativeAdrenoAbiSurfaceGenReply)}};
+        {&action,0,sizeof(NativeAdrenoAbiSurfaceGenQuery),0,sizeof(NativeAdrenoAbiSurfaceGenReply)},
+        {&action,0,kIOUCVariableStructureSize,0,sizeof(NativeAdrenoAbiSubmitReply)}};
     native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;
     if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);
     /* Tunnel. The sandbox resolves a filter policy for this class at open time and then admits only the selectors its profile lists,

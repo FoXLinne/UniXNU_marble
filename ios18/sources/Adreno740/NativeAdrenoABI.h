@@ -33,8 +33,13 @@ enum {
     NativeAdrenoMethodNote = 18,
     NativeAdrenoMethodSubmitManifest = 19,
     NativeAdrenoMethodGetSurfaceGen = 20,
+    NativeAdrenoMethodSubmitManifestFlex = 21,
     NativeAdrenoAbiMaxManifestAccesses = 40,
     NativeAdrenoAbiMaxManifestLegacyAccesses = 60,
+    NativeAdrenoAbiMaxManifestFlexBuffers = 32,
+    NativeAdrenoAbiMaxManifestFlexAccesses = 160,
+    NativeAdrenoAbiMaxManifestFlexEntries = 168,
+    NativeAdrenoAbiMaxManifestFlexWireBytes = 4080,
     NativeAdrenoAbiMetadataBytes = 64
 };
 struct NativeAdrenoAbiParams {
@@ -51,11 +56,14 @@ enum {
     NativeAdrenoParamsSubmitManifest = 8,  /* Method 19 (NativeAdrenoAbiSubmitManifest) accepted for OBS-3 / OPT-A1 */
     NativeAdrenoParamsSubmitManifestSeed = 16, /* Method 19 carries 24 B cpu_tag entries (P0-B1) + Method 20 GetSurfaceGen (3D-4) */
     NativeAdrenoParamsStatusPage = 32,         /* M4.9 R2-1: RO shared fence/status page via IOConnectMapMemory64(NativeAdrenoStatusPageType) */
+    NativeAdrenoParamsSubmitManifestFlex = 64, /* Method 21 (NativeAdrenoAbiSubmitManifestFlexHdr + packed IBs & accesses, up to 160 accesses) */ 
     NativeAdrenoParamsImportRwCoherent = 128,  /* Client VM_WIMG_DEFAULT RW imports may request WB-IS coherent map (non-compositor) */
-    NativeAdrenoParamsImportUncachedProbe = 256 /* BoMap reserved=NativeAdrenoMapFlagRequireUncached succeeds iff imported pages are verified ownerUncached (WC/NC) */
+    NativeAdrenoParamsImportUncachedProbe = 256, /* BoMap reserved=NativeAdrenoMapFlagRequireUncached succeeds iff imported pages are verified ownerUncached (WC/NC) */
+    NativeAdrenoParamsImportAutoUncached = 512   /* BoMap reserved=NativeAdrenoMapFlagAutoUncached auto-maps ownerUncached imports RW non-coherent and sets bit0 in reply->iova */
 };
 enum {
-    NativeAdrenoMapFlagRequireUncached = 1     /* BoMap reserved flag: require imported RW non-coherent (wb=0, sh=2) BO to have ownerUncached()==true, else kIOReturnUnsupported */
+    NativeAdrenoMapFlagRequireUncached = 1,    /* BoMap reserved flag: require imported RW non-coherent (wb=0, sh=2) BO to have ownerUncached()==true, else kIOReturnUnsupported */
+    NativeAdrenoMapFlagAutoUncached = 2        /* BoMap reserved flag: if imported BO is ownerUncached, map RW non-coherent (wb=0, sh=2) and set bit0 in reply->iova; else map normally */
 };
 struct NativeAdrenoAbiBoAlloc {
     uint64_t bytes;               /* 4KiB multiple, <= max_bo_bytes */
@@ -203,6 +211,18 @@ struct NativeAdrenoAbiSubmitManifest {
     uint64_t                           manifest_seq;    /* monotonic per-client sequence */
     struct NativeAdrenoAbiSubmitAccess accesses[NativeAdrenoAbiMaxManifestAccesses]; /* 40 * 24 = 960 B */
 };
+/* Method 21 (SubmitManifestFlex) header: followed by buffer_count (1..32) NativeAdrenoAbiSubmitBuffer
+ * and access_count (0..160, buffer_count + access_count <= 168) NativeAdrenoAbiSubmitAccess (total <= 4080 B). */
+struct NativeAdrenoAbiSubmitManifestFlexHdr {
+    uint32_t buffer_count;
+    uint32_t access_count;
+    uint32_t manifest_flags;
+    uint32_t reserved;
+    uint64_t queue;
+    uint64_t wait_fence;
+    uint64_t wait_timeout_ns;
+    uint64_t manifest_seq;
+};
 struct NativeAdrenoAbiSurfaceGenQuery {
     uint64_t handle;          /* client BO handle from BoImport */
 };
@@ -239,6 +259,8 @@ static_assert(sizeof(NativeAdrenoAbiBoMap) == 32, "ABI map layout");
 static_assert(sizeof(NativeAdrenoAbiBoImport) == 16, "ABI import layout");
 static_assert(sizeof(NativeAdrenoAbiSubmitAccess) == 24, "ABI manifest access layout");
 static_assert(sizeof(NativeAdrenoAbiSubmitManifest) == 4080, "ABI submit manifest layout");
+static_assert(sizeof(NativeAdrenoAbiSubmitManifestFlexHdr) == 48, "ABI submit manifest flex hdr layout");
+static_assert(sizeof(NativeAdrenoAbiSubmitManifestFlexHdr) + 24 * NativeAdrenoAbiMaxManifestFlexEntries == NativeAdrenoAbiMaxManifestFlexWireBytes, "ABI submit manifest flex wire limit");
 static_assert(sizeof(NativeAdrenoAbiSurfaceGenQuery) == 8, "ABI surface gen query layout");
 static_assert(sizeof(NativeAdrenoAbiSurfaceGenReply) == 8, "ABI surface gen reply layout");
 static_assert(sizeof(NativeAdrenoAbiSubmitBuffer) == 24, "ABI buffer layout");
