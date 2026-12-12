@@ -4,7 +4,7 @@
 
 | 阶段 | 实现来源与结果 |
 | --- | --- |
-| USB、内核日志和复位 | R1 在 MPIDR `0x100` 保持 RootStage，panic 后读出 XNU 日志并经固件命令返回 Fastboot。R2 在 DarwinBoot 末段启动驻留核心时触发固件异常。R3 保留 22H384 的 USB 交接时机和 watchdog，通过 USB 读取 IOKit panic 并回到 Fastboot。R4 在用户态可读内核日志和控制触控。R5 经 Mac 发起的单设备 USB 总线复位恢复连接，耗时 9.313 秒。物理拔插和服务停滞恢复待覆盖。R33 使用内核 USB 配置临时启动，Mac 识别为 iPhone，lockdownd 返回 `iPhone16,2` 和 `22H384`。R33 无锁屏密码候选成功配对，配对会话返回 `PasswordProtected=false`。断开事件恢复候选增加一次控制器重启机会，宿主测试覆盖重复事件、取消重试和计数器回绕。构建记录见 [CURRENT.json](../CURRENT.json)。 |
+| USB、内核日志和复位 | R1 在 MPIDR `0x100` 保持 RootStage，panic 后读出 XNU 日志并经固件命令返回 Fastboot。R2 在 DarwinBoot 末段启动驻留核心时触发固件异常。R3 保留 22H384 的 USB 交接时机和 watchdog，通过 USB 读取 IOKit panic 并回到 Fastboot。R4 在用户态可读内核日志和控制触控。R5 经 Mac 发起的单设备 USB 总线复位恢复连接，耗时 9.313 秒。物理拔插和服务停滞恢复待覆盖。R33 使用内核 USB 配置临时启动，Mac 识别为 iPhone，lockdownd 返回 `iPhone16,2` 和 `22H384`。R33 无锁屏密码候选成功配对，配对会话返回 `PasswordProtected=false`。断开事件恢复候选增加一次控制器重启机会，宿主测试覆盖重复事件、取消重试和计数器回绕。Apple USB 交接候选复位 DWC3 和外置中继器，在恢复固件 VBUS 选择前重建 eUSB2 PHY 校准。RootStage 沿用初始枚举的 1 毫秒事件处理间隔。候选、设备结果与原始日志位置见 [CURRENT.json](../CURRENT.json)。 |
 | UFS 和 Data | `unixnu` 扩到 256 GiB。Android 重启后 USB ADB 可用，Fastboot 报告 bootloader 已解锁。64 GiB Data 用 22H384 种子重建，APFS 超级块读回一致。22H384 的 OS、SystemOS、KernelSeed 和 UFS 清单已写入并读回。 |
 | 用户态和系统 App | R4 启动 7 个 XNU 核心，恢复完成后跳过设置向导，可解锁并打开设置。R5 清理一份旧 LaunchServices 数据库后，照片可启动。R7 Safari 可打开起始页，时钟图标显示等待状态。 |
 | Wi-Fi | 引入 iOS 27 v47 的 supplicant 定向重连、调度唤醒合并、监管域处理和扫描缓存策略。R4 网卡注册成功，设置显示 Wi-Fi 未连接。R5 增加 22H384 wifid 使用的信号阈值和监管信道查询。2026-11-19，R33 RootStage 日志记录旧连接开始拆除后，重连等待 2 秒超时。驱动合并同一连接的断开请求，保留拆除完成通知。宿主竞态用例在旧代码重现，在修订版通过。真机分别锁屏 180 和 240 秒，完成 36 和 55 次休眠恢复，保持关联并在两次亮屏后继续收包。真机记录见 `outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-wifi-resume/`。 |

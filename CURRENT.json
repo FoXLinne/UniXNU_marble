@@ -1,13 +1,52 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-12-10T16:40:00+08:00",
+  "updated_at": "2026-12-11T20:42:52+08:00",
   "device": "marble",
   "work_focus": "iOS 18.7.11 / 22H384 (NativeMetal V2)",
+  "ios18_audio_haptics_v3_apple_usb": {
+    "system": "iOS 18.7.11 / 22H384",
+    "baseline": "audio-haptics-v3 工作树，沿用 audio-haptics-v2 负载并替换 v3 音频插件，固件取自 R33 Apple USB 配对候选",
+    "status": "内核、预链接与 Apple USB 临时镜像打包通过，待 Fastboot 临时启动",
+    "device_result": "待启动，marble 暂未连接到本机",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb/marble_temporary_boot.img",
+    "image_sha256": "f50fa041282d26fc9431e557bee9f7cf90f256b2b1e287a1297f47a122a7e300",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb/kernel.macho",
+    "kernel_sha256": "6aacda8d4e46b47a6140b830b3843177009a8848de258a1e71398ffbf52ec9b6",
+    "native_sha256": "0324c42544b89d4b3c9922845b690139dac232936c7398404b42de6c5f069fbd",
+    "gpu_addon_sha256": "502e6c268528a99084a507a90fc82488b0b77b1e8ee73035ba3fd97d84cd5637",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "usb_owner": "kernel",
+    "runtime_usb_mode": 1,
+    "audio_input": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb/audio-input.json",
+    "validation": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb/check-lockdown"
+  },
+  "ios18_audio_haptics_v3_apple_usb_ssh": {
+    "status": "Fastboot 临时启动和 Apple USB 配对通过。直接从 Data 执行 Dropbear 被系统策略拒绝。",
+    "baseline": "ios18_audio_haptics_v3_apple_usb",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/marble_temporary_boot.img",
+    "image_sha256": "e0763e9c65cbf4b1c2d736f79c3eee39a756a55cb6016de18363a35bc828d372",
+    "kernel_sha256": "6aacda8d4e46b47a6140b830b3843177009a8848de258a1e71398ffbf52ec9b6",
+    "gpu_addon_sha256": "d7acd929614952c61fb91758dfa6a966d303e4c753bf7a98b7aec55fe0be7566",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "usb_owner": "kernel",
+    "runtime_usb_mode": 1,
+    "ssh_runtime": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/ssh-runtime.json",
+    "device_result": {
+      "apple_usb": "iPhone16,2 / iOS 18.7.11 / 22H384，原配对验证通过",
+      "apple_usb_install": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/ipa-test/apple-usb-install-signed.log",
+      "wireless_install": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/ipa-test/wireless-install.log",
+      "wireless_preference": "安装服务使用受信任的网络会话，EnableWifiConnections 启用后读回 true",
+      "wireless_debug": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/wireless-debug.log",
+      "ssh_failure": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh/ssh-device-syslog.log"
+    }
+  },
   "execution_state": {
     "os": "iOS 18.7.11",
     "slot": "a",
     "usb_adb": "inactive",
-    "fastboot": "可由驻留固件复位进入",
+    "fastboot": "Android ADB 曾用于返回 Fastboot，当前等待设备重新枚举",
     "unixnu_bytes": 274879983616,
     "installed_system": "22H384 OS、SystemOS、KernelSeed 及 UFS 清单已读回核对",
     "storage_plan": "cache/ios18-port/ufs-256/storage_plan.json",
@@ -17,9 +56,9 @@
       "seed_sha256": "65250da33018afd092796a0928f109083aaa6cf27775505c0c6a121e0880bdbe",
       "status": "Data 窗口清零并从 22H384 种子重建"
     },
-    "boot_candidate": "outputs/UniXNU_marble/ios18-port/native-metal/final/native-metal-v2/marble_temporary_boot.img",
-    "usb_mode": "RootStage2 (firmware)",
-    "usb_pairing": "Apple USB 配对记录保留"
+    "boot_candidate": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/marble_temporary_boot.img",
+    "usb_mode": "当前未枚举，最后可见状态为 Apple USB",
+    "usb_pairing": "原配对验证通过"
   },
   "latest_source": {
     "snapshot": "source_snapshot.json",
@@ -2072,5 +2111,176 @@
         "upstream_host_wrapper": "上游固定预期故障控制 16 项，设备当前 17 项，且缺少旧 SMMU 报告；按其编译命令执行用户客户端用例，保留全部断言。"
       }
     }
+  },
+  "ios18_audio_haptics_v3_apple_usb_ssh_r2": {
+    "baseline": "ios18_audio_haptics_v3_apple_usb_ssh",
+    "status": "Apple USB 启动和配对通过，Dropbear 已运行，SSH 在握手前关闭。",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r2/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r2/marble_temporary_boot.img",
+    "image_sha256": "13cf429245ced89fe96265ed398db034740731e14a38b525474c550230d15e66",
+    "kernel_sha256": "6aacda8d4e46b47a6140b830b3843177009a8848de258a1e71398ffbf52ec9b6",
+    "gpu_addon_sha256": "b71b7ba65ad4906972ffdc1d96c15b0f4a684f91c9aa90e3af35fab4bc108598",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": {
+      "ssh_log": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r2/ssh-verbose.log",
+      "developer_mode": true,
+      "developer_disk_image": "本机映像被设备判为不兼容"
+    }
+  },
+  "ios18_audio_haptics_v3_apple_usb_ssh_r3": {
+    "baseline": "ios18_audio_haptics_v3_apple_usb_ssh_r2",
+    "status": "Apple USB 枚举通过，SSH 完成密钥交换，公钥认证失败。",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r3/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r3/marble_temporary_boot.img",
+    "image_sha256": "613b0a8a6af9d86835b4dc45d394885cf0eeb56f42172576e2624b542dc32cfd",
+    "kernel_sha256": "6aacda8d4e46b47a6140b830b3843177009a8848de258a1e71398ffbf52ec9b6",
+    "gpu_addon_sha256": "f6da6e6a172aff7035faacab04a4fdbc79b6fae3940efcd820bfdfbe34cb88ef",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r3/ssh-verbose.log"
+  },
+  "ios18_audio_haptics_v3_apple_usb_ssh_r4": {
+    "baseline": "ios18_audio_haptics_v3_apple_usb_ssh_r3",
+    "status": "真机已启动。Apple USB 配对、root SSH 公钥登录、交互终端和两种 IPA 安装传输通过。",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r4/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r4/marble_temporary_boot.img",
+    "image_sha256": "d237407416afa49cdc8d8a6531b0f0f4acbe72994b9e2cb0638357de12802401",
+    "kernel_sha256": "6aacda8d4e46b47a6140b830b3843177009a8848de258a1e71398ffbf52ec9b6",
+    "gpu_addon_sha256": "aae2f21d49f19d32e535ffa5c13a2cd7290e00a1bb62e44f2b48fd123b68181f",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": {
+      "system": "iOS 18.7.11 / 22H384",
+      "ssh_uid": 0,
+      "ssh_listen": "设备回环地址 127.0.0.1:2222，经本机 Apple USB 转发",
+      "ssh": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r4/ssh-validation.log",
+      "interactive_shell": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r4/ssh-interactive.typescript",
+      "apple_usb_install": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r4/apple-usb-install.log",
+      "wireless_install": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-apple-usb-ssh-r4/wireless-install.log",
+      "wireless_preference": "EnableWifiConnections=true，重启后网络配对会话有效",
+      "wireless_debugging": "开发者模式开启，桌面工具提供的开发者磁盘映像被设备判为不兼容。",
+      "usb_recovery": "Apple USB 重启回 RootStage 后，用户重插 USB 恢复枚举，经固件复位进入 Fastboot。"
+    }
+  },
+  "ios18_audio_haptics_v3_shell_tools": {
+    "baseline": "ios18_audio_haptics_v3_apple_usb_ssh_r4",
+    "status": "22 个 iOS arm64e 命令签名并打包，真机待启动。",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-shell-tools/temporary-boot.json",
+    "tools": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-shell-tools/shell-tools.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/audio-haptics-v3-shell-tools/marble_temporary_boot.img",
+    "image_sha256": "e4bcbcceb76d4d0867bc72150d3ef60a6594fb31458e352befb37a06d80b0257",
+    "kernel_sha256": "6aacda8d4e46b47a6140b830b3843177009a8848de258a1e71398ffbf52ec9b6",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": "待启动"
+  },
+  "ios18_apple_usb_rootstage_reconnect": {
+    "status": "Apple USB 和 SSH 可用，诊断服务请求普通重启后 ADB 确认真机进入 Android。",
+    "baseline": "ios18_audio_haptics_v3_shell_tools",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/marble_temporary_boot.img",
+    "image_sha256": "0ac7b3e2834be0baf5a3051cd9b0b6b000634f1f6c793d316ee5d11f1cbf67b2",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "79816f2523b35b0f3d6b675908ff090e906d9ab80c3a0b976946d2da39c6f7f3",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/kernel.macho",
+    "kernel_sha256": "ecc13894498a7471808d745be6843bc443b908491f1323148af69014d3171b18",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": {
+      "initial_boot": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/initial.log",
+      "return_attempt": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/verify.log"
+    }
+  },
+  "ios18_apple_usb_rootstage_reconnect_r2": {
+    "status": "真机两次启动进入 Apple USB。首轮正常重启进入 Android，第二轮重启后主机未识别到 marble。",
+    "baseline": "ios18_apple_usb_rootstage_reconnect",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r2/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r2/marble_temporary_boot.img",
+    "image_sha256": "83429acfc6bb38073779aaa0e54291e581b823e0ee297eed9570b8d287fa09ba",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "79816f2523b35b0f3d6b675908ff090e906d9ab80c3a0b976946d2da39c6f7f3",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r2/kernel.macho",
+    "kernel_sha256": "2e439b49ced50509da9575aa7979b83939eb5cf22360380b805e0354f84ee012",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 marble-reboot-rootstage=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": {
+      "android_return": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r2/verify.log",
+      "latest_apple_boot": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r2/initial.log",
+      "last_restart": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/initial.log"
+    }
+  },
+  "ios18_apple_usb_rootstage_reconnect_r3": {
+    "status": "真机进入 iOS 18.7.11 并枚举 Apple USB。普通重启 43.51 秒后枚举为 Android ADB，回程验收失败。",
+    "baseline": "ios18_apple_usb_rootstage_reconnect_r2",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/marble_temporary_boot.img",
+    "image_sha256": "0e57484c3fef9eb67ad70141408e3f9281c1eab0e64977044b855161cf6fdc88",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "79816f2523b35b0f3d6b675908ff090e906d9ab80c3a0b976946d2da39c6f7f3",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/kernel.macho",
+    "kernel_sha256": "7ccfb9a7a6fb57fb0c451305cd3ec7261af32093eec2356486375367f56c2020",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 marble-reboot-rootstage=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": {
+      "initial_boot": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/initial.log",
+      "return_attempt": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/verify.log",
+      "rootstage_return": "Apple USB 重启后进入 Android，随后主机通过 ADB 复位到 Fastboot 重新加载镜像。",
+      "restored": "20:21:32 枚举为 Apple USB 22H384，SSH UID 为 0。",
+      "ssh": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect-r3/loaded-ssh.log"
+    }
+  },
+  "ios18_apple_usb_rootstage_handoff": {
+    "status": "Apple USB 停止并复位 DWC3，恢复固件 VBUS 选择。RootStage 在手动重插后枚举，零插拔待验证。",
+    "baseline": "ios18_audio_haptics_v3_shell_tools",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-handoff/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-handoff/marble_temporary_boot.img",
+    "image_sha256": "1bf5725973ff6b2bd48bd255033728243650db30cc79088fa3e3a33894869e48",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "79816f2523b35b0f3d6b675908ff090e906d9ab80c3a0b976946d2da39c6f7f3",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-handoff/kernel.macho",
+    "kernel_sha256": "3fb0c4f8d741883651502a134f27e2b0d973192d90e6a033f1af2cb79b15dc32",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": "2026-12-11 20:45:32 +08:00 从 Apple USB 发出重启请求。用户手动重插后，20:46:16 RootStage 响应，20:46:21 Fastboot 响应。临时启动同一镜像后，20:47:17 Apple USB 枚举为 22H384。"
+  },
+  "ios18_apple_usb_rootstage_repeater_reset": {
+    "status": "Apple USB 交接时保持外置 eUSB2 中继器复位 300 毫秒，再恢复板级参数。",
+    "baseline": "ios18_apple_usb_rootstage_handoff",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-repeater-reset/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-repeater-reset/marble_temporary_boot.img",
+    "image_sha256": "0b79e2fa1148946c367c70ff199161cb2304bcc358ffa857a4c9331525e2834c",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-reconnect/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "79816f2523b35b0f3d6b675908ff090e906d9ab80c3a0b976946d2da39c6f7f3",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-repeater-reset/kernel.macho",
+    "kernel_sha256": "2f94b05ad7bd012d63cc91834100c3408744835fa15f7cfe346112c953316ffd",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": "21:07:22 Apple USB 22H384 枚举。重启后 85 秒内 Mac 持续给设备分配 USB 地址失败。用户手动重启后，21:11:15 RootStage 回报 firmware、returns=1 和 return-usb-status=0。原始记录为 verify.log 和 verify-host-usb.log。"
+  },
+  "ios18_apple_usb_rootstage_enumeration": {
+    "status": "RootStage 在连接前每 1 毫秒处理 USB 事件，与初始枚举路径一致。",
+    "baseline": "ios18_apple_usb_rootstage_repeater_reset",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-enumeration/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-enumeration/marble_temporary_boot.img",
+    "image_sha256": "abf422baa580ffc7135d1c5bb796ac9fabdec677f61e9f923dbc296a24ce2406",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-enumeration/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "2ae2eace0973fca326da1e46c6668809cbd60cb0bb4ae4705d9093389a75ee4c",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-enumeration/kernel.macho",
+    "kernel_sha256": "2f94b05ad7bd012d63cc91834100c3408744835fa15f7cfe346112c953316ffd",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": "21:12:46 Apple USB 22H384 枚举。21:12:51 发出重启指令，21:13:36 Android ADB 响应，耗时 45.21 秒。Android 报告 bootreason=bootloader，ADB shell 无权读取 pstore。原始记录为 initial.log、verify.log 和 verify-host-usb.log。 21:16:50 经 Android ADB 进入 Fastboot 后重启同一镜像，Apple USB 重新枚举。21:20:31 Mac 记录 Apple USB 断开。"
+  },
+  "ios18_apple_usb_rootstage_phy_restore": {
+    "status": "Apple USB 退出复位 eUSB2 PHY 后，使用固件交出控制权时保存的校准值重新初始化 PHY，再恢复固件 VBUS 选择。",
+    "baseline": "ios18_apple_usb_rootstage_enumeration",
+    "manifest": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-phy-restore/temporary-boot.json",
+    "image": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-phy-restore/marble_temporary_boot.img",
+    "image_sha256": "09c1ea4e1fafb88cd65a3e19d6e884fb31dce3b355f44f2a4fe9ec9601e7eeb5",
+    "firmware": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-enumeration/firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64/MarbleBootstrap.efi",
+    "firmware_sha256": "2ae2eace0973fca326da1e46c6668809cbd60cb0bb4ae4705d9093389a75ee4c",
+    "kernel": "outputs/UniXNU_marble/ios18-port/native-metal/final/apple-usb-rootstage-phy-restore/kernel.macho",
+    "kernel_sha256": "1b42658264205621106166a714637168060eb5ce675043df541154cbf4e4ee9e",
+    "gpu_addon_sha256": "d182ed2c0acf9cf846ee3ba71dcf8f8f81d7f0be818d4371ce3ac3a5d6b61038",
+    "boot_args": "offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 offline-legacy-cpu-present=1 offline-legacy-validate=1 sheng-vsync=120 offline-key-events=1 sheng-aks=1 marble-ufs=1 owner-staged-apps=1 marble-adreno=1 sheng-fb-gpu=1 sheng-gpu-addon=1 sheng-fb-bgra=1 sheng-gpu-ttbr=2 sheng-early-retire=0 armcpu-self-ipi=1 marble-display-flip=1 sheng-vsync-fixed=1 owner-dataprotect=1 sheng-metal-flow=1 marble-display-mmio=1 sheng-gpu-preempt=2 msgbuf=1048576 sheng-gpu-trace=0 sheng-no-lc=1 marble-wifi=4 log-gpu=0 marble-audio=2 no-lc=1 gpu-addon=1 marble-wifi-service=1 marble-haptics=2 qbt=1 appsync=1 sheng-dpu-scanout=3 darkwake=0 sheng-disable-jobs=com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd marble-skip-setup=1 sheng-aks-sls=3 marble-sleep=1 rootstage-runtime-usb=1 marble-native-services=1 cpus=8 smp=1 marble-ui-identity=1602 marble-display-scale=3 armcpu-edge=1",
+    "device_result": "镜像构建与摘要校验通过。Mac 的 USB 集线器端口 4 状态为 0x0100，端口供电且没有连接信号。Apple USB、RootStage、Fastboot 和 Android ADB 均无设备。加载脚本正在监听枚举。"
   }
 }

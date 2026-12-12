@@ -2,6 +2,17 @@
 
 Redmi Note 12 Turbo / POCO F5（marble，SM7475，Adreno 725）的板级适配仓库。默认研究目标为 iOS 18.7.11 / 22H384；iPadOS 17.7.11 / 21H461 保留历史运行记录。
 
+## iOS 18 配套源码
+
+在工作区根目录执行以下命令，目录布局与 `scripts/build_ios18_native_metal.py` 一致。
+
+```sh
+git clone -b port/ios18.7.11-marble https://github.com/FoXLinne/UniXNU_marble.git work/UniXNU-marble
+git clone -b port/marble-a725-ios18 https://github.com/FoXLinne/NativeMetal.git work/upstream/NativeMetal
+```
+
+设备仓的 Adreno740 驱动从 `acb20d70` 起支持可变长度提交清单，对应 [NativeMetal 384e1a1](https://github.com/FoXLinne/NativeMetal/commit/384e1a176c6ee3054a12238ce8139279971e5894)。构建还需 UniXNU、Mesa 源码、本地系统镜像、固件与基线产物，详见[构建说明](docs/BUILDING.md)。
+
 ## 当前阶段
 
 [iOS 18 移植进度](docs/IOS18-PORT.md) 记录 22H384 各功能的实现来源、构建和真机结果。下表保留 2026-11-11 的阶段结果。

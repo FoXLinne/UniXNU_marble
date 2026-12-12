@@ -56,7 +56,7 @@ enum {
     NativeAdrenoParamsSubmitManifest = 8,  /* Method 19 (NativeAdrenoAbiSubmitManifest) accepted for OBS-3 / OPT-A1 */
     NativeAdrenoParamsSubmitManifestSeed = 16, /* Method 19 carries 24 B cpu_tag entries (P0-B1) + Method 20 GetSurfaceGen (3D-4) */
     NativeAdrenoParamsStatusPage = 32,         /* M4.9 R2-1: RO shared fence/status page via IOConnectMapMemory64(NativeAdrenoStatusPageType) */
-    NativeAdrenoParamsSubmitManifestFlex = 64, /* Method 21 (NativeAdrenoAbiSubmitManifestFlexHdr + packed IBs & accesses, up to 160 accesses) */ 
+    NativeAdrenoParamsSubmitManifestFlex = 64, /* Method 21 (NativeAdrenoAbiSubmitManifestFlexHdr + packed IBs & accesses, up to 160 accesses) */
     NativeAdrenoParamsImportRwCoherent = 128,  /* Client VM_WIMG_DEFAULT RW imports may request WB-IS coherent map (non-compositor) */
     NativeAdrenoParamsImportUncachedProbe = 256, /* BoMap reserved=NativeAdrenoMapFlagRequireUncached succeeds iff imported pages are verified ownerUncached (WC/NC) */
     NativeAdrenoParamsImportAutoUncached = 512   /* BoMap reserved=NativeAdrenoMapFlagAutoUncached auto-maps ownerUncached imports RW non-coherent and sets bit0 in reply->iova */
