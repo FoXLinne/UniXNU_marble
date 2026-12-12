@@ -23,6 +23,7 @@ BOOLEAN MarbleRootReadRegister(UINT32 *Destination, CONST VOID *Source, UINTN Re
 #define EP_OUT 0x01
 #define EP_IN 0x81
 #define KERNEL_ALIGNMENT_SLACK 0x200000ULL
+#define NATIVE_USB_DISCONNECT_US 300000
 
 STATIC ROOT_USB_PROTOCOL *mUsb;
 STATIC EFI_CPU_ARCH_PROTOCOL *mCpu;
@@ -365,7 +366,7 @@ STATIC VOID UsbState(UINT32 State)
   }
   else {
     ++mUsbDisconnects;
-    if (WasConnected && mServiceStarted) {
+    if (WasConnected && (mServiceStarted || mNativeTransport)) {
       mUsbDetachedAt=RootCounter();
       mUsbReattachPending=TRUE;
     }
@@ -403,7 +404,10 @@ STATIC VOID UsbIdle(BOOLEAN CommandWait)
   // Keep display/clock service responsive while reducing idle USB driver calls.
   UINT64 Now=RootCounter();
   UINT64 Delay=mUsbFrequency/(mConnected ? 125 : 20);
-  if (!CommandWait || Now-mUsbLastCommand<mUsbFrequency/4) Delay=mUsbFrequency/1000;
+  // Match the initial firmware enumeration cadence. HandleEvent services EP0
+  // before the host finishes enumeration and a connected state is published.
+  if (!CommandWait || (mNativeTransport && !mConnected) ||
+      Now-mUsbLastCommand<mUsbFrequency/4) Delay=mUsbFrequency/1000;
   UINT64 Began=Now;
   do {
     ServiceWatchdog();
@@ -428,6 +432,7 @@ STATIC EFI_STATUS RestartUsb(VOID)
     EFI_STATUS Status=mUsb->Stop();
     if (EFI_ERROR(Status)) return Status;
     mUsbStarted=FALSE;
+    if (mNativeTransport) gBS->Stall(NATIVE_USB_DISCONNECT_US);
   }
   EFI_STATUS Status=mUsb->StartEx(&Set);
   if (EFI_ERROR(Status)) return Status;
@@ -1178,8 +1183,17 @@ EFI_STATUS MarbleRootUsbResume(ROOT_STAGE_TABLE *Stage)
     mStage=Stage;mDisk=2;mLastOffset=Stage->Disks[2].Bytes-0x100000;mLastBytes=0x100000;
     __atomic_store_n(&mKernelRunning,0,__ATOMIC_RELEASE);
     RetainUsbWatchdog();
+    // Apple USB releases the controller before returning here. Allow the
+    // host to retire that device before publishing the RootStage descriptors.
+    gBS->Stall(NATIVE_USB_DISCONNECT_US);
     mReturnUsbStatus=RestartUsb();
     if (EFI_ERROR(mReturnUsbStatus)) UsbFailure();
+    else {
+      // There may be no disconnect event after the ownership change. If the
+      // first StartEx receives no connection, retry once from a stopped stack.
+      mUsbDetachedAt=RootCounter();
+      mUsbReattachPending=TRUE;
+    }
     ResumeFirmwareButtons();
     return MarbleRootUsbContinue();
   }

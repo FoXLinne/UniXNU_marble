@@ -143,9 +143,12 @@ def main():
         '-UDEVELOPMENT', '-UDEBUG', '-USCHED_HYGIENE_DEBUG', '-DRELEASE=1',
         '-Wno-error', '-Wno-c99-designator', '-Wno-deprecated-enum-enum-conversion',
         '-Wno-missing-include-dirs', '-Wno-unused-parameter', '-Wno-overloaded-virtual',
+        '-Wno-missing-prototypes', '-Wno-cast-align', '-Wno-atomic-implicit-seq-cst',
+        '-I', str(boot_dir),
         '-I', str(tree / '.cache/xnu-work/osfmk'),
         '-I', str(DEVICE / 'package'),
         '-I', str(DEVICE / 'package/MarblePkg/Include'),
+        '-I', str(DEVICE / 'ios18/source/package/UniXNUPkg/Include'),
     ]
     boot_sources = [
         DEVICE / 'package/MarbleSystemOS.c',
@@ -153,8 +156,13 @@ def main():
         DEVICE / 'package/MarbleAppPublication.c',
         DEVICE / 'package/MarbleUiPolicy.c',
         DEVICE / 'package/MarbleScanout.cpp',
+        DEVICE / 'package/MarbleBacklight.cpp',
+        DEVICE / 'package/MarbleUsb.cpp',
+        DEVICE / 'package/KeyStoreEvents.cpp',
         DEVICE / 'package/RootWatchdogPolicy.c',
+        DEVICE / 'ios18/sources/GopFramebuffer/NativeLegacyDisplay.cpp',
     ]
+    late_boot_sources = {'MarbleBacklight.cpp', 'MarbleUsb.cpp', 'NativeLegacyDisplay.cpp'}
     updated_boot_objs = list(bt_objs)
     with (boot_out / 'compile.log').open('w') as log:
         for src in boot_sources:
@@ -162,6 +170,12 @@ def main():
             print('BOOT:', src.name, flush=True)
             rec = c_rec if src.suffix == '.c' else cxx_rec
             compile_from_record(rec, src, obj, boot_flags, env, log)
+            if src.name in late_boot_sources:
+                late = obj.with_suffix('.late.o')
+                subprocess.run([LLVM / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+                                '--globalize-symbol=__GLOBAL__sub_I_' + src.name,
+                                obj, late], check=True)
+                obj = late
             updated_boot_objs.append(obj)
 
     gpu_archive = gpu_dir / 'libMarbleGpu.a'

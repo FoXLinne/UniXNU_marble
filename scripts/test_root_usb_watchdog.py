@@ -51,6 +51,7 @@ static void ring(UINT64 target) {
 static UINT64 mWatchdogControl, mWatchdogStatus, mWatchdogPetStatus;
 static UINT64 mWatchdogLastPet, mWatchdogFrequency, counter;
 static BOOLEAN mWatchdogService, mRecoveryArmed, mServiceStarted;
+static BOOLEAN mNativeTransport;
 static UINT64 mUsbLastCommand;
 static UINT64 mUsbSession, mUsbConnects, mUsbDisconnects, mUsbErrors;
 static UINT64 mUsbFrequency=100, mUsbRetryAt, mUsbDetachedAt;

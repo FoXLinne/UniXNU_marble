@@ -5,6 +5,7 @@
 #include "QcomEusb2Phy.h"
 #include "QcomRpmh.h"
 #include "GeniI2c.h"
+#include "RuntimeUsbRegisters.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -24,9 +25,12 @@ extern "C" {volatile uint32_t native_usb_stats[54];}
 namespace {
 constexpr uint64_t kCore=0xa600000,kAppleWindow=kCore+0xc000,kSmmu=0x15000000;
 constexpr uint32_t kIrq=165,kSid=0;
+constexpr unsigned kHsPhyControl=0x810/4,kSsPhyControl=0x830/4;
+constexpr uint32_t kHsVbusOverride=(1u<<20)|(1u<<28),kSsPowerPresent=1u<<24;
 struct Region {IOMemoryMap *map=nullptr;volatile uint32_t *va=nullptr;};
 Region gGcc,gScratch,gPhy,gCoreMap,gSmmu;
-bool gCoreClocked,gSmmuInstalled;
+bool gCoreClocked,gPhyInitialized,gSmmuInstalled;
+uint32_t gFirmwareHsVbus,gFirmwareSsVbus;
 uint32_t gPhyCalibration[13];
 constexpr uint16_t kPhyCalibrationOffsets[]=ROOT_STAGE_USB_PHY_CALIBRATION_OFFSETS;
 IOLock *gRoleLock;
@@ -45,10 +49,12 @@ bool waitBits(volatile uint32_t *reg,uint32_t mask,uint32_t value,unsigned ms){
  return (*reg&mask)==value;
 }
 void vbusOverride(bool on){
- auto *reg=gScratch.va+0x810/4;const uint32_t mask=(1u<<20)|(1u<<28);
-    auto *ss=gScratch.va+0x830/4;const uint32_t present=1u<<24;
-    *ss=on?*ss|present:*ss&~present;
-    *reg=on?*reg|mask:*reg&~mask;barrier();native_usb_stats[10]=*reg;
+    auto *hs=gScratch.va+kHsPhyControl;
+    auto *ss=gScratch.va+kSsPhyControl;
+    *ss=(*ss&~kSsPowerPresent)|(on?kSsPowerPresent:0);
+    *hs=(*hs&~kHsVbusOverride)|(on?kHsVbusOverride:0);
+    barrier();
+    native_usb_stats[10]=*hs;
 }
 // This lock protects the USB stream transaction; other drivers retain their
 // stream entries. Existing firmware USB entries are saved for resident return.
@@ -375,8 +381,9 @@ bool boardClocks() {
 }
 uint32_t i2cRead(void *context,uint32_t reg){return static_cast<volatile uint32_t *>(context)[reg/4];}
 void i2cWrite(void *context,uint32_t reg,uint32_t value){static_cast<volatile uint32_t *>(context)[reg/4]=value;barrier();}
-Region gpioObserver,gpioWriter;
-uint8_t gpioSaved[7];bool gpioChanged;
+Region gpioObserver,gpioWriter,repeaterEngine;
+uint8_t gpioSaved[7];
+bool gpioChanged,repeaterGpioLv,repeaterReady;
 bool spmiTransfer(volatile uint32_t *channel,uint32_t command) {
     channel[0]=command;barrier();
     for(unsigned us=0;us<1000;++us){uint32_t status=channel[2];if(status&1)return (status&15)==1;IODelay(1);}
@@ -389,7 +396,11 @@ bool gpioRead(unsigned reg,uint8_t &value) {
 bool gpioWrite(unsigned reg,uint8_t value) {
     gpioWriter.va[4]=value;barrier();return spmiTransfer(gpioWriter.va,reg<<4);
 }
-bool resetRepeater() {
+bool setRepeaterReset(bool asserted) {
+    return repeaterGpioLv ? gpioWrite(0x44,asserted?0:0x80)
+                         : gpioWrite(0x40,asserted?0x20:0x21);
+}
+bool configureRepeaterReset() {
     Region core,config;
     if(!mapRegion(core,0xc400000,0x3000)||!mapRegion(config,0xc42d000,0x4000))return false;
     const bool v7=core.va[0]>=0x70000000;
@@ -408,20 +419,17 @@ bool resetRepeater() {
     if(!gpioRead(5,subtype))return false;
     for(unsigned i=0;i<7;++i)if(!gpioRead(0x40+i,gpioSaved[i]))return false;
     gpioChanged=true;
-    const bool lv=subtype>=0x10&&subtype<=0x13;
+    repeaterGpioLv=subtype>=0x10&&subtype<=0x13;
     // MiCode pinctrl-spmi-gpio: PM8350C GPIO7, normal CMOS output, VIN1.
     if(!gpioWrite(0x41,1)||!gpioWrite(0x42,5)||!gpioWrite(0x45,2)||
-       !gpioWrite(0x40,lv?2:0x21)||(lv&&!gpioWrite(0x44,0x80))||!gpioWrite(0x46,0x80))return false;
+       (repeaterGpioLv&&!gpioWrite(0x40,2))||!setRepeaterReset(false)||!gpioWrite(0x46,0x80))return false;
     IODelay(50);return true;
 }
-bool repeater() {
-    if(!resetRepeater())return false;
-    Region engine;
-    if(!mapRegion(engine,0x994000,0x4000))return false;
+bool programRepeater() {
     // The firmware configures SE5 as I2C. Retain its timing and select the
     // upstream FIFO transfer state machine for the NXP parameter writes.
     gGcc.va[0x62008/4]|=(1u<<15)|(1u<<8)|(1u<<9)|(1u<<6)|(1u<<7);barrier();
-    GeniI2c bus={};GeniIo io={i2cRead,i2cWrite,const_cast<uint32_t *>(engine.va)};
+    GeniI2c bus={};GeniIo io={i2cRead,i2cWrite,const_cast<uint32_t *>(repeaterEngine.va)};
     uint32_t config=0;
     bool ok=geni_i2c_prepare(&bus,&io,0x4f,&config)==0;
     const uint8_t sequence[][2]={{0x08,0x61},{0x07,0x00}};
@@ -439,7 +447,12 @@ bool repeater() {
         ok=ok&&!geni_i2c_busy(&bus)&&!bus.error;
     }
     native_usb_stats[8]=ok?1u:uint32_t(bus.error_status);
-    engine.map->release();return ok;
+    return ok;
+}
+bool repeater() {
+    repeaterReady=configureRepeaterReset()&&mapRegion(repeaterEngine,0x994000,0x4000)&&
+                  programRepeater();
+    return repeaterReady;
 }
 void resetCore() {
     // gcc-waipio.c GCC_USB30_PRIM_BCR. The block reset stops DMA independently
@@ -449,28 +462,11 @@ void resetCore() {
     *reset&=~1u;barrier();IODelay(100);
     ++native_usb_stats[36];
 }
-bool hardwareStart() {
-    stage(1);
-    if(const auto *table=native_resident_table())
-        memcpy(gPhyCalibration,table->UsbHost.Reserved,sizeof(gPhyCalibration));
-    native_usb_stats[45]=gPhyCalibration[0]==ROOT_STAGE_USB_PHY_CALIBRATION_MAGIC;
-    if(native_usb_stats[45]) {
-        native_usb_stats[46]=gPhyCalibration[1];native_usb_stats[47]=gPhyCalibration[3];
-        native_usb_stats[48]=gPhyCalibration[4];native_usb_stats[49]=gPhyCalibration[11];
-        native_usb_stats[50]=gPhyCalibration[12];
-    }
-    if(!mapRegion(gGcc,0x100000,0x1f0000)||!mapRegion(gScratch,kCore+0xf8000,0x1000)||
-       !mapRegion(gPhy,0x88e3000,0x1000)||!mapRegion(gCoreMap,kCore+0xc000,0x1000))return false;
-    stage(2);if(!powerRails())return false;
-    stage(3);if(!boardClocks())return false;
-    gCoreClocked=true;
-    vbusOverride(false);
-    stage(4);resetCore();
-    stage(5);if(!smmuIdentity())return false;
-    stage(6);if(!repeater())return false;
-    stage(7);
+void resetPhy() {
     auto *reset=gGcc.va+0x22000/4;
     *reset|=1u;barrier();IODelay(20000);*reset&=~1u;barrier();
+}
+void initializePhy() {
     for(const auto &row:kQcomEusb2Init) {
         uint32_t value=row.value;
         if(native_usb_stats[45]&&(row.offset!=0x54||row.mask==0x70)&&
@@ -487,6 +483,32 @@ bool hardwareStart() {
     auto *clock=gScratch.va+0x808/4;
     *clock|=1u<<8;barrier();IODelay(1000);*clock|=1u|(1u<<3);barrier();
     IODelay(1000);*clock&=~(1u<<8);barrier();
+}
+bool hardwareStart() {
+    stage(1);
+    if(const auto *table=native_resident_table())
+        memcpy(gPhyCalibration,table->UsbHost.Reserved,sizeof(gPhyCalibration));
+    native_usb_stats[45]=gPhyCalibration[0]==ROOT_STAGE_USB_PHY_CALIBRATION_MAGIC;
+    if(native_usb_stats[45]) {
+        native_usb_stats[46]=gPhyCalibration[1];native_usb_stats[47]=gPhyCalibration[3];
+        native_usb_stats[48]=gPhyCalibration[4];native_usb_stats[49]=gPhyCalibration[11];
+        native_usb_stats[50]=gPhyCalibration[12];
+    }
+    if(!mapRegion(gGcc,0x100000,0x1f0000)||!mapRegion(gScratch,kCore+0xf8000,0x1000)||
+       !mapRegion(gPhy,0x88e3000,0x1000)||!mapRegion(gCoreMap,kCore+0xc000,0x1000))return false;
+    stage(2);if(!powerRails())return false;
+    stage(3);if(!boardClocks())return false;
+    gFirmwareHsVbus=gScratch.va[kHsPhyControl]&kHsVbusOverride;
+    gFirmwareSsVbus=gScratch.va[kSsPhyControl]&kSsPowerPresent;
+    gCoreClocked=true;
+    vbusOverride(false);
+    stage(4);resetCore();
+    stage(5);if(!smmuIdentity())return false;
+    stage(6);if(!repeater())return false;
+    stage(7);
+    resetPhy();
+    initializePhy();
+    gPhyInitialized=true;
     native_usb_stats[1]=gCoreMap.va[0x120/4];
     stage(9);return true;
 }
@@ -557,12 +579,17 @@ extern "C" void native_marble_usb_quiesce(void) {
 extern "C" void native_marble_usb_stop(void) {
     native_marble_usb_quiesce();
     if(gCoreClocked) {
+        auto *control=gCoreMap.va+(DWC3_DCTL-0xc000)/4;
+        auto *status=gCoreMap.va+(DWC3_DSTS-0xc000)/4;
+        gCoreMap.va[(DWC3_DEVTEN-0xc000)/4]=0;
+        *control&=~DWC3_DCTL_RUN_STOP;
+        barrier();
+        waitBits(status,DWC3_DSTS_DEVCTRLHLT,DWC3_DSTS_DEVCTRLHLT,20);
         vbusOverride(false);
         resetCore();
         // Release the USB wire before the firmware publishes its descriptors.
         // The eUSB2 PHY retains pull-up/session state across a core-only reset.
-        auto *phyReset=gGcc.va+0x22000/4;
-        *phyReset|=1u;barrier();IODelay(20000);*phyReset&=~1u;barrier();
+        resetPhy();
     }
     if(gSmmu.va) {
         if(gSmmuInstalled) {
@@ -579,8 +606,27 @@ extern "C" void native_marble_usb_stop(void) {
         barrier();
     }
     if(gpioChanged){
+        // Hold the external repeater in reset long enough for the host to
+        // observe the disconnect, then restore the board tuning before UEFI.
+        if(repeaterReady&&setRepeaterReset(true)){
+            IODelay(300000);
+            if(setRepeaterReset(false)){
+                IODelay(1000);
+                programRepeater();
+            }
+        }
         for(unsigned i=0;i<7;++i)gpioWrite(0x40+i,gpioSaved[i]);
         gpioChanged=false;
+    }
+    // Restore the calibrated PHY before firmware sees VBUS and enumerates EP0.
+    if(gPhyInitialized)initializePhy();
+    if(gCoreClocked) {
+        // Return the firmware's presence selection after Apple USB and DMA have stopped.
+        auto *hs=gScratch.va+kHsPhyControl;
+        auto *ss=gScratch.va+kSsPhyControl;
+        *ss=(*ss&~kSsPowerPresent)|gFirmwareSsVbus;
+        *hs=(*hs&~kHsVbusOverride)|gFirmwareHsVbus;
+        barrier();
     }
 }
 extern "C" void native_marble_usb_report(char *out,unsigned size) {
