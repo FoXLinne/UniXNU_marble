@@ -45,6 +45,12 @@ tools/marble-build/venv/bin/python work/UniXNU-marble/scripts/build_marble_hapti
 
 诊断构建含循环路由快照和系统测试音探针。`--routing-trace` 对应的导入钩子在 boot-lock3 触发 audiomxd 崩溃，弃用。当前插件与内核属于实验版本，锁屏恢复验收失败。
 
+## Apple USB root SSH
+
+使用 `scripts/build_marble_usb_ssh.sh` 交叉编译 Dropbear 2025.89 和 dash 0.5.12。脚本接收新构建目录、Dropbear 源码归档和 dash 源码归档。使用 `scripts/pack_marble_usb_ssh.py` 选择 Apple USB 基线、两个 arm64e 可执行文件和一把 Ed25519 公钥。启动镜像保留公钥，设备首次启动服务时生成主机密钥。
+
+在 Mac 上以 `iproxy -u UDID 2222:2222` 转发到 marble。用 `ssh -p 2222 -i KEY root@127.0.0.1 '/bin/ps -o uid= -p $$'` 验证 shell 的 UID 为 0。
+
 ## 主机检查
 
 以下检查使用主机缓冲区和模拟端点，覆盖协议及生命周期。
