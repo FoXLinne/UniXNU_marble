@@ -19,7 +19,10 @@ boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, stru
     uint32_t enabled = 0;
     PE_parse_boot_argn("marble-haptics", &enabled, sizeof(enabled));
     proc_t process = vfs_context_proc(context);
-    if (enabled < 2 || !process || strcmp(process->p_name, "audiomxd")) return FALSE;
+    if (enabled < 2 || !process) return FALSE;
+    char pname[MAXCOMLEN + 1] = {};
+    proc_name(proc_pid(process), pname, sizeof(pname));
+    if (strcmp(pname, "audiomxd")) return FALSE;
     char path[MAXPATHLEN];
     int length = sizeof(path);
     if (vn_getpath(vnode, path, &length)) return FALSE;

@@ -78,7 +78,8 @@ def plugin_state(memory, symbols, layout, process, binary_path, probe=False):
             ('_users', 4), ('_speakerEndpoint', 4), ('_endpoint', 4), ('_users', 4), ('_propertyTrace', 4096), ('_propertyTraceCount', 4),
             ('_routingTraceCount', 4), ('_routingTrace', 4096),
             ('_audioRouteSnapshotCount', 4), ('_audioRouteSnapshots', 64 * 128 * 4), ('_audioRouteQuery', 24),
-            ('_serverDiagnostics', 64), ('_serverError', 512), ('_routeDiagnostics', 128))
+            ('_serverDiagnostics', 64), ('_serverError', 512), ('_routeDiagnostics', 128),
+            ('_vaRecoveryStats', 64), ('_hostActuatorID', 4))
         for name, size in fields:
             if name in names:
                 if name == '_propertyTrace':

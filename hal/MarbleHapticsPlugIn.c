@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
+#include <dispatch/dispatch.h>
 #include <sys/mman.h>
 #include <os/log.h>
 #include "MarbleHapticsAbi.h"
@@ -31,7 +32,15 @@ static double ticksPerFrame;
 static int endpoint = -1;
 static int speakerEndpoint = -1;
 static _Atomic float speakerVolume = 1.0f;
+static float speakerScalarToDb(float s) { s = fminf(1.0f, fmaxf(0.0f, s)); return -48.0f + 48.0f * s; }
+static float speakerDbToScalar(float db) { db = fminf(0.0f, fmaxf(-48.0f, db)); return (db + 48.0f) / 48.0f; }
+static float speakerGainForScalar(float s) { s = fminf(1.0f, fmaxf(0.0f, s)); return s <= 0.0f ? 0.0f : powf(10.0f, speakerScalarToDb(s) / 20.0f); }
 static _Atomic Boolean streamInactive[13];
+#ifdef MARBLE_VIRTUAL_ACTUATOR
+static _Atomic AudioObjectID hostActuatorID;
+static dispatch_queue_t actuatorResolveQueue;
+static unsigned actuatorResolveTries;
+#endif
 // Live diagnostics: initialized, open errno, StartIO calls, writes, frames,
 // last write errno, nonzero samples, StopIO calls. Read through firmware memory.
 // Speaker: [15] StartIO, [16] StopIO, [17] users, [18] last StartIO errno,
@@ -41,17 +50,17 @@ static _Atomic Boolean streamInactive[13];
 static _Atomic uint32_t diagnostics[32];
 static uint32_t propertyTrace[256][4];
 static unsigned propertyTraceCount;
+static unsigned companionUsers[13];
 #ifdef MARBLE_HAPTIC_SERVER_DIAGNOSTICS
 #include "MarbleHapticServerDiagnostics.inc"
 #endif
 #if defined(MARBLE_HAPTIC_SERVER_DIAGNOSTICS) || defined(MARBLE_AUDIO_ROUTE_SNAPSHOTS)
 #include "MarbleAudioRouteSnapshots.inc"
 #endif
+#include "MarbleAudioIOERecovery.inc"
 #ifdef MARBLE_AUDIO_ROUTE_TRACE
 static void routingWatch(void);
 #endif
-
-static unsigned companionUsers[13];
 static uint64_t companionAnchor[13], companionSeed[13];
 static unsigned deviceFor(unsigned object) {
     if (object == kActuator || object == kStream) return kActuator;
@@ -113,6 +122,31 @@ static ULONG Release(void *self) {
     while (value > 1 && !atomic_compare_exchange_weak(&references, &value, value - 1)) {}
     return value > 1 ? value - 1 : value;
 }
+#ifdef MARBLE_VIRTUAL_ACTUATOR
+static void resolveHostActuatorTick(void *context) {
+    (void)context;
+    if (atomic_load(&hostActuatorID)) return;
+    OSStatus (*getProp)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *) =
+        dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData");
+    if (getProp) {
+        CFStringRef uid = CFSTR("VirtualAudioDevice_Actuator");
+        AudioObjectID resolved = 0;
+        UInt32 size = sizeof(resolved);
+        AudioObjectPropertyAddress a = {'uidd', kAudioObjectPropertyScopeGlobal, 0};
+        if (!getProp(1, &a, sizeof(uid), &uid, &size, &resolved) && resolved) {
+            atomic_store(&hostActuatorID, resolved);
+            if (host && host->PropertiesChanged) {
+                const AudioObjectPropertyAddress changed = {'dacp', kAudioObjectPropertyScopeGlobal, 0};
+                host->PropertiesChanged(host, kActuator, 1, &changed);
+            }
+            return;
+        }
+    }
+    if (++actuatorResolveTries < 100 && actuatorResolveQueue)
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+            actuatorResolveQueue, NULL, resolveHostActuatorTick);
+}
+#endif
 static OSStatus Initialize(AudioServerPlugInDriverRef self, AudioServerPlugInHostRef newHost) {
     (void)self;
 #ifdef MARBLE_HAPTIC_SERVER_DIAGNOSTICS
@@ -120,6 +154,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef self, AudioServerPlugInHos
     dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), NULL, routeInspect);
 #endif
+    vaRecoveryWatch();
 #ifdef MARBLE_AUDIO_ROUTE_TRACE
     routingWatch();
 #endif
@@ -135,6 +170,14 @@ static OSStatus Initialize(AudioServerPlugInDriverRef self, AudioServerPlugInHos
     int result = openEndpoint();
     atomic_fetch_add(&diagnostics[0], 1);
     pthread_mutex_unlock(&lock);
+#ifdef MARBLE_VIRTUAL_ACTUATOR
+    if (!actuatorResolveQueue) {
+        actuatorResolveQueue = dispatch_queue_create("org.unixnu.marble.actuator.resolve", DISPATCH_QUEUE_SERIAL);
+        if (actuatorResolveQueue)
+            dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC),
+                actuatorResolveQueue, NULL, resolveHostActuatorTick);
+    }
+#endif
 #if defined(MARBLE_HAPTIC_SERVER_DIAGNOSTICS) || defined(MARBLE_AUDIO_ROUTE_SNAPSHOTS)
     audioRouteWatch();
 #endif
@@ -159,7 +202,8 @@ typedef struct {
     UInt32 size;
     Boolean found, string;
     union { UInt32 words[4]; Float64 number; CFStringRef text; AudioChannelLayout layout;
-        Float32 scalar; AudioValueRange range; AudioStreamBasicDescription format; AudioStreamRangedDescription ranged; } data;
+        Float32 scalar; AudioValueRange range; AudioStreamBasicDescription format;
+        AudioStreamRangedDescription ranged; AudioServerPlugInCustomPropertyInfo custom[2]; } data;
 } Value;
 static Value property(AudioObjectID object, const AudioObjectPropertyAddress *a, UInt32 qs, const void *q) {
     Value v = {0};
@@ -179,6 +223,17 @@ static Value property(AudioObjectID object, const AudioObjectPropertyAddress *a,
 #define WORD(x) do { v.found = true; v.size = sizeof(UInt32); v.data.words[0] = (x); } while (0)
 #define TEXT(x) do { v.found = true; v.string = true; v.size = sizeof(CFStringRef); v.data.text = CFSTR(x); } while (0)
 #define EMPTY() do { v.found = true; v.size = 0; } while (0)
+#ifdef MARBLE_VIRTUAL_ACTUATOR
+    if (object == kActuator && a->mSelector == kAudioObjectPropertyCustomPropertyInfoList) {
+        v.found = true;
+        v.size = sizeof(v.data.custom);
+        v.data.custom[0] = (AudioServerPlugInCustomPropertyInfo){'dacp', kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone};
+        v.data.custom[1] = (AudioServerPlugInCustomPropertyInfo){'ptyp', kAudioServerPlugInCustomPropertyDataTypeNone, kAudioServerPlugInCustomPropertyDataTypeNone};
+        return v;
+    }
+    if (object == kActuator && a->mSelector == 'dacp') { v.found = true; v.size = sizeof(CFArrayRef); return v; }
+    if (object == kActuator && a->mSelector == 'ptyp') { WORD('pact'); return v; }
+#endif
     if (a->mSelector == kAudioObjectPropertyCustomPropertyInfoList ||
         (a->mSelector == 'taps' && device && !isDevice)) { EMPTY(); return v; }
     if (object == kMicSource) {
@@ -208,8 +263,10 @@ static Value property(AudioObjectID object, const AudioObjectPropertyAddress *a,
             case kAudioControlPropertyScope: WORD(kAudioObjectPropertyScopeOutput); break;
             case kAudioControlPropertyElement: WORD(0); break;
             case kAudioLevelControlPropertyScalarValue: v.size = 4; v.data.scalar = speakerVolume; break;
-            case kAudioLevelControlPropertyDecibelValue: v.size = 4; v.data.scalar = speakerVolume > 0 ? 20 * log10f(speakerVolume) : -48; break;
+            case kAudioLevelControlPropertyDecibelValue: v.size = 4; v.data.scalar = speakerScalarToDb(speakerVolume); break;
             case kAudioLevelControlPropertyDecibelRange: v.size = sizeof(AudioValueRange); v.data.range = (AudioValueRange){-48, 0}; break;
+            case kAudioLevelControlPropertyConvertScalarToDecibels:
+            case kAudioLevelControlPropertyConvertDecibelsToScalar: v.size = sizeof(Float32); break;
             default: v.found = false; break;
         }
         return v;
@@ -362,6 +419,34 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
     Value v = property(o, a, qs, q);
     if (!v.found) return kAudioHardwareUnknownPropertyError;
     if (capacity < v.size || (v.size && !data)) return kAudioHardwareBadPropertySizeError;
+    if (o == kSpeakerVolume && a && (a->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels ||
+            a->mSelector == kAudioLevelControlPropertyConvertDecibelsToScalar)) {
+        float inVal = *(const Float32 *)data;
+        if (!isfinite(inVal)) return kAudioHardwareIllegalOperationError;
+        *(Float32 *)data = a->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels
+            ? speakerScalarToDb(inVal) : speakerDbToScalar(inVal);
+        *size = sizeof(Float32);
+        return 0;
+    }
+#ifdef MARBLE_VIRTUAL_ACTUATOR
+    if (o == kActuator && a && a->mSelector == 'dacp') {
+        SInt32 port = (SInt32)atomic_load(&hostActuatorID);
+        CFArrayRef array = NULL;
+        if (port) {
+            CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &port);
+            if (number) {
+                const void *values[] = {number};
+                array = CFArrayCreate(NULL, values, 1, &kCFTypeArrayCallBacks);
+                CFRelease(number);
+            }
+        }
+        if (!array) array = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+        if (!array) return kAudioHardwareUnspecifiedError;
+        *size = sizeof(CFArrayRef);
+        memcpy(data, &array, sizeof(array));
+        return 0;
+    }
+#endif
     *size = v.size;
     if (v.size) { memcpy(data, &v.data, v.size); if (v.string) CFRetain(v.data.text); }
     return 0;
@@ -377,7 +462,7 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
         if (size != sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
         float value = *(const Float32 *)data;
         if (!isfinite(value)) return kAudioHardwareIllegalOperationError;
-        speakerVolume = a->mSelector == kAudioLevelControlPropertyDecibelValue ? powf(10, fminf(0, fmaxf(-48, value)) / 20) : fminf(1, fmaxf(0, value));
+        speakerVolume = a->mSelector == kAudioLevelControlPropertyDecibelValue ? speakerDbToScalar(value) : fminf(1.0f, fmaxf(0.0f, value));
         if (host && host->PropertiesChanged) {
             AudioObjectPropertyAddress addresses[] = {{kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, 0},
                 {kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, 0}};
@@ -444,12 +529,17 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     if (o != kActuator) {
         if (o != kSpeaker && o != kHawking && o != kCodec) return kAudioHardwareBadObjectError;
         pthread_mutex_lock(&lock);
-        if (companionUsers[o] && !--companionUsers[o] && o == kSpeaker && speakerEndpoint >= 0) speakerCommand(MARBLE_HAPTICS_STOP);
+        Boolean speakerStopped = false;
+        if (companionUsers[o] && !--companionUsers[o] && o == kSpeaker) {
+            if (speakerEndpoint >= 0) speakerCommand(MARBLE_HAPTICS_STOP);
+            speakerStopped = true;
+        }
         if (o == kSpeaker) {
             atomic_fetch_add(&diagnostics[16], 1); atomic_store(&diagnostics[17], companionUsers[o]);
             atomic_store(&diagnostics[30], (uint32_t)(mach_absolute_time() >> 24));
         }
         pthread_mutex_unlock(&lock);
+        if (speakerStopped) vaScheduleStuckCheck();
         return 0;
     }
     pthread_mutex_lock(&lock);
@@ -505,7 +595,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
             memset(&packet.header, 0, sizeof(packet.header));
             packet.header.magic = MARBLE_SPEAKER_MAGIC; packet.header.version = 1; packet.header.rate = MARBLE_SPEAKER_RATE;
             const int16_t *samples = buffer;
-            float gain = speakerVolume;
+            float gain = speakerGainForScalar(speakerVolume);
             union { float f; uint32_t u; } gainBits = {.f = gain};
             atomic_store(&diagnostics[12], gainBits.u);
             pthread_mutex_lock(&lock);

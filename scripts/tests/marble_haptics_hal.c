@@ -139,7 +139,16 @@ int main(void) {
     float half = .5f;
     assert((*api)->SetPropertyData(api, kSpeakerVolume, 0, &address, 0, NULL, sizeof(half), &half) == 0);
     assert((*api)->DoIOOperation(api, kSpeaker, kSpeakerOut, 3, kAudioServerPlugInIOOperationWriteMix, 2, &cycle, stereo, NULL) == 0);
-    memcpy(pcm32, last.samples, sizeof(pcm32)); assert(pcm32[0] == 2048 * 65536 && pcm32[1] == -4096 * 65536);
+    // The midpoint of the -48 to 0 dB control range is -24 dB.
+    address.mSelector = kAudioLevelControlPropertyDecibelValue;
+    Float32 db = 0;
+    UInt32 dbSize = sizeof(db);
+    assert((*api)->GetPropertyData(api, kSpeakerVolume, 0, &address, 0, NULL, sizeof(db), &dbSize, &db) == 0);
+    assert(dbSize == sizeof(db) && db == -24.0f);
+    memcpy(pcm32, last.samples, sizeof(pcm32));
+    const double gain = pow(10.0, -24.0 / 20.0);
+    assert(pcm32[0] == (int32_t)(4096 * gain) * 65536);
+    assert(pcm32[1] == (int32_t)(-8192 * gain) * 65536);
     assert((*api)->StopIO(api, kSpeaker, 3) == 0 && last.header.flags == MARBLE_HAPTICS_STOP);
     Float64 speakerTime = 0; UInt64 speakerHost = 0, firstSeed = 0, secondSeed = 0;
     assert((*api)->GetZeroTimeStamp(api, kSpeaker, 3, &speakerTime, &speakerHost, &firstSeed) == 0);

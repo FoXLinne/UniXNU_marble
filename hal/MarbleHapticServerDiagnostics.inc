@@ -38,7 +38,36 @@ static void routeInspect(void *context) {
         AudioObjectID devices[16] = {0}; size = sizeof(devices); a.mSelector = 'dev#';
         routeDiagnostics[10] = get(plugin, &a, 0, NULL, &size, devices);
         routeDiagnostics[11] = size;
-        for (unsigned i = 0; i < size / 4 && i < 16; ++i) routeDiagnostics[12 + i] = devices[i];
+        for (unsigned i = 0; i < size / 4 && i < 4; ++i) routeDiagnostics[12 + i] = devices[i];
+    }
+    if (device) {
+        CFArrayRef ports = NULL;
+        a = (AudioObjectPropertyAddress){'dacp', kAudioObjectPropertyScopeGlobal, 0};
+        size = sizeof(ports);
+        OSStatus st = get(device, &a, 0, NULL, &size, &ports);
+        routeDiagnostics[16] = (uint32_t)st;
+        if (!st && ports && CFGetTypeID(ports) == CFArrayGetTypeID()) {
+            CFIndex cnt = CFArrayGetCount(ports);
+            routeDiagnostics[17] = (uint32_t)cnt;
+            if (cnt > 0) {
+                CFNumberRef num = CFArrayGetValueAtIndex(ports, 0);
+                SInt32 port = 0;
+                if (num && CFGetTypeID(num) == CFNumberGetTypeID() && CFNumberGetValue(num, kCFNumberSInt32Type, &port)) {
+                    routeDiagnostics[18] = (uint32_t)port;
+                    UInt32 ptyp = 0;
+                    size = sizeof(ptyp);
+                    a.mSelector = 'ptyp';
+                    routeDiagnostics[19] = (uint32_t)get((AudioObjectID)port, &a, 0, NULL, &size, &ptyp);
+                    routeDiagnostics[20] = ptyp;
+                }
+            }
+        }
+        if (ports) CFRelease(ports);
+    }
+    if (getBool) {
+        routeDiagnostics[21] = getBool(CFSTR("DeviceSupportsHaptics"));
+        routeDiagnostics[22] = getBool(CFSTR("DeviceSupportsClosedLoopHaptics"));
+        routeDiagnostics[23] = getBool(CFSTR("VibratorCapability"));
     }
 }
 static void captureServerError(id error) {

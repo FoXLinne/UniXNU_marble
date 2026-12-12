@@ -5,6 +5,13 @@
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include <string.h>
+
+extern "C" {
+struct proc *current_proc(void);
+int proc_pid(struct proc *);
+void proc_name(int pid, char *buf, int size);
+}
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_keyevents_static_init(void) __asm__("__GLOBAL__sub_I_NativeKeyStoreEvents.cpp");
@@ -20,7 +27,15 @@ extern "C" bool native_aks_state_enabled(void) {
 extern "C" uint32_t native_aks_lock_state(void) {
     unsigned state = 0;
     PE_parse_boot_argn("sheng-aks-sls", &state, sizeof(state));
-    return state <= 7 ? state : 0;
+    if (state > 7) state = 0;
+    if (state == 0) return 0;
+    // lockdownd requires sls=3 to advertise PasswordProtected=false for USB pairing.
+    // Media/audio daemons (audiomxd, mediaserverd) query MobileKeyBag on manual lock
+    // and permanently latch device_state.locked=1 under sls=3, blocking all audio/video.
+    struct proc *process = current_proc();
+    char name[32] = {};
+    if (process) proc_name(proc_pid(process), name, sizeof(name));
+    return strcmp(name, "lockdownd") == 0 ? state : 0;
 }
 extern "C" size_t native_aks_device_id(uint8_t *out, size_t capacity) {
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
