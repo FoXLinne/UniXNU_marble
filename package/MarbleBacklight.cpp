@@ -53,6 +53,7 @@ class MarbleBacklight : public IOService {
         marble_backlight_stats[6]=status;
         if (status!=kIOReturnSuccess) return status;
         asleep=!on;
+        if (!on) level=0;
         __atomic_store_n(&marble_backlight_stats[7],uint32_t(on),__ATOMIC_RELEASE);
         publishLevel(on?level:0);
         native_marble_display_backlight_state(on);

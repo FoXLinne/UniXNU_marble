@@ -78,6 +78,7 @@ extern "C" void native_marble_input_swap_cancelled(void) __attribute__((weak_imp
 extern "C" bool native_gop_direct_config(uint32_t *,uint32_t *,uint32_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 extern "C" bool native_gop_direct_scale(uint32_t, uint32_t) __attribute__((weak_import));
 extern "C" bool native_gop_direct_scale_supported(uint32_t, uint32_t) __attribute__((weak_import));
+extern "C" bool native_gop_scanout_is_parked(void) __attribute__((weak_import));
 extern "C" { volatile uint64_t native_legacy_scaled_latches; }
 static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
 {
@@ -164,6 +165,7 @@ static bool convertHalfRows(volatile void *dst,uint64_t dstLength,uint64_t dstSt
 class NativeLegacyDisplay;
 static NativeLegacyDisplay *gDirectDisplay=nullptr;
 extern "C" void native_legacy_direct_snapshot(void);
+extern "C" void native_legacy_direct_resumed(void);
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
@@ -291,9 +293,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint64_t fenceSince=0;
     bool fenceCaptured=false,fenceSlow=false;
     IOTimerEventSource *fenceTimer=nullptr;
-    bool directOn=false,directBoot=true,directScale=false;
+    bool directOn=false,directBoot=true,directScale=false,deferredDirect=false;
+    uint32_t deferredIova=0,deferredStride=0;
     struct ScaledSize { uint32_t width, height; };
-    ScaledSize shownSize, pendingSize;
+    ScaledSize shownSize, pendingSize, deferredSize;
     static constexpr uint32_t kCtlFlush=0x15018;
     uint32_t directPipes[8]={0x4000,0x6000},directOffsets[8]={};
     uint32_t directMask=3,directFlush=3,bootIova=0xb8000000U,bootStride=0x2fa0;
@@ -322,6 +325,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // The diagnostic screenshot reads the boot memory, which the display no longer scans: draw the surface on screen into it (rows of the
     // visible width) so the picture shows what the panel shows.
     friend void native_legacy_direct_snapshot(void);
+    friend void native_legacy_direct_resumed(void);
+    void flushDeferredDirect() {
+        if(!directOn || !deferredDirect)return;
+        if(&native_gop_scanout_is_parked && native_gop_scanout_is_parked())return;
+        deferredDirect=false;
+        if(directScale)native_gop_direct_scale(deferredSize.width,deferredSize.height);
+        flip(deferredIova,deferredStride);
+    }
     void snapshot() {
         if(!directOn || directBoot || shownSlot<0 || !bootMapping || !shownStride)return;
         IOMemoryDescriptor *source=directSlots[shownSlot].memory;
@@ -451,11 +462,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     void latchTick() {
         if(pendingSlot<0)return;
         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&ns);
-        const uint32_t pending=mdp[kCtlFlush/4]&directFlush;
+        const bool parked=&native_gop_scanout_is_parked && native_gop_scanout_is_parked();
+        const uint32_t pending=parked ? 0 : (mdp[kCtlFlush/4]&directFlush);
         gpuTraceEvent(GpuTraceDisplayLatch,0,latchRequest?traceId(latchRequest):0,pending,ns,shownSlot,pendingSlot);
         if(pending) {
             if(ns>=50000000ull && !latchSlow) {latchSlow=true;native_legacy_direct[3]=native_legacy_direct[3]+1;}
             latchTimer->setTimeoutUS(latchSlow?8000:500);return;
+        }
+        if(parked) {
+            deferredDirect=true;
+            deferredIova=directSlots[pendingSlot].iova;
+            deferredStride=shownStride;
+            deferredSize=pendingSize;
         }
         const uint32_t us=uint32_t(ns/1000);
         if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
@@ -471,8 +489,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // Back to the boot loader's memory (the blank frame and the copy are drawn there).
     void directToBoot() {
         if(!directOn || directBoot)return;
-        if (directScale) native_gop_direct_scale(0, 0);
-        flip(bootIova,bootStride);directBoot=true;shownSlot=-1;
+        if(&native_gop_scanout_is_parked && native_gop_scanout_is_parked()) {
+            deferredDirect=true;deferredIova=bootIova;deferredStride=bootStride;deferredSize={};
+        } else {
+            deferredDirect=false;
+            if (directScale) native_gop_direct_scale(0, 0);
+            flip(bootIova,bootStride);
+        }
+        directBoot=true;shownSlot=-1;
         shownSize={};
         native_legacy_direct[8]=native_legacy_direct[8]+1;
     }
@@ -749,16 +773,31 @@ public:
         if(canScanDirect && latchRequest)stat(5);
         if(canScanDirect && !latchRequest) {
             const int slot=directSlot(surface,memory);
-            if(slot>=0 && (!directScale || native_gop_direct_scale(scaled ? sourceWidth : 0, scaled ? sourceHeight : 0))) {
-                native_legacy_swap_stage(1);
-                flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
-                native_legacy_direct[0]=native_legacy_direct[0]+1;
-                stat(9);note(4,slot,request);noteFlipDelay(request);
-                shadowValid=false;pendingSlot=slot;
-                pendingSize=scaled ? ScaledSize{sourceWidth,sourceHeight} : ScaledSize{};
-                latchRequest=request;transferred=true;
-                latchStart=mach_absolute_time();latchSlow=false;latchTimer->setTimeoutUS(500);
-                return;
+            if(slot>=0) {
+                const ScaledSize nextSize=scaled ? ScaledSize{sourceWidth,sourceHeight} : ScaledSize{};
+                if(&native_gop_scanout_is_parked && native_gop_scanout_is_parked()) {
+                    native_legacy_swap_stage(1);
+                    deferredDirect=true;deferredIova=directSlots[slot].iova;
+                    deferredStride=uint32_t(sourceStride);deferredSize=nextSize;
+                    directBoot=false;shownSlot=slot;shownSize=nextSize;shownStride=uint32_t(sourceStride);
+                    shadowValid=false;transferred=true;
+                    native_legacy_direct[0]=native_legacy_direct[0]+1;
+                    stat(9);stat(10);note(4,slot,request);note(5,slot,request);noteFlipDelay(request);
+                    finishTransfer(request,true);
+                    return;
+                }
+                if(!directScale || native_gop_direct_scale(scaled ? sourceWidth : 0, scaled ? sourceHeight : 0)) {
+                    native_legacy_swap_stage(1);
+                    deferredDirect=false;
+                    flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
+                    native_legacy_direct[0]=native_legacy_direct[0]+1;
+                    stat(9);note(4,slot,request);noteFlipDelay(request);
+                    shadowValid=false;pendingSlot=slot;
+                    pendingSize=nextSize;
+                    latchRequest=request;transferred=true;
+                    latchStart=mach_absolute_time();latchSlow=false;latchTimer->setTimeoutUS(500);
+                    return;
+                }
             }
             native_legacy_direct[7]=native_legacy_direct[7]+1;
         }
@@ -1033,6 +1072,16 @@ extern "C" void native_legacy_direct_snapshot(void) {
     };
     if(IOWorkLoop *loop=display->getWorkLoop())loop->runAction(capture,display);
     else capture(display,nullptr,nullptr,nullptr,nullptr);
+}
+extern "C" void native_legacy_direct_resumed(void) {
+    NativeLegacyDisplay *display=gDirectDisplay;
+    if(!display)return;
+    auto resume=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+        static_cast<NativeLegacyDisplay *>(owner)->flushDeferredDirect();
+        return kIOReturnSuccess;
+    };
+    if(IOWorkLoop *loop=display->getWorkLoop())loop->runAction(resume,display);
+    else resume(display,nullptr,nullptr,nullptr,nullptr);
 }
 IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}
 extern "C" void native_legacy_gpu_copied(void *display,uint64_t tag) {

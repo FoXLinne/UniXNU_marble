@@ -172,8 +172,10 @@ volatile uint32_t *scanoutDsi;
 constexpr uint32_t kTimingEngine = 0x36000 / 4, kActiveInterface = 0x160f4 / 4;
 constexpr uint32_t kDsiControl = 4 / 4, kDsiVideoEngine = 1u << 1;
 uint32_t savedTiming;
+uint32_t scanoutParked;
 bool hasDeferredFlip;
 uint32_t deferredSlot;
+extern "C" void native_legacy_direct_resumed(void) __attribute__((weak_import));
 volatile MARBLE_SCANOUT *mailbox;
 MarbleScanoutLayout layout;
 MarbleScanoutOwnership ownership;
@@ -301,10 +303,16 @@ IOReturn scanoutFlip(uint32_t slot) {
 // Called with scanoutLock held, after the DCS sleep-in completes.
 void parkScanout() {
     if (!scanoutDsi || savedTiming || (scanoutMdp[kActiveInterface] & 6u) != 2u ||
-        (scanoutDsi[kDsiControl] & 3u) != 3u ||
-        (scanoutMdp[0x16018 / 4] & mailbox->flush_mask)) return;
+        (scanoutDsi[kDsiControl] & 3u) != 3u) return;
+    __atomic_store_n(&scanoutParked, 1u, __ATOMIC_RELEASE);
+    // Drain any in-flight direct-scanout flush before stopping the timing engine.
+    for (unsigned ms = 0; ms < 25 && (scanoutMdp[0x16018 / 4] & mailbox->flush_mask); ++ms)
+        IOSleep(1);
     const uint32_t timing = scanoutMdp[kTimingEngine];
-    if (!timing) return;
+    if (!timing) {
+        __atomic_store_n(&scanoutParked, 0u, __ATOMIC_RELEASE);
+        return;
+    }
     scanoutMdp[kTimingEngine] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
     // The existing panel modes run at 60/90/120 Hz. Drain the current frame
@@ -316,19 +324,21 @@ void parkScanout() {
     ++marble_scanout_idle_stats[0];
 }
 
-void resumeScanout() {
-    if (!savedTiming) return;
+bool resumeScanout() {
+    if (!savedTiming) return false;
     scanoutDsi[kDsiControl] = scanoutDsi[kDsiControl] | kDsiVideoEngine;
     __asm__ volatile("dsb sy" ::: "memory");
     scanoutMdp[kTimingEngine] = savedTiming;
     __asm__ volatile("dsb sy" ::: "memory");
     savedTiming = 0;
+    __atomic_store_n(&scanoutParked, 0u, __ATOMIC_RELEASE);
     ++marble_scanout_idle_stats[1];
     if (hasDeferredFlip) {
         const IOReturn status = scanoutFlip(deferredSlot);
         if (status) ++marble_scanout_idle_stats[3];
         hasDeferredFlip = false;
     }
+    return true;
 }
 
 IOReturn flip(uint32_t slot, uint64_t timeoutNs=100000000) {
@@ -346,6 +356,9 @@ IOReturn flip(uint32_t slot, uint64_t timeoutNs=100000000) {
     } while (ns<timeoutNs);
     return kIOReturnTimeout;
 }
+}
+extern "C" bool native_gop_scanout_is_parked(void) {
+    return __atomic_load_n(&scanoutParked, __ATOMIC_ACQUIRE) != 0;
 }
 extern "C" bool native_gop_scanout_active(void) {
     if (!ready) return false;
@@ -367,11 +380,13 @@ static IOReturn panelControl(uint32_t operation,uint32_t value) {
         return result;
     }
     const bool panelPower = operation == MARBLE_PANEL_POWER;
-    if (panelPower && value) resumeScanout();
+    bool resumed = false;
+    if (panelPower && value) resumed = resumeScanout();
     mailbox->reserved[0]=value;
     const IOReturn result=flip(operation,operation==MARBLE_PANEL_REFRESH?1000000000:500000000);
     if (!result && panelPower && !value) parkScanout();
     IOLockUnlock(scanoutLock);
+    if (resumed && &native_legacy_direct_resumed) native_legacy_direct_resumed();
     return result;
 }
 extern "C" IOReturn native_marble_panel_set_brightness(uint32_t value) {
