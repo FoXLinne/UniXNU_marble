@@ -24,6 +24,25 @@ DARWIN_BOOT_ARGS_LIMIT = 1023  # DarwinBoot reserves 1024 bytes including the te
 DEFAULT_DISABLED_JOBS = 'com.apple.CommCenter,com.apple.locationd'
 
 
+def runtime_hashes(addon):
+    """Identify deployed artifacts even when local builds share the same Git commit."""
+    from build_ios18_native_metal import unpack_addon
+    names = {
+        'addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal',
+        'addons/NativeAdrenoMetal.bundle/MarblePhoneUI.dylib',
+        'addons/NativeAdrenoMetal.bundle/air-cache.nmpack',
+        'haptics-hal/MarbleHaptics.driver/MarbleHaptics',
+        'firmware/qcom/sm7475/marble/vpu20_4v.mbn',
+    }
+    result = {}
+    for name, _, contents in unpack_addon(addon):
+        if name in names:
+            if name in result:
+                raise ValueError(f'Duplicate runtime file: {name}')
+            result[name] = hashlib.sha256(contents).hexdigest()
+    return result
+
+
 def merge_kernel_args(base, additions):
     tokens = base.split()
     for value in additions:
@@ -108,6 +127,7 @@ def main():
     parser.add_argument('--wifi-firmware', type=Path, help='WCN6855 firmware matching profiles/wifi-wcn6855-hw21.json')
     parser.add_argument('--bluetooth-runtime', type=Path, help='Signed BlueTool and launchd cache built from the baseline addon')
     parser.add_argument('--bluetooth-firmware', type=Path, help='Stock marble Bluetooth firmware matching firmware/bluetooth/manifest.json')
+    parser.add_argument('--video-firmware', type=Path, help='Directory containing stock marble vpu20_4v.mbn firmware')
     parser.add_argument('--kernel', type=Path, help='New fileset kernel built from the current device sources')
     parser.add_argument('--firmware-binaries', type=Path, help='Built MarbleBoot AARCH64 applications for this candidate')
     parser.add_argument('--baseline', type=Path,
@@ -175,7 +195,7 @@ def main():
         raise ValueError('Kernel differs from the current prelink report')
     inherit_addon = candidate is not None and not any((
         args.gpu_addon, args.appsync_runtime, args.wifi_runtime, args.haptics_runtime,
-        args.wifi_firmware, args.bluetooth_firmware,
+        args.wifi_firmware, args.bluetooth_firmware, args.video_firmware,
     ))
     if inherit_addon:
         addon = args.baseline / 'stage/EFI/UniXNU/Payloads/kernel.macho.gpuaddon'
@@ -258,6 +278,14 @@ def main():
         subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
                         addon, wifi_addon, prefix, args.wifi_firmware.resolve()], check=True)
         addon = wifi_addon
+    if args.video_firmware:
+        vfw = args.video_firmware.resolve()
+        if not (vfw / 'vpu20_4v.mbn').is_file():
+            raise ValueError('Video firmware directory missing vpu20_4v.mbn: ' + str(vfw))
+        video_addon = out / 'video-firmware.gpuaddon'
+        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
+                        addon, video_addon, 'firmware/qcom/sm7475/marble', vfw], check=True)
+        addon = video_addon
     bluetooth_firmware = None
     if args.bluetooth_firmware:
         manifest = DEVICE / 'firmware/bluetooth/manifest.json'
@@ -375,6 +403,10 @@ def main():
     for name in ['kernel.macho.adt', 'kernel.macho.trustcache']:
         template = args.baseline if candidate else root / 'boot'
         shutil.copyfile(template / 'stage/EFI/UniXNU/Payloads' / name, payloads / name)
+    runtime = runtime_hashes(addon)
+    expected = gpu.get('bundle_executable_sha256')
+    if expected and runtime.get('addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal') != expected:
+        raise ValueError('NativeMetal executable differs from the signed build manifest')
     shutil.copyfile(addon, payloads / 'kernel.macho.gpuaddon')
     # Preserve each original trust module and append the owner-built GPU module.
     trust_path = payloads / 'kernel.macho.trustcache'
@@ -546,6 +578,7 @@ def main():
             native_size=layout['compositor_size'], artwork_scale=args.display_scale,
             display_layout_target=layout, boot_args=boot_args,
             gpu_addon_sha256=hashlib.sha256(addon.read_bytes()).hexdigest(), gpu_sources=gpu['sources'],
+            runtime_sha256=runtime,
             owner_trust_cache_sha256=gpu['trust_cache_sha256'],
             appsync_runtime=str(args.appsync_runtime.resolve()) if appsync else None,
             wifi_firmware=wifi_firmware,

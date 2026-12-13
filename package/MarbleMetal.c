@@ -12,6 +12,7 @@
 #include <pexpert/pexpert.h>
 int native_marble_metal_prepare(proc_t, user_addr_t);
 extern void native_marble_bluetooth_addon_ready(void);
+extern void native_marble_video_start(void) __attribute__((weak_import));
 volatile int marble_addon_install_result;
 boolean_t native_marble_haptics_vnode(vfs_context_t, vnode_t, struct componentname *);
 boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, struct componentname *component)
@@ -455,5 +456,6 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             marble_haptics_overlay_stage[1], marble_haptics_overlay_status[1]);
         if (marble_haptics_overlay_status[1]) return marble_haptics_overlay_status[1];
     }
+    if (native_marble_video_start) native_marble_video_start();
     return native_gpu_addon3_status;
 }

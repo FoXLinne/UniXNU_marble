@@ -72,6 +72,8 @@ def main():
     smmu_src = DEVICE / 'ios18/sources/ArmSmmu4K'
     pm4_src = DEVICE / 'ios18/sources/AdrenoPM4'
     fw_src = DEVICE / 'ios18/sources/AdrenoFirmware'
+    iris_src = DEVICE / 'ios18/sources/QcomIris'
+    iris_linux = iris_src / 'deps/linux/drivers/media/platform/qcom/iris'
 
     gpu_out = out / 'marble-gpu'
     gpu_out.mkdir(exist_ok=True)
@@ -102,6 +104,7 @@ def main():
     gpu_sources = [
         DEVICE / 'package/MarbleAdreno.cpp',
         DEVICE / 'package/MarbleGpu.cpp',
+        DEVICE / 'package/MarbleGmu.cpp',
         *[adreno_src / ('NativeAdreno' + name + '.cpp') for name in (
             'Memory', 'Pool', 'Cpu', 'SmmuMemory', 'SmmuContext', 'Vm', 'GpuContext',
             'Ring', 'CpInit', 'Pwrup', 'Preempt', 'Submit', 'UserClient', 'Publish',
@@ -155,14 +158,41 @@ def main():
         DEVICE / 'package/MarbleMetal.c',
         DEVICE / 'package/MarbleAppPublication.c',
         DEVICE / 'package/MarbleUiPolicy.c',
+        DEVICE / 'package/MarbleCpu.cpp',
+        DEVICE / 'package/MarbleAudio.cpp',
+        DEVICE / 'package/MarbleButtons.cpp',
         DEVICE / 'package/MarbleScanout.cpp',
         DEVICE / 'package/MarbleBacklight.cpp',
         DEVICE / 'package/MarbleUsb.cpp',
         DEVICE / 'package/KeyStoreEvents.cpp',
         DEVICE / 'package/RootWatchdogPolicy.c',
         DEVICE / 'ios18/sources/GopFramebuffer/NativeLegacyDisplay.cpp',
+        DEVICE / 'package/MarbleVideoCc.c',
+        DEVICE / 'package/MarbleAppsSmmu.c',
+        DEVICE / 'package/MarbleVideoFirmware.c',
+        DEVICE / 'package/MarbleVideo.cpp',
+        DEVICE / 'package/MarbleVideoToolbox.cpp',
+        iris_linux / 'iris_vpu_buffer.c',
+        iris_src / 'src/IrisBuffers.c',
+        iris_src / 'src/IrisCore.c',
+        iris_src / 'src/IrisHfi.c',
+        iris_src / 'src/IrisIova.c',
+        iris_src / 'src/IrisMmu.c',
+        iris_src / 'src/IrisSession.c',
+        iris_src / 'src/IrisSystem.c',
+        iris_src / 'src/IrisVpu.c',
+        iris_src / 'kernel/IrisMedia.cpp',
+        iris_src / 'kernel/VtHost.cpp',
+        iris_src / 'kernel/VtParavirt.cpp',
     ]
-    late_boot_sources = {'MarbleBacklight.cpp', 'MarbleUsb.cpp', 'NativeLegacyDisplay.cpp'}
+    boot_flags += [
+        '-I', str(smmu_src),
+        '-I', str(iris_src / 'include'),
+        '-I', str(iris_src / 'shim'),
+        '-I', str(iris_src / 'kernel'),
+        '-I', str(iris_linux),
+    ]
+    late_boot_sources = {'MarbleBacklight.cpp', 'MarbleUsb.cpp', 'NativeLegacyDisplay.cpp', 'VtParavirt.cpp'}
     updated_boot_objs = list(bt_objs)
     with (boot_out / 'compile.log').open('w') as log:
         for src in boot_sources:
