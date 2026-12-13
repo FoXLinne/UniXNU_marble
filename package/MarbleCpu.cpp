@@ -5,6 +5,7 @@
 #include <arm/machine_routines.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
+#include <pexpert/pexpert.h>
 #include "MarbleCpuIdlePolicy.h"
 
 extern "C" {
@@ -21,25 +22,35 @@ extern "C" { volatile uint32_t marble_cpu_l3[4]; }
 static MarbleCpuIdlePolicy idlePolicy;
 static IOMemoryMap *frequencyMap, *voteMemoryMap;
 static volatile uint32_t *frequencyRegisters, *voteRegisters;
-static unsigned minimumState[3], peakState[3], screenOffState[3], configuredDomains;
-static unsigned l3Minimum, l3Maximum;
+static unsigned minimumState[3], lowState[3], midState[3], peakState[3], screenOffState[3], configuredDomains;
+static unsigned l3Minimum, l3MidState, l3Maximum, l3CurrentState;
 static unsigned voteLock, votesReady;
-static bool displayOn = true, l3Low = false;
+static bool displayOn = true, l3Low = false, dvfsEnabled = true;
 static bool l3Available = false;
 static uint64_t idleSince[8], idleElapsed[8];
 static uint64_t l3SampleTicks, l3LastSample, l3PreviousIdle[8];
+static uint64_t dvfsSampleTicks, dvfsLastSample, dvfsPreviousIdle[8];
 static MarbleL3IdlePolicy l3Policy;
+static MarbleCpuDvfsPolicy dvfsPolicy;
 extern "C" {
 volatile uint32_t marble_cpu_screen_budget[8];
 volatile uint64_t marble_cpu_idle_power[24], marble_cpu_l3_power[8];
 }
 extern "C" void native_marble_system_sleep_configure(void);
 
+static unsigned activeStateForDomain(unsigned domain)
+{
+    if (!displayOn) return screenOffState[domain];
+    if (!dvfsEnabled) return peakState[domain];
+    const uint8_t tier = dvfsPolicy.tier(domain);
+    return tier == 0 ? lowState[domain] : tier == 1 ? midState[domain] : peakState[domain];
+}
+
 static void voteForDomain(unsigned domain)
 {
     if (!(configuredDomains & (1u << domain))) return;
     unsigned state = minimumState[domain];
-    if (idlePolicy.active(domain)) state = displayOn ? peakState[domain] : screenOffState[domain];
+    if (idlePolicy.active(domain)) state = activeStateForDomain(domain);
     uint64_t before, after;
     __asm__ volatile("mrs %0,cntpct_el0" : "=r"(before));
     voteRegisters[0x804 / 4 + domain] = state;
@@ -62,15 +73,68 @@ static uint64_t counterTicks()
 }
 
 // The caller holds voteLock with local interrupts masked.
+static void setL3State(unsigned state, bool isLow)
+{
+    if (!l3Available || l3CurrentState == state) return;
+    frequencyRegisters[0x90 / 4] = state;
+    __asm__ volatile("dsb sy" ::: "memory");
+    l3CurrentState = state;
+    l3Low = isLow;
+    ++marble_cpu_l3_power[isLow ? 2 : 3];
+    marble_cpu_l3_power[4] = frequencyRegisters[0x90 / 4];
+    marble_cpu_l3_power[5] = isLow;
+}
+
 static void setL3(bool low)
 {
-    if (!l3Available || l3Low == low) return;
-    frequencyRegisters[0x90 / 4] = low ? l3Minimum : l3Maximum;
-    __asm__ volatile("dsb sy" ::: "memory");
-    l3Low = low;
-    ++marble_cpu_l3_power[low ? 2 : 3];
-    marble_cpu_l3_power[4] = frequencyRegisters[0x90 / 4];
-    marble_cpu_l3_power[5] = low;
+    setL3State(low ? l3Minimum : l3Maximum, low);
+}
+
+// Sample per-domain utilization every ~16 ms while the display is on and scale
+// active EPSS states across low/mid/peak without extra timers.
+static void updateActiveDvfs(uint64_t now)
+{
+    if (!displayOn || !dvfsEnabled) return;
+    if (idlePolicy.allIdle()) {
+        if (l3Available) setL3State(l3Minimum, true);
+        return;
+    }
+    if (dvfsLastSample && now > dvfsLastSample && now - dvfsLastSample < dvfsSampleTicks) {
+        if (l3Available && l3CurrentState == l3Minimum) {
+            setL3State(dvfsPolicy.l3Mid() ? l3MidState : l3Maximum, dvfsPolicy.l3Mid());
+        }
+        return;
+    }
+    unsigned domainBusiest[3] = {};
+    unsigned overallBusiest = 0;
+    const uint64_t span = (dvfsLastSample && now > dvfsLastSample) ? (now - dvfsLastSample) : 0;
+    for (unsigned cpu = 0; cpu < 8; ++cpu) {
+        if (!idlePolicy.owns(cpu)) continue;
+        const uint64_t elapsed = idleElapsed[cpu] + (idleSince[cpu] ? now - idleSince[cpu] : 0);
+        if (span) {
+            const uint64_t delta = elapsed >= dvfsPreviousIdle[cpu] ? (elapsed - dvfsPreviousIdle[cpu]) : 0;
+            const unsigned busy = delta >= span ? 0 : unsigned((span - delta) * 100 / span);
+            const unsigned dom = idlePolicy.domain(cpu);
+            if (busy > domainBusiest[dom]) domainBusiest[dom] = busy;
+            if (busy > overallBusiest) overallBusiest = busy;
+        }
+        dvfsPreviousIdle[cpu] = elapsed;
+    }
+    if (span) {
+        for (unsigned d = 0; d < 3; ++d) {
+            if (dvfsPolicy.updateDomain(d, domainBusiest[d]) && idlePolicy.active(d)) {
+                voteForDomain(d);
+            }
+        }
+        if (l3Available) {
+            (void)dvfsPolicy.updateActiveL3(overallBusiest);
+            const unsigned targetL3 = dvfsPolicy.l3Mid() ? l3MidState : l3Maximum;
+            setL3State(targetL3, dvfsPolicy.l3Mid());
+        }
+    } else if (l3Available && l3CurrentState == l3Minimum) {
+        setL3State(l3Maximum, false);
+    }
+    dvfsLastSample = now;
 }
 
 // Existing CPU idle transitions carry the workload signal. The last idle
@@ -118,7 +182,10 @@ extern "C" void native_marble_cpu_idle(unsigned physical, bool entering)
         ++marble_cpu_idle_power[(entering ? 11 : 14) + domain];
     }
     marble_cpu_idle_power[2 + domain] = idlePolicy.active(domain);
-    if (entering == wasActive) updateIdleL3(now);
+    if (entering == wasActive) {
+        if (displayOn) updateActiveDvfs(now);
+        else updateIdleL3(now);
+    }
     __atomic_store_n(&voteLock, 0u, __ATOMIC_RELEASE);
     ml_set_interrupts_enabled(interrupts);
 }
@@ -134,8 +201,13 @@ extern "C" void native_marble_cpu_display_power(bool on)
         displayOn = on;
         marble_cpu_screen_budget[0] = on;
         l3LastSample = 0;
-        if (on) setL3(l3Policy.update(true, 0));
-        else updateIdleL3(counterTicks());
+        dvfsLastSample = 0;
+        if (on) {
+            dvfsPolicy.reset(2);
+            setL3(l3Policy.update(true, 0));
+        } else {
+            updateIdleL3(counterTicks());
+        }
         for (unsigned domain = 0; domain < 3; ++domain) {
             voteForDomain(domain);
             marble_cpu_screen_budget[4 + domain] = marble_cpu_idle_power[17 + domain];
@@ -207,6 +279,19 @@ extern "C" void native_marble_cpu_start(void) {
             IOLog("MarbleCPU: domain=%u has no normal operating point\n",domain);
             continue;
         }
+        const unsigned lowTarget = best * 38 / 100;
+        const unsigned midTarget = best * 72 / 100;
+        unsigned lowFreq = 0, lowIdx = floorState, midFreq = 0, midIdx = selected;
+        last = 0;
+        for (unsigned index = 0; index < 40; ++index) {
+            uint32_t row = registers[0x100 / 4 + index];
+            unsigned frequency = row >> 30 ? (row & 255) * 19200 : 300000;
+            if (index && frequency == last) break;
+            last = frequency;
+            if (((row >> 16) & 7) != lutCoreCount) continue;
+            if (frequency <= lowTarget && frequency > lowFreq) { lowFreq = frequency; lowIdx = index; }
+            if (frequency <= midTarget && frequency > midFreq) { midFreq = frequency; midIdx = index; }
+        }
         // Match the EPSS driver's paired PDMEM and performance-state votes.
         pdmem[0x804 / 4 + domain] = selected;
         registers[0x320 / 4] = selected;
@@ -215,6 +300,8 @@ extern "C" void native_marble_cpu_start(void) {
         domainState[domain] = registers[0x320 / 4];
         configuredDomains |= 1u << domain;
         minimumState[domain] = floorState;
+        lowState[domain] = lowIdx;
+        midState[domain] = midIdx;
         peakState[domain] = selected;
         screenOffState[domain] = offFrequency ? offState : floorState;
         marble_cpu_screen_budget[1 + domain] = screenOffState[domain];
@@ -222,8 +309,8 @@ extern "C" void native_marble_cpu_start(void) {
         marble_cpu_idle_power[5 + domain] = floorState;
         marble_cpu_idle_power[8 + domain] = selected;
         marble_cpu_idle_power[17 + domain] = domainState[domain];
-        IOLog("MarbleCPU: domain=%u state=%u->%u frequency_khz=%u readback=%u\n",
-            domain, previous, selected, best, registers[0x320 / 4]);
+        IOLog("MarbleCPU: domain=%u state=%u->%u frequency_khz=%u low=%u(%u) mid=%u(%u) readback=%u\n",
+            domain, previous, selected, best, lowIdx, lowFreq, midIdx, midFreq, registers[0x320 / 4]);
     }
     // marble-s-oss dcvs_epss.c: the L3 LUT starts at 0x100 and the
     // shared vote is at 0x90 in the same EPSS block as the CPU domains.
@@ -237,7 +324,19 @@ extern "C" void native_marble_cpu_start(void) {
         if (frequency && frequency < l3Floor) { l3Floor = frequency; l3Minimum = index; }
     }
     l3Maximum = l3Index;
+    l3MidState = l3Minimum;
+    unsigned l3MidFreq = 0;
+    l3Previous = 0;
+    const unsigned l3MidTarget = l3Frequency / 2;
+    for (unsigned index = 0; index < 40; ++index) {
+        const uint32_t row = base[0x100 / 4 + index];
+        const unsigned frequency = row >> 30 ? (row & 255) * 19200 : 300000;
+        if (index && frequency == l3Previous) break;
+        l3Previous = frequency;
+        if (frequency <= l3MidTarget && frequency > l3MidFreq) { l3MidFreq = frequency; l3MidState = index; }
+    }
     l3Available = l3Frequency && l3Floor != UINT32_MAX;
+    l3CurrentState = l3Maximum;
     marble_cpu_l3_power[0] = l3Available ? l3Floor : 0;
     marble_cpu_l3_power[1] = l3Frequency;
     marble_cpu_l3[0]=base[0x90/4];
@@ -260,9 +359,16 @@ extern "C" void native_marble_cpu_start(void) {
     frequencyRegisters = base;
     voteRegisters = pdmem;
     marble_cpu_idle_power[0] = marble_cpu_screen_budget[0] = 1;
+    unsigned dvfsArg = 1;
+    PE_parse_boot_argn("marble-cpu-dvfs", &dvfsArg, sizeof(dvfsArg));
+    dvfsEnabled = dvfsArg != 0;
+    dvfsPolicy.reset(2);
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     l3SampleTicks = frequency * 64 / 1000;
+    dvfsSampleTicks = frequency * 16 / 1000;
+    IOLog("MarbleCPU: bright-screen DVFS=%u sample_ticks=%llu l3_mid=%u\n",
+        dvfsEnabled ? 1u : 0u, dvfsSampleTicks, l3MidState);
     __atomic_store_n(&votesReady, 1u, __ATOMIC_RELEASE);
     native_marble_system_sleep_configure();
 }

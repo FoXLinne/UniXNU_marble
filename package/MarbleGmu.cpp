@@ -13,6 +13,7 @@
 #include "MarbleGpu.h"
 #include "MarbleGpuIdlePolicy.h"
 #include <kern/clock.h>
+#include <pexpert/pexpert.h>
 
 extern "C" const uint8_t marble_gmu_firmware[];
 extern "C" const uint64_t marble_gmu_firmware_size;
@@ -406,6 +407,8 @@ struct Gmu {
 };
 Gmu *device;
 bool ready;
+bool activeIdleEnabled = true;
+uint64_t lastActiveSubmitUs;
 MarbleGpuIdlePolicy idlePolicy;
 uint64_t runtimeMicros() {
     clock_sec_t seconds=0;clock_usec_t micros=0;
@@ -419,13 +422,20 @@ uint64_t runtimeMicros() {
 extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pending) {
     if (!native_marble_gmu_ready() || !device) return kIOReturnNotReady;
     // Treat an unpublished backlight as lit. Only a confirmed physical
-    // blank may lower the vote, including during early compositor startup.
+    // blank or an on-screen quiet gap (>=150 ms with zero pending jobs) may
+    // lower the vote; every submission restores 580 MHz + DDR BW 11 inline.
     const bool panelOn = __atomic_load_n(&marble_backlight_stats[0], __ATOMIC_ACQUIRE) != 3 ||
         __atomic_load_n(&marble_backlight_stats[7], __ATOMIC_ACQUIRE) != 0;
+    const uint64_t nowUs = runtimeMicros();
+    if (!mayIdle || pending) lastActiveSubmitUs = nowUs;
+    const bool screenIdle = activeIdleEnabled && panelOn && !pending &&
+        lastActiveSubmitUs != 0 && nowUs >= lastActiveSubmitUs &&
+        (nowUs - lastActiveSubmitUs) >= 100000ULL;
     marble_gpu_idle_power[0]=1;marble_gpu_idle_power[9]=panelOn;
     marble_gpu_idle_power[10]=pending;
-    const bool idle=mayIdle && !panelOn && !pending;
-    const int status=idlePolicy.change(idle,[](unsigned level,unsigned bandwidth)->int {
+    const bool idle=mayIdle && !pending && (!panelOn || screenIdle);
+    static const uint32_t kGpuHzTable[8]={0,220000000,285000000,324000000,364000000,439000000,515000000,580000000};
+    auto applyVote=[](unsigned level,unsigned bandwidth)->int {
         ++marble_gpu_idle_power[level==1?2:3];
         const uint64_t began=runtimeMicros();
         const uint32_t vote[]={1,level,bandwidth};uint32_t firmwareError=0;
@@ -439,10 +449,13 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
         else {
             native_gpu_dcvs[1]=level;++native_gpu_dcvs[2];
             marble_gpu_idle_power[8]=bandwidth;
-            marble_gpu_idle_power[11]=level==1?220000000:580000000;
+            marble_gpu_idle_power[11]=level<8?kGpuHzTable[level]:580000000;
         }
         return result;
-    });
+    };
+    const int status=activeIdleEnabled
+        ? idlePolicy.updateActive(nowUs, panelOn, idle, pending, applyVote)
+        : idlePolicy.change(idle, applyVote);
     marble_gpu_idle_power[1]=idlePolicy.lowConfirmed();
     marble_gpu_idle_power[13]=idlePolicy.needsRestore();
     marble_gpu_idle_power[14]=idlePolicy.idleDisabled();
@@ -473,6 +486,10 @@ extern "C" void native_marble_gmu_stop(void) {
 extern "C" int native_marble_gmu_load(void) {
     // Context tables and firmware buffers remain mapped while the GMU owns them.
     if (device) return -16;
+    unsigned activeIdleArg = 1;
+    PE_parse_boot_argn("marble-gpu-active-idle", &activeIdleArg, sizeof(activeIdleArg));
+    activeIdleEnabled = activeIdleArg != 0;
+    lastActiveSubmitUs = 0;
     device = new Gmu;
     int status = device ? device->start() : -12;
     __atomic_store_n(&ready, status == 0, __ATOMIC_RELEASE);

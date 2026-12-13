@@ -57,3 +57,74 @@ public:
     }
     unsigned quietSamples() const { return quiet_; }
 };
+
+// Per-domain bright-screen 3-tier EPSS governor (0=low ~45%, 1=mid ~75%, 2=peak 100%).
+// Instant step-up under load avoids 120 Hz frame drops; 4-sample (~64 ms) hysteresis
+// prevents oscillation while cutting V^2*f heat on idle and moderate workloads.
+class MarbleCpuDvfsPolicy {
+    uint8_t tier_[3] = {2, 2, 2};
+    uint8_t quiet_[3] = {};
+    uint8_t l3Quiet_ = 0;
+    bool l3Mid_ = false;
+public:
+    void reset(uint8_t tier = 2)
+    {
+        const uint8_t clamped = tier > 2 ? 2 : tier;
+        for (unsigned d = 0; d < 3; ++d) {
+            tier_[d] = clamped;
+            quiet_[d] = 0;
+        }
+        l3Quiet_ = 0;
+        l3Mid_ = false;
+    }
+
+    uint8_t tier(unsigned domain) const { return domain < 3 ? tier_[domain] : 2; }
+    bool l3Mid() const { return l3Mid_; }
+    bool anyElevated() const { return tier_[0] > 0 || tier_[1] > 0 || tier_[2] > 0; }
+
+    bool updateDomain(unsigned domain, unsigned busiest)
+    {
+        if (domain >= 3) return false;
+        const uint8_t prev = tier_[domain];
+        if (busiest >= 60) {
+            tier_[domain] = 2;
+            quiet_[domain] = 0;
+        } else if (busiest >= 30) {
+            if (tier_[domain] < 1) {
+                tier_[domain] = 1;
+                quiet_[domain] = 0;
+            } else if (tier_[domain] == 2) {
+                if (busiest < 45) {
+                    if (++quiet_[domain] >= 4) { tier_[domain] = 1; quiet_[domain] = 0; }
+                } else {
+                    quiet_[domain] = 0;
+                }
+            } else {
+                quiet_[domain] = 0;
+            }
+        } else {
+            if (tier_[domain] == 2) {
+                if (++quiet_[domain] >= 4) { tier_[domain] = 1; quiet_[domain] = 0; }
+            } else if (tier_[domain] == 1 && busiest < 20) {
+                if (++quiet_[domain] >= 4) { tier_[domain] = 0; quiet_[domain] = 0; }
+            } else {
+                quiet_[domain] = 0;
+            }
+        }
+        return tier_[domain] != prev;
+    }
+
+    bool updateActiveL3(unsigned maxBusiest)
+    {
+        const bool prev = l3Mid_;
+        if (anyElevated() || maxBusiest >= 30) {
+            l3Quiet_ = 0;
+            l3Mid_ = false;
+        } else if (maxBusiest >= 20) {
+            l3Quiet_ = 0;
+        } else if (l3Quiet_ < 4 && ++l3Quiet_ == 4) {
+            l3Mid_ = true;
+        }
+        return l3Mid_ != prev;
+    }
+};
