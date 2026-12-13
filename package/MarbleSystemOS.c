@@ -32,7 +32,12 @@ extern volatile int native_bindfs_boot_mount;
 __attribute__((used)) const unsigned int native_ios18_ce_page_shift = 14;
 int native_marble_prepare_systemos(proc_t, user_addr_t, user_addr_t *);
 int native_marble_bindfs_allowed(void);
+void native_marble_storage_register_data(mount_t);
+void native_marble_storage_getattr(mount_t, struct vfs_attr *, vfs_context_t);
 static int bootBindMount;
+static mount_t marble_capacity_data_mount;
+/* calls, aliases, errors, raw system bytes, Data total/available, exposed total, Data free. */
+__attribute__((used)) volatile uint64_t marble_storage_capacity[8];
 
 struct marble_ui_exit {
     uint32_t pid, reason_namespace;
@@ -263,6 +268,105 @@ static void publishSystemApps(proc_t process, user_addr_t scratch, vnode_t stage
     printf("MarbleApps: sealed Applications union status=%d visible=%x fs=%s\n", error, marble_app_union_visible, app_fs);
 }
 
+void native_marble_storage_register_data(mount_t data)
+{
+    if (!data) return;
+    mount_t empty = NULL;
+    mount_ref(data, 0);
+    if (!__atomic_compare_exchange_n(&marble_capacity_data_mount, &empty, data, 0,
+                                     __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        mount_drop(data, 0);
+        return;
+    }
+    vfs_setmntsystemdata(data);
+}
+
+void native_marble_storage_getattr(mount_t mp, struct vfs_attr *result, vfs_context_t ctx)
+{
+    mount_t data = __atomic_load_n(&marble_capacity_data_mount, __ATOMIC_ACQUIRE);
+    if (!data || !mp || mp == data || !result) return;
+    const uint64_t space_bits = VFSATTR_f_bsize | VFSATTR_f_blocks | VFSATTR_f_bfree |
+        VFSATTR_f_bavail | VFSATTR_f_quota | VFSATTR_f_reserved;
+    if (!(result->f_active & space_bits)) return;
+    int system = (mp->mnt_flag & MNT_ROOTFS) != 0;
+    if (!system && (mp->mnt_flag & MNT_UNION) && mp->mnt_vnodecovered != NULLVP) {
+        vnode_t lower = mp->mnt_vnodecovered;
+        system = (lower->v_flag & VROOT) && (lower->v_mount->mnt_flag & MNT_ROOTFS);
+    }
+    if (!system) return;
+    __atomic_fetch_add(&marble_storage_capacity[0], 1, __ATOMIC_RELAXED);
+
+    /* Preserve the root volume's own used blocks (ATTR_VOL_SPACEUSED / TotalSystemCapacity)
+     * while aliasing container-level capacity and free space from the Data volume. */
+    uint64_t orig_bsize = VFSATTR_IS_SUPPORTED(result, f_bsize)
+        ? (uint64_t)result->f_bsize : (uint64_t)mp->mnt_vfsstat.f_bsize;
+    int has_orig_used = 0;
+    uint64_t orig_used_blocks = 0;
+    if (VFSATTR_IS_ACTIVE(result, f_bused)) {
+        if (VFSATTR_IS_SUPPORTED(result, f_bused)) {
+            has_orig_used = 1;
+            orig_used_blocks = result->f_bused;
+        } else if (VFSATTR_IS_SUPPORTED(result, f_blocks) && VFSATTR_IS_SUPPORTED(result, f_bfree) &&
+                   result->f_blocks >= result->f_bfree) {
+            has_orig_used = 1;
+            orig_used_blocks = result->f_blocks - result->f_bfree;
+        }
+    }
+
+    struct vfs_attr actual;
+    VFSATTR_INIT(&actual);
+    actual.f_active = space_bits;
+    if (vfs_busy(data, LK_NOWAIT)) {
+        __atomic_fetch_add(&marble_storage_capacity[2], 1, __ATOMIC_RELAXED);
+        return;
+    }
+    const int error = vfs_getattr(data, &actual, ctx);
+    vfs_unbusy(data);
+    if (error || !VFSATTR_IS_SUPPORTED(&actual, f_bsize) ||
+        !VFSATTR_IS_SUPPORTED(&actual, f_blocks) || !VFSATTR_IS_SUPPORTED(&actual, f_bfree) ||
+        !VFSATTR_IS_SUPPORTED(&actual, f_bavail) || !actual.f_bsize ||
+        actual.f_bfree > actual.f_blocks || actual.f_bavail > actual.f_bfree) {
+        __atomic_fetch_add(&marble_storage_capacity[2], 1, __ATOMIC_RELAXED);
+        return;
+    }
+
+    uint64_t raw = (uint64_t)mp->mnt_vfsstat.f_bsize * mp->mnt_vfsstat.f_blocks;
+    if (VFSATTR_IS_SUPPORTED(result, f_bsize) && VFSATTR_IS_SUPPORTED(result, f_blocks))
+        raw = (uint64_t)result->f_bsize * result->f_blocks;
+    const uint64_t data_bsize = (uint64_t)actual.f_bsize;
+    marble_storage_capacity[3] = raw;
+    marble_storage_capacity[4] = data_bsize * actual.f_blocks;
+    marble_storage_capacity[5] = data_bsize * actual.f_bavail;
+    marble_storage_capacity[7] = data_bsize * actual.f_bfree;
+#define MARBLE_COPY_CAPACITY(field) do { \
+    if (VFSATTR_IS_ACTIVE(result, field)) { \
+        if (VFSATTR_IS_SUPPORTED(&actual, field)) VFSATTR_RETURN(result, field, actual.field); \
+        else result->f_supported &= ~VFSATTR_ ## field; \
+    } \
+} while (0)
+    MARBLE_COPY_CAPACITY(f_bsize);
+    MARBLE_COPY_CAPACITY(f_blocks);
+    MARBLE_COPY_CAPACITY(f_bfree);
+    MARBLE_COPY_CAPACITY(f_bavail);
+    MARBLE_COPY_CAPACITY(f_quota);
+    MARBLE_COPY_CAPACITY(f_reserved);
+#undef MARBLE_COPY_CAPACITY
+    if (VFSATTR_IS_ACTIVE(result, f_bused)) {
+        if (has_orig_used && orig_bsize) {
+            uint64_t scaled = orig_bsize == data_bsize
+                ? orig_used_blocks : (orig_used_blocks * orig_bsize) / data_bsize;
+            VFSATTR_RETURN(result, f_bused, scaled);
+        } else {
+            result->f_supported &= ~VFSATTR_f_bused;
+        }
+    }
+    marble_storage_capacity[6] = data_bsize * actual.f_blocks;
+    if (__atomic_fetch_add(&marble_storage_capacity[1], 1, __ATOMIC_RELAXED) == 0)
+        printf("MarbleStorage: capacity system=%llu data=%llu avail=%llu free=%llu bytes\n",
+               (unsigned long long)raw, (unsigned long long)marble_storage_capacity[4],
+               (unsigned long long)marble_storage_capacity[5], (unsigned long long)marble_storage_capacity[7]);
+}
+
 static int prepareData(proc_t process, user_addr_t scratch, vnode_t *staged_root)
 {
     *staged_root = captureStagedAppsRoot();
@@ -297,6 +401,7 @@ static int prepareData(proc_t process, user_addr_t scratch, vnode_t *staged_root
     if (device_vnode) vnode_put(device_vnode);
     int accepted = actual == selected && !(vfs_flags(mounted) & MNT_RDONLY) &&
         !strcmp(vfs_statfs(mounted)->f_fstypename, "apfs");
+    if (accepted) native_marble_storage_register_data(mounted);
     vnode_put(data_root);
     return accepted ? 0 : EAUTH;
 }

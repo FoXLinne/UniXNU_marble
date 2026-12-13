@@ -104,6 +104,7 @@ def prepare(out, upstream, stack, profile):
         board_patches / 'haptics-device-access.patch',
         board_patches / 'marble-retained-sleep.patch',
         board_patches / 'webkit-gpu-page-size.patch',
+        board_patches / 'marble-storage-capacity.patch',
         common / 'xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch',
     ]
     for patch in patches:
