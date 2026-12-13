@@ -56,8 +56,14 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL gop={&mode};
 static UINT64 ticks;
 static UINT8 *fixtureMdp,*fixtureSmmu;
 static int holdFlush;
+static UINT32 lastDma, lastPayload, packets;
 static UINT64 TestCounter(void) {
   if(!holdFlush) *(volatile UINT32 *)(uintptr_t)0xae16018=0;
+  volatile UINT32 *dsi=(void *)0xae94000;
+  if(dsi[0x90/4]) {
+    lastDma=dsi[0x3c/4];lastPayload=dsi[0x17c/4];packets++;
+    dsi[0x90/4]=0;dsi[0x1d4/4]=1U<<16;
+  }
   ticks+=19200;
   return ticks;
 }
@@ -107,6 +113,18 @@ int main(void) {
   MarbleDisplayPrepare(&stage);assert(mDisplay->ready&&mdp[0x5014/4]==0xb8000000);
   holdFlush=1;MarbleDisplayPrepare(&stage);assert(!mDisplay->ready&&mDisplay->error==8);
   holdFlush=0;MarbleDisplayPrepare(&stage);assert(mDisplay->ready&&!mDisplay->error);
+  // Brightness changes during active video must use HS and restore the DMA mode.
+  volatile UINT32 *dsi=(void *)0xae94000;
+  const UINT32 lp=1U<<26;
+  dsi[4/4]=3;dsi[0x3c/4]=lp;dsi[0x28/4]=2400U<<16;dsi[0x2c/4]=2460U<<16;
+  assert(PanelBrightness(32)&&!(lastDma&lp)&&lastPayload==0xff200051U);
+  assert(PanelBrightness(1024)&&!(lastDma&lp)&&lastPayload==0xff000451U);
+  assert(dsi[0x3c/4]==lp&&dsi[0x100/4]==0);
+  assert(PanelPower(FALSE)&&mPanelAsleep&&(lastDma&lp));
+  UINT32 before=packets;
+  assert(PanelBrightness(512)&&packets==before);
+  assert(PanelPower(TRUE)&&!mPanelAsleep&&packets==before+3);
+  assert(PanelBrightness(128)&&!(lastDma&lp));
   free(first);free(second);return 0;
 }
 '''
@@ -125,4 +143,4 @@ with tempfile.TemporaryDirectory(prefix='marble-display-handoff-') as temporary:
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     '-I', str(ROOT / 'package'), str(program), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
-print('RootDisplay: KernelSeed relocation, SMMU and pipe restoration, present, timeout and recovery passed')
+print('RootDisplay: KernelSeed relocation, SMMU and pipe restoration, present, timeout, HS brightness and panel wake passed')
