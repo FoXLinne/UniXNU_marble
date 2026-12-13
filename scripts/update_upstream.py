@@ -194,12 +194,6 @@ def main():
         (DEVICE / 'source_origins.json').write_text(json.dumps(origins, ensure_ascii=False, indent=2) + '\n')
     report['sources'] = merged
     (OUTPUT / 'latest.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
-    current = json.loads((DEVICE / 'CURRENT.json').read_text())
-    current['updated_at'] = report['updated_at']
-    current['上游同步'] = dict(repositories=len(records), report='build/upstream/latest.json',
-                            sources=merged, status=('上游拉取完成，源码整合进行中' if args.fetch_only else
-                                    '源码冲突待处理' if any(x['conflicts'] for x in merged) else '最新提交整合完成'))
-    (DEVICE / 'CURRENT.json').write_text(json.dumps(current, ensure_ascii=False, indent=2) + '\n')
     print(f'Updated {len(records)} upstream repositories.', flush=True)
 
 

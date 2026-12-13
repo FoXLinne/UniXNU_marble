@@ -143,8 +143,15 @@ def main():
     parser.add_argument('--kernel-arg', action='append', default=[], help='Additional NAME=VALUE runtime setting')
     parser.add_argument('--skip-setup', action='store_true', help='Persist Setup completion before launchd starts')
     args = parser.parse_args()
-    candidate = (json.loads((args.baseline / 'temporary-boot.json').read_text())
-                 if args.baseline else None)
+    candidate = None
+    if args.baseline:
+        settings = args.baseline / 'board.json'
+        if settings.exists():
+            if not (args.kernel and args.gpu_addon and args.build_firmware):
+                parser.error('board.json requires --kernel, --gpu-addon and --build-firmware')
+        else:
+            settings = args.baseline / 'temporary-boot.json'
+        candidate = json.loads(settings.read_text())
     identity = tomllib.loads(OS_PROFILE.read_text())['ui_identity']
     if candidate:
         args.cpu_regs = ','.join(hex(value) for value in candidate['enabled_cpu_affinities'])

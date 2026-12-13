@@ -279,9 +279,11 @@ def read_message_buffer(memory, symbols, limit=None):
     return ordered.lstrip(b'\0'), info, header, ring
 
 
-def capture_log(channel, kernel, output):
-    symbols = kernel_symbols(kernel)
-    memory = RetainedKernel(channel, symbols)
+def capture_log(channel, kernel, output, *, memory=None, symbols=None):
+    if symbols is None:
+        symbols = kernel_symbols(kernel)
+    if memory is None:
+        memory = RetainedKernel(channel, symbols)
     log, info, _, _ = read_message_buffer(memory, symbols, limit=128 * 1024)
     if '_native_resident_panic_message' in symbols:
         panic = memory.read(symbols['_native_resident_panic_message'], 512).split(b'\0', 1)[0]
