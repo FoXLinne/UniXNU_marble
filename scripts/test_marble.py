@@ -48,6 +48,25 @@ class Packages(unittest.TestCase):
             marble.select('../current')
         self.assertEqual(len(list(self.final.iterdir())), 8)
 
+    @patch('marble.time.sleep')
+    @patch('marble.fastboot_devices', side_effect=[['a'], [], ['marble'], ['marble'], ['marble']])
+    @patch('marble.inspect', side_effect=['等待内核就绪', '等待界面', None])
+    def test_wait_for_live_kernel(self, inspect, devices, sleep):
+        slot = self.slot('new')
+        marble.point('last-boot', slot)
+        marble.check_boot(slot)
+        self.assertEqual(inspect.call_count, 3)
+        self.assertEqual(sleep.call_count, 4)
+
+    @patch('marble.fastboot_devices', return_value=['marble'])
+    @patch('marble.inspect', side_effect=SystemExit('UUID mismatch'))
+    def test_mismatch_stops_check(self, inspect, devices):
+        slot = self.slot('new')
+        marble.point('last-boot', slot)
+        with self.assertRaisesRegex(SystemExit, 'UUID mismatch'):
+            marble.check_boot(slot)
+        inspect.assert_called_once_with(slot)
+
     @patch('marble.subprocess.run')
     @patch('marble.subprocess.check_output')
     def test_temporary_boot(self, output, run):

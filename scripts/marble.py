@@ -48,12 +48,16 @@ def point(key, target):
 
 def status():
     print(CONFIG['device'], CONFIG['system'])
+    slots = {}
     for key in LINKS:
-        if key != 'current' and not (ROOT / key).is_symlink():
-            continue
-        slot = select(key)
+        if key == 'current' or (ROOT / key).is_symlink():
+            slots.setdefault(select(key), []).append(key)
+    for slot, keys in slots.items():
         report = json.loads((slot / REPORT).read_text())
-        print(f"{key:10} {slot.name}  {report.get('build', '')}  {report.get('result', '待验证')}")
+        print('/'.join(keys), slot.name, report.get('build', ''), report.get('result', '待验证'))
+    others = sorted(p.name for p in FINAL.iterdir() if p not in slots and (p / IMAGE).is_file())
+    if others:
+        print('其他候选', *others)
     print('镜像', (ROOT / 'current' / IMAGE).relative_to(WORKSPACE))
     print('内核', (ROOT / 'current' / CONFIG['kernel']).relative_to(WORKSPACE))
     print('进度', (DEVICE / CONFIG['notes']).relative_to(WORKSPACE))
@@ -184,6 +188,8 @@ def inspect(slot, log=False):
     kernel = slot / CONFIG['kernel']
     usb = RootUsb(timeout_ms=5000)
     try:
+        if not log and usb.command('getvar:kernel-ready') == 'pending':
+            return '等待内核就绪'
         symbols = kernel_symbols(kernel)
         memory = RetainedKernel(usb, symbols)
         verify_kernel(kernel, memory)
@@ -198,7 +204,7 @@ def inspect(slot, log=False):
         procs = capture_processes(memory, symbols, layout['proc'])
         names = {p['name'] for p in procs if p['state'] != 5}
         if not {'SpringBoard', 'backboardd'} <= names:
-            raise SystemExit('等待 SpringBoard 和 backboardd，稍后执行 ./marble check')
+            return '等待 SpringBoard 和 backboardd'
         result = 'SpringBoard 和 backboardd 已运行'
         print(slot.name, result)
         report = json.loads((slot / REPORT).read_text())
@@ -209,6 +215,25 @@ def inspect(slot, log=False):
         point('current', slot)
     finally:
         usb.close()
+
+
+def check_boot(slot):
+    link = ROOT / 'last-boot'
+    age = time.time() - link.lstat().st_mtime if link.is_symlink() else 75
+    deadline = time.monotonic() + max(0, 75 - max(0, age))
+    previous = None
+    while True:
+        message = '等待 RootStage 连接'
+        if fastboot_devices() == ['marble']:
+            message = inspect(slot)
+            if message is None:
+                return
+        if time.monotonic() >= deadline:
+            raise SystemExit(message + '，可用 ./marble log 排查启动情况')
+        if message != previous:
+            print(message, flush=True)
+            previous = message
+        time.sleep(2)
 
 
 def main():
@@ -232,7 +257,10 @@ def main():
         if args.action == 'boot':
             return boot(select(args.name))
         key = 'last-boot' if (ROOT / 'last-boot').is_symlink() else 'current'
-        inspect(select(key), args.action == 'log')
+        slot = select(key)
+        if args.action == 'log':
+            return inspect(slot, log=True)
+        check_boot(slot)
 
 
 if __name__ == '__main__':

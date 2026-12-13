@@ -10,7 +10,7 @@
 | `./marble build --only kernel` | 复用插件，重编译内核 |
 | `./marble build --only pack` | 复用内核与插件，重建 EFI、HAL 与蓝牙服务 |
 | `./marble boot latest` | 从 Fastboot 或 RootStage 临时启动新包。省略名称使用 `current`，指定名称可回退 |
-| `./marble check` | 通过 RootStage 核对运行内核的 UUID。SpringBoard 和 backboardd 运行后更新 `current` |
+| `./marble check` | 发送镜像后 75 秒内自动等待 RootStage 与内核就绪。运行内核 UUID 匹配且 SpringBoard 和 backboardd 运行时更新 `current` |
 | `./marble log` | 用最近启动的配套内核读取末尾 128 KiB 和 panic 文本，覆盖该候选的 `kernel.log` |
 
 每次打包均重建 EFI、音频与触觉 HAL、蓝牙用户态服务，随包携带视频固件。快速构建仅在源码版本匹配且工作区干净时复用编译结果。
