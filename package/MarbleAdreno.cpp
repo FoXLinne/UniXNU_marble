@@ -598,6 +598,10 @@ class CommandProcessor {
         if (!accelerator || !accelerator->init()) return kIOReturnNoMemory;
         accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
         accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
+        accelerator->setProperty("IOGLESBundleName", "AppleMetalGLRenderer");
+        accelerator->setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
+        accelerator->setProperty("IOGLESDefaultUseMetal", kOSBooleanTrue);
+        accelerator->setProperty("IOGLESMetalBundleName", "AppleMetalGLRenderer");
         accelerator->setProperty("NativeSandboxGrantProcess", "*");
         if (!accelerator->attach(IOService::getPlatform())) return kIOReturnNotAttached;
         native_marble_gpu_checkpoint(MarbleGpuRegister);

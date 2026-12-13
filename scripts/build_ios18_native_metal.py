@@ -414,6 +414,8 @@ def main():
         trust_cache=str(tc_out),
         trust_cache_sha256=sha(tc_out),
         bundle_executable_bytes=exe.stat().st_size,
+        bundle_executable_sha256=sha(exe),
+        frontend_source_sha256=sha(NM_REPO / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm'),
         seed_pack=seed_pack_info,
         cdhashes=dict(cdhash=bundle_cdhash, phone_ui_cdhash=phone_ui_cdhash),
         sources=dict(NativeMetal=nm_rev, Adreno740='fabdf173f4de125f4e5d09c961539658694e95f6'),
