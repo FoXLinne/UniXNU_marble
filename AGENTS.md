@@ -1,21 +1,7 @@
-# Agent instructions
+# marble 维护规则
 
-This repository owns marble board configuration, peripherals, firmware
-selection, partition layout, power policy, and packaging.
-
-Search UniXNU's `components.toml` and read existing implementations before
-adding a capability.
-
-Use the README for firmware and payload inputs. Run existing checks
-relevant to the change.
-
-## Marble 记录
-
-- `CURRENT.json` 记录各分支选用的基线和当前候选。切换源码、内核、插件、启动参数或镜像时，更新对应的版本、路径、摘要和真机结果。首次启动前标明待启动，启动后填写实际结果。
-- iOS 18 分支用 `docs/IOS18-PORT.md` 维护阶段状态。每项记录实现来源、最近一轮真机结果、已知故障和下一项工作。一次结果只保留一份摘要，原始证据用相对工作区路径引用。
-- 优先复用现有检查和设备命令。新增用例或探针用于定位具体故障或覆盖现有检查缺失的可复现问题。采集限于能决定下一步的日志、计数或故障现场。截图用于核对用户态界面，结合内核日志选取时机。
-- 临时产物放在工作区 `outputs/UniXNU_marble/`。保留当前候选和能复现故障的样本。清理本轮生成的重复转储、临时探针和中间产物。提交携带源码、实际构建所需配置和简要阶段结果。
-
-## 上游来源
-
-查阅 [UniXNU 中文移植文档](https://unixnu.com/zh/porting/) 的相关章节，用 `scripts/update_upstream.sh --fetch-only` 更新上游分支引用。按组件及其在目标系统上的实际表现选择实现，记录构建采用的提交和本地补丁。
+- 运行 `./marble`。从 `current` 续接，`latest` 表示最近打包，`last-boot` 表示最近发送的临时镜像。每份镜像使用同目录的 `kernel.macho` 读日志。操作见 [工作区](docs/WORKSPACE.md)。
+- [功能进度](docs/IOS18-PORT.md) 是交接页。功能结论、明确故障或下一步变化时，覆盖对应行。日常试包、摘要、计数和路径交给工具。历史记录按问题查阅。
+- 按用户给出的目标推进到验收。调试时选一个能区分原因的现象，复现一次，读相关日志，改动后复测。仅要求开机时，以 SpringBoard 和 backboardd 运行为止。截图、线程栈和长时间采样各按故障选用。
+- 新增能力前查 UniXNU 的 `components.toml` 与现有实现。按 [构建说明](docs/BUILDING.md) 选输入，运行相关检查。板级工作提交到本仓，NativeMetal 提交到相邻插件仓。按功能拆分，使用英文 `type(scope): subject` 单行提交。
+- 默认用 Fastboot 临时启动。刷写分区、重建 Data、切换系统和上游同步各按用户明确任务执行。系统镜像、密钥、备份、缓存和设备日志留在本地。

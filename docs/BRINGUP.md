@@ -1,5 +1,5 @@
 # 板级集成与历史命令参考
-本文保存既有接口与命令参考。命令相对设备仓库根目录执行。当前设备状态与候选验收结果见 [阶段说明](STATUS.md)；2026-11-11 设备恢复安卓，设备操作停止。文中的镜像路径属于对应历史阶段。
+这里的命令和路径属于历史实验。当前操作见[工作区](WORKSPACE.md)，验证范围见[功能进度](IOS18-PORT.md)。
 
 
 marble 的 UniXNU 适配代码。板级默认目标为 iOS 18.7.11（22H384）；iPadOS 17.7.11（21H461）提供 GPU 真机验收基线。
@@ -17,7 +17,7 @@ firmware/venv/bin/python scripts/prepare_sources.py --os 17
 firmware/venv/bin/python scripts/prepare_sources.py --os 18
 ```
 
-GPU 修复范围、逐项状态与总验收条件见 [GPU_REPAIR_GOAL.md](../GPU_REPAIR_GOAL.md)。
+早期 GPU 实验及其验收条件见 [GPU_REPAIR_GOAL.md](../GPU_REPAIR_GOAL.md)。
 
 | 目录或文件 | 内容 |
 | --- | --- |
