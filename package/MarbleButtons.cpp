@@ -2,6 +2,8 @@
 // Board wiring: marble live DTS. SPMI/PDC sequencing follows UniXNU-sheng
 // ButtonProbe.cpp (460179565a018c741b93e0b1efa07c55d4de497a).
 #include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include "MarbleDisplayEvents.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/thread.h>
@@ -340,6 +342,21 @@ extern "C" void native_buttons_set_sink(void (*callback)(void *, uint32_t), void
 // Remote interaction uses the same HID sink as the physical switches. Release
 // the pulse in this call so a host disconnect cannot leave a held power key.
 extern "C" void native_marble_buttons_pulse(unsigned mask) {
+#ifdef MARBLE_IOS18_GPU
+    // RootStage op 5, x=1, y=1 requests a SpringBoard manual lock.
+    // Keep the side-key HID pulse (x=2) available as a separate test.
+    if (mask == 1 && sinkLock) {
+        IOLockLock(sinkLock);
+        IOService *service = OSDynamicCast(IOService, sinkContext);
+        if (service) service->retain();
+        IOLockUnlock(sinkLock);
+        if (service) {
+            service->messageClients(kMarbleDisplayLockMessage);
+            service->release();
+        }
+        return;
+    }
+#endif
     if (!sinkLock || (mask!=2 && mask!=4 && mask!=8)) return;
     IOLockLock(sinkLock);
     if (sink && sinkContext) sink(sinkContext,sinkMask|mask);

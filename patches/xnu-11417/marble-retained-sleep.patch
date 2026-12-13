@@ -147,8 +147,8 @@
 +#if XNU_ARMCPU && defined(__arm64__) && !defined(XNU_TARGET_OS_OSX)
 +	if (native_marble_cpu_sleep_ready && native_marble_retained_user_wake &&
 +	    native_marble_cpu_sleep_ready() && !CAP_PENDING(kIOPMSystemCapabilityGraphics) &&
-+	    reason && !strcmp(reason, "SideButton")) {
-+		// A key can arrive after a background interrupt has already
++	    reason && (!strcmp(reason, "SideButton") || !strcmp(reason, "TouchTap"))) {
++		// A key or touch tap can arrive after a background interrupt has already
 +		// started the wake transition. Promote on the PM work loop.
 +		pmPowerStateQueue->submitPowerEvent(kPowerEventPolicyStimulus,
 +		    (void *) kStimulusDarkWakeActivityTickle, true);

@@ -94,6 +94,20 @@ static void sideButtonMessage(void *context, io_service_t service, natural_t mes
     (void)context;
     (void)service;
     (void)argument;
+    if (message == kMarbleDisplayLockMessage) {
+        // 22H384 SpringBoard handles the press, lock sound and panel transition.
+        Class springBoard = objc_lookUpClass("SpringBoard");
+        SEL shared = sel_registerName("sharedApplication");
+        SEL press = sel_registerName("_simulateLockButtonPress");
+        Method method = class_getInstanceMethod(springBoard, press);
+        if (!class_getClassMethod(springBoard, shared) || !method || method_getNumberOfArguments(method) != 2) return;
+        char result[16] = {};
+        method_getReturnType(method, result, sizeof(result));
+        if (result[0] != 'v') return;
+        id app = ((id (*)(id, SEL))objc_msgSend)((id)springBoard, shared);
+        if ([app respondsToSelector:press]) ((void (*)(id, SEL))objc_msgSend)(app, press);
+        return;
+    }
     if (message != kMarbleDisplayWakeMessage) return;
     Class managerClass = objc_lookUpClass("SBLockScreenManager");
     SEL shared = sel_registerName("sharedInstanceIfExists");

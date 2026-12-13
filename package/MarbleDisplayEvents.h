@@ -3,3 +3,4 @@
 
 #define kMarbleSideButtonServiceName "MarbleSideButtonInput"
 #define kMarbleDisplayWakeMessage 0xe0014d42u
+#define kMarbleDisplayLockMessage 0xe0014d43u
