@@ -8,7 +8,7 @@
 
 | 功能 | 已观察到的结果 | 下次验证 |
 | --- | --- | --- |
-| 启动与存储 | UFS 启动，64 GiB Data，RootStage 可读内核日志。Apple USB 曾配对并运行 SSH | 两种 USB 模式分别验证拔插和锁屏重连 |
+| 启动与存储 | UFS 启动，64 GiB Data，RootStage 可读内核日志。Apple USB 曾配对并运行 SSH。`ufs-v3` 真机开机通过：32 槽写合并请求列表、GIC SPI 265 中断、Auto-Hibernate 8（`AHIT=0xc0a`，10 ms）、零拷贝 PRDT、固态介质与 1 MiB 传输声明、16 份并发缓冲池（根卷 256 KiB / Data 512 KiB）与写缓存生效（峰值 25 并发槽、32.1 万次零拷贝、根卷池等待由 12437 降至 214、中断超时由 3234 降至 138、Data 读均耗时 133 us、写均耗时 32 us、零毒化）；SM7475 `apps_smmu` 无硬件 ATOS，默认保持 bypass。`ufs-v4` 优先注册 Data 卷占用 `disk0`（对应 `MobileGestalt` `NANDSize`）并在 `vfs_getattr` 为根卷及 SystemOS 联合挂载镜像 Data 容器总容量与空闲空间、保留根卷自身已用块数，真机实测通过（内核累计 2962 次映射零报错，`data_total=64.00 GiB`、`data_avail=46.89 GiB`，用户确认系统设置显示已用 16 / 69 GB） | 两种 USB 模式分别验证拔插和锁屏重连；按需验证 SM7475 Stage-1 一致性（`marble-ufs-coherent=1`）与长时待机功耗 |
 | NativeMetal 与 GLES | 桌面、Safari、设置可渲染，动态条纹和游戏字体修复。v13 强制 SYSMEM 后出现闪烁和发热，v14 恢复 GMEM、程序复用及 IOSurface 围栏等待 | Arcaea 实际游玩核对丢字、Sky 音符和闪烁，复测 PiliPlus 画面 |
 | 视频 | v7 播放 H.264、HEVC 8 位 1080p60 和 HEVC 10 位 4K30，PiliPlus 729 帧零丢帧 | VP9 实际解码和连续切换视频 |
 | Infuse 8.3.5 | 关闭开关后 InfusePlus 仍因 `remainingLabelType` 闪退。手机现用移除插件、跳过 CloudKit 初始化的本地测试包。H.264 1080p 输入输出各 11 帧，零丢帧。MetalFX 创建空间缩放器时触发 `computeFunction must not be nil` | 从 `infuse+0xc3b6f8` → `newSpatialScalerWithDevice:` 查计算函数为何为空，核对 NativeMetal 的 MetalFX 支持 |
