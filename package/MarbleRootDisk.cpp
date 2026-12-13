@@ -5,8 +5,13 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBSD.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOKitKeys.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
+#include <IOKit/storage/IOStorageDeviceCharacteristics.h>
+#include <kern/clock.h>
+#include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSSymbol.h>
@@ -18,6 +23,7 @@
 #include <sys/param.h>
 #include <libkern/zlib.h>
 #include <SparseDisk.h>
+#include "MarbleStorageCore.h"
 #include "MarbleUfs.h"
 #include <pexpert/pexpert.h>
 #include <pexpert/boot.h>
@@ -61,12 +67,91 @@ extern "C" const OSMetaClass *native_source_storage_parent(void)
 
 class MarbleRootDisk : public IOBlockStorageDevice {
     OSDeclareDefaultStructors(MarbleRootDisk)
+    static constexpr unsigned kDataStagePool = 16;
+    static constexpr uint32_t kDataStageBytes = 512 * 1024;
+    static constexpr unsigned kDataRanges = 32;
+    struct PoolOps {
+        IOLock *mutex;
+        void lock() { IOLockLock(mutex); }
+        void unlock() { IOLockUnlock(mutex); }
+        void sleep(void *event) { IOLockSleep(mutex, event, THREAD_UNINT); }
+        void wakeupOne(void *event) { IOLockWakeup(mutex, event, true); }
+        uint64_t now() { return mach_absolute_time(); }
+    };
+    struct RangeOps {
+        IOLock *mutex;
+        void lock() { IOLockLock(mutex); }
+        void unlock() { IOLockUnlock(mutex); }
+        void sleep(void *event) { IOLockSleep(mutex, event, THREAD_UNINT); }
+        void wakeupAll(void *event) { IOLockWakeup(mutex, event, false); }
+        uint64_t now() { return mach_absolute_time(); }
+    };
+    struct FlushOps {
+        IOLock *mutex;
+        IORWLock *rw;
+        void lockFlushMutex() { IOLockLock(mutex); }
+        void unlockFlushMutex() { IOLockUnlock(mutex); }
+        void lockShared() { IORWLockRead(rw); }
+        void unlockShared() { IORWLockUnlock(rw); }
+        void lockExclusive() { IORWLockWrite(rw); }
+        void unlockExclusive() { IORWLockUnlock(rw); }
+        bool syncMedium() { return marble_ufs_store_sync(); }
+    };
+    struct StoreAdapter {
+        bool read(uint64_t block, uint32_t count, void *dst) {
+            return marble_ufs_store_read(block, count, dst);
+        }
+        bool write(uint64_t block, uint32_t count, const void *src, bool fua) {
+            return marble_ufs_store_write_opts(block, count, src, fua);
+        }
+    };
+    struct BufferAdapter {
+        IOMemoryDescriptor *desc;
+        uint64_t readFromCaller(uint64_t offset, void *dst, uint64_t bytes) {
+            return desc->readBytes(offset, dst, bytes);
+        }
+        uint64_t writeToCaller(uint64_t offset, const void *src, uint64_t bytes) {
+            return desc->writeBytes(offset, src, bytes);
+        }
+    };
     ROOT_STAGE_DISK disk = {};
     unsigned diskIndex = 0;
-    uint8_t *dataScratch = nullptr;
-    IOLock *dataGate = nullptr;
+    MarbleBufferPool<kDataStagePool> stagePool;
+    IOBufferMemoryDescriptor *stageDesc[kDataStagePool] = {};
+    IOLock *poolLock = nullptr;
+    MarbleRangeLock<kDataRanges> rangeLock;
+    IOLock *rangeMutex = nullptr;
+    IOLock *flushMutex = nullptr;
+    IORWLock *flushRw = nullptr;
+    MarbleWriteCacheState writeCache;
+    volatile uint32_t writeCacheEnabled = 0;
+    static bool fuaForced() {
+        uint32_t value = 0;
+        return (PE_parse_boot_argn("marble-ufs-fua", &value, sizeof(value)) && value == 1) ||
+               (PE_parse_boot_argn("data-fua", &value, sizeof(value)) && value == 1);
+    }
 public:
     unsigned sourceIndex() const { return diskIndex; }
+    void formatDataStats(char *out, size_t size) const {
+        if (!out || !size) return;
+        const auto us = [](uint64_t ticks) {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(ticks, &ns);
+            return static_cast<unsigned long long>(ns / 1000);
+        };
+        const auto load = [](const volatile uint64_t &v) {
+            return static_cast<unsigned long long>(__atomic_load_n(&v, __ATOMIC_RELAXED));
+        };
+        snprintf(out, size,
+                 "DataDisk pool=%u/%uK poolw=%llu/%llums rng=%u/%u rngw=%llu/%llums "
+                 "wc=%u cached=%llu fua=%llu sync=%llu skip=%llu fail=%llu",
+                 stagePool.count, kDataStageBytes >> 10, load(stagePool.waits),
+                 us(load(stagePool.waitTicks)) / 1000, rangeLock.active, rangeLock.peak,
+                 load(rangeLock.waits), us(load(rangeLock.waitTicks)) / 1000,
+                 __atomic_load_n(&writeCacheEnabled, __ATOMIC_RELAXED),
+                 load(writeCache.cachedWrites), load(writeCache.fuaWrites),
+                 load(writeCache.syncIssued), load(writeCache.syncSkipped), load(writeCache.syncFailed));
+    }
     void configure(const ROOT_STAGE_DISK &source, unsigned index) {
         (void)source;
         disk.Bytes = marble_ufs_root_bytes(index);
@@ -76,24 +161,70 @@ public:
     void configureData(uint64_t bytes) {
         if (!bytes || (bytes & 4095) || !marble_ufs_store_open(bytes / 4096))
             panic("MarbleStorage: UFS Data window invalid");
-        dataScratch = static_cast<uint8_t *>(IOMalloc(128 * 1024));
-        dataGate = IOLockAlloc();
-        if (!dataScratch || !dataGate) panic("MarbleStorage: Data I/O allocation failed");
+        poolLock = IOLockAlloc();
+        rangeMutex = IOLockAlloc();
+        flushMutex = IOLockAlloc();
+        flushRw = IORWLockAlloc();
+        if (!poolLock || !rangeMutex || !flushMutex || !flushRw)
+            panic("MarbleStorage: Data lock allocation failed");
+        for (unsigned i = 0; i < kDataStagePool; ++i) {
+            IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::inTaskWithOptions(
+                kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryMapperNone),
+                kDataStageBytes, 4096);
+            if (!desc) break;
+            uint8_t *buf = static_cast<uint8_t *>(desc->getBytesNoCopy());
+            if (!buf || (reinterpret_cast<uintptr_t>(buf) & 4095U)) {
+                desc->release();
+                break;
+            }
+            stageDesc[stagePool.count] = desc;
+            stagePool.add(buf);
+        }
+        if (!stagePool.count) panic("MarbleStorage: Data staging allocation failed");
+        writeCacheEnabled = fuaForced() ? 0U : 1U;
         disk.Bytes = bytes;
         diskIndex = 2;
         marble_data_bytes = bytes;
-        const bool probe = marble_ufs_store_read(0, 1, dataScratch);
+        PoolOps pOps = { poolLock };
+        uint8_t *probeBuf = stagePool.take(pOps);
+        const bool probe = marble_ufs_store_read(0, 1, probeBuf);
         uint32_t magic = 0;
-        if (probe) memcpy(&magic, dataScratch + 32, sizeof(magic));
-        IOLog("MarbleStorage: UFS Data bytes %llu header_read=%u magic=%x\n", bytes, probe, magic);
+        if (probe) memcpy(&magic, probeBuf + 32, sizeof(magic));
+        stagePool.give(pOps, probeBuf);
+        IOLog("MarbleStorage: UFS Data bytes %llu pool=%u wc=%u header_read=%u magic=%x\n",
+              bytes, stagePool.count, writeCacheEnabled, probe, magic);
+    }
+    bool start(IOService *provider) override {
+        if (!IOBlockStorageDevice::start(provider)) return false;
+        // Report Solid State medium so IOMediaBSDClient (DKIOCISSOLIDSTATE) and APFS
+        // use flash throttle periods, read-ahead and page-in cluster sizes instead of HDD defaults.
+        OSDictionary *characteristics = OSDictionary::withCapacity(1);
+        OSString *medium = OSString::withCString(kIOPropertyMediumTypeSolidStateKey);
+        if (characteristics && medium && characteristics->setObject(kIOPropertyMediumTypeKey, medium)) {
+            setProperty(kIOPropertyDeviceCharacteristicsKey, characteristics);
+        }
+        OSSafeReleaseNULL(medium);
+        OSSafeReleaseNULL(characteristics);
+        // Advertise 1 MiB / 64-segment transfer capability (matching RootCommands kXferMax/kMaxPrds)
+        // so XNU clustered I/O and APFS coalesce large reads and writes into fewer UFS commands.
+        constexpr uint64_t kMaxBytes = 1024 * 1024;
+        constexpr uint64_t kMaxBlocks = kMaxBytes / 512;
+        constexpr uint64_t kMaxSegments = 64;
+        setProperty(kIOMaximumByteCountReadKey, kMaxBytes, 64);
+        setProperty(kIOMaximumByteCountWriteKey, kMaxBytes, 64);
+        setProperty(kIOMaximumBlockCountReadKey, kMaxBlocks, 64);
+        setProperty(kIOMaximumBlockCountWriteKey, kMaxBlocks, 64);
+        setProperty(kIOMaximumSegmentCountReadKey, kMaxSegments, 64);
+        setProperty(kIOMaximumSegmentCountWriteKey, kMaxSegments, 64);
+        return true;
     }
     IOReturn doEjectMedia() override { return kIOReturnUnsupported; }
     IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
     UInt32 doGetFormatCapacities(UInt64 *, UInt32) const override { return 0; }
     char *getVendorString() override { return const_cast<char *>("UniXNU"); }
     char *getProductString() override { return const_cast<char *>("iOS Root"); }
-    char *getRevisionString() override { return const_cast<char *>("1"); }
-    char *getAdditionalDeviceInfoString() override { return const_cast<char *>(""); }
+    char *getRevisionString() override { return const_cast<char *>("2"); }
+    char *getAdditionalDeviceInfoString() override { return const_cast<char *>("UFS"); }
     IOReturn reportBlockSize(UInt64 *value) override { *value = 512; return kIOReturnSuccess; }
     IOReturn reportEjectability(bool *value) override { *value = false; return kIOReturnSuccess; }
     IOReturn reportMaxValidBlock(UInt64 *value) override { *value = disk.Bytes / 512 - 1; return kIOReturnSuccess; }
@@ -103,42 +234,57 @@ public:
     IOReturn reportRemovability(bool *value) override { *value = false; return kIOReturnSuccess; }
     IOReturn reportWriteProtection(bool *value) override { *value = diskIndex != 2; return kIOReturnSuccess; }
     IOReturn doSynchronizeCache() override {
-        return diskIndex != 2 || marble_ufs_store_sync() ? kIOReturnSuccess : kIOReturnIOError;
+        if (diskIndex != 2) return kIOReturnSuccess;
+        FlushOps fOps = { flushMutex, flushRw };
+        return writeCache.synchronize(fOps) ? kIOReturnSuccess : kIOReturnIOError;
     }
     IOReturn doSynchronize(UInt64, UInt64, IOOptionBits) override { return doSynchronizeCache(); }
-    IOReturn getWriteCacheState(bool *value) override { *value = false; return kIOReturnSuccess; }
-    IOReturn setWriteCacheState(bool) override { return kIOReturnUnsupported; }
+    IOReturn getWriteCacheState(bool *value) override {
+        *value = diskIndex == 2 && __atomic_load_n(&writeCacheEnabled, __ATOMIC_RELAXED) != 0U;
+        return kIOReturnSuccess;
+    }
+    IOReturn setWriteCacheState(bool value) override {
+        if (diskIndex != 2) return kIOReturnUnsupported;
+        if (!value) {
+            __atomic_store_n(&writeCacheEnabled, 0U, __ATOMIC_RELEASE);
+            return doSynchronizeCache();
+        }
+        if (fuaForced()) return kIOReturnUnsupported;
+        __atomic_store_n(&writeCacheEnabled, 1U, __ATOMIC_RELEASE);
+        return kIOReturnSuccess;
+    }
     IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 count,
-        IOStorageAttributes *, IOStorageCompletion *completion) override {
+        IOStorageAttributes *attributes, IOStorageCompletion *completion) override {
         bool write = buffer->getDirection() == kIODirectionOut;
         if (write && diskIndex != 2) return kIOReturnNotWritable;
         uint64_t capacity = disk.Bytes / 512;
         if (block > capacity || count > capacity - block || count * 512 > buffer->getLength())
             return kIOReturnBadArgument;
         uint64_t offset = block * 512, bytes = count * 512, done = 0;
-        if (diskIndex == 2) {
-            IOLockLock(dataGate);
-            while (done < bytes) {
-                uint64_t at = offset + done;
-                unsigned within = static_cast<unsigned>(at & 4095);
-                uint64_t length = MIN(bytes - done, uint64_t(128 * 1024 - within));
-                uint32_t blocks = static_cast<uint32_t>((within + length + 4095) / 4096);
-                if ((!write || within || (length & 4095)) &&
-                    !marble_ufs_store_read(at / 4096, blocks, dataScratch)) break;
-                if (write) {
-                    if (buffer->readBytes(done, dataScratch + within, length) != length ||
-                        !marble_ufs_store_write(at / 4096, blocks, dataScratch)) break;
-                    ++marble_ufs_writes;
-                } else {
-                    if (buffer->writeBytes(done, dataScratch + within, length) != length) break;
-                    ++marble_ufs_reads;
-                }
-                done += length;
-            }
-            IOLockUnlock(dataGate);
-        } else {
+        if (diskIndex == 2 && bytes) {
+            const uint64_t firstBlock = offset / 4096ULL;
+            const uint64_t lastBlock = (offset + bytes - 1ULL) / 4096ULL;
+            const bool fua = !write ? false :
+                (__atomic_load_n(&writeCacheEnabled, __ATOMIC_ACQUIRE) == 0U ||
+                 (attributes && (attributes->options & kIOStorageOptionForceUnitAccess) != 0));
+            RangeOps rOps = { rangeMutex };
+            FlushOps fOps = { flushMutex, flushRw };
+            PoolOps pOps = { poolLock };
+            const unsigned token = rangeLock.acquire(rOps, firstBlock, lastBlock, write);
+            if (write) writeCache.beginWrite(fOps, fua);
+            uint8_t *stage = stagePool.take(pOps);
+            StoreAdapter store;
+            BufferAdapter adapter = { buffer };
+            uint64_t commands = 0;
+            done = marbleAlignedStoreIO(store, adapter, stage, kDataStageBytes, write, fua, offset, bytes, &commands);
+            stagePool.give(pOps, stage);
+            if (write) writeCache.endWrite(fOps, fua);
+            rangeLock.release(rOps, token);
+            if (write) __atomic_fetch_add(&marble_ufs_writes, commands ? commands : 1ULL, __ATOMIC_RELAXED);
+            else __atomic_fetch_add(&marble_ufs_reads, commands ? commands : 1ULL, __ATOMIC_RELAXED);
+        } else if (bytes) {
             done = marble_ufs_root_read(diskIndex, buffer, offset, bytes);
-            ++marble_ufs_reads;
+            __atomic_fetch_add(&marble_ufs_reads, 1ULL, __ATOMIC_RELAXED);
         }
         completion->action(completion->target, completion->parameter,
             done == bytes ? kIOReturnSuccess : kIOReturnIOError, done);
@@ -146,6 +292,15 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(MarbleRootDisk, IOBlockStorageDevice)
+
+static MarbleRootDisk *gMarbleDataDisk = nullptr;
+
+extern "C" void marble_storage_stats_text(char *out, size_t size)
+{
+    if (!out || !size) return;
+    if (!gMarbleDataDisk) { out[0] = 0; return; }
+    gMarbleDataDisk->formatDataStats(out, size);
+}
 
 static int rootBlockIndex(dev_t device)
 {
@@ -333,10 +488,36 @@ static void publishData(uint64_t logical, IOService *provider)
     MarbleRootDisk *data = new MarbleRootDisk;
     if (!data) panic("MarbleStorage: Data disk allocation failed");
     data->configureData(logical);
+    gMarbleDataDisk = data;
     if (!data->init(nullptr) || !data->attach(provider) || !data->start(provider))
         panic("MarbleStorage: Data disk start failed");
     data->setName("Data");
     data->registerService(kIOServiceSynchronous);
+    // Wait until IOMediaBSDClient assigns the whole-disk BSD name (disk0) so
+    // MobileGestalt NANDSize/TotalDiskCapacity reads the 64 GiB Data device
+    // deterministically before OS and SystemOS register.
+    char bsdName[32] = "pending";
+    for (unsigned attempt = 0; attempt < 200; ++attempt) {
+        IORegistryIterator *iterator = IORegistryIterator::iterateOver(
+            data, gIOServicePlane, kIORegistryIterateRecursively);
+        bool found = false;
+        if (iterator) {
+            while (IORegistryEntry *entry = iterator->getNextObject()) {
+                OSBoolean *whole = OSDynamicCast(OSBoolean, entry->getProperty("Whole"));
+                OSString *name = whole && whole->isTrue()
+                    ? OSDynamicCast(OSString, entry->getProperty(kIOBSDNameKey)) : nullptr;
+                if (name) {
+                    strlcpy(bsdName, name->getCStringNoCopy(), sizeof(bsdName));
+                    found = true;
+                    break;
+                }
+            }
+            iterator->release();
+        }
+        if (found) break;
+        IOSleep(5);
+    }
+    IOLog("MarbleStorage: Data disk published as %s, bytes %llu\n", bsdName, logical);
 }
 
 extern "C" void native_marble_root_start(void)
@@ -377,6 +558,9 @@ extern "C" void native_marble_root_start(void)
     native_resident_usb_control(table);
     if (!marble_ufs_start()) panic("MarbleStorage: UFS initialization failed");
     IOService *provider = IOService::getPlatform();
+    // Publish Data first so it claims disk0 for MobileGestalt NANDSize queries;
+    // root and SystemOS volumes match strictly by APFS UUID and sourceIndex().
+    publishData(dataBytes, provider);
     for (unsigned i = 0; i < table->DiskCount; ++i) {
         MarbleRootDisk *disk = new MarbleRootDisk;
         if (!disk) panic("MarbleStorage: root disk allocation failed");
@@ -386,5 +570,4 @@ extern "C" void native_marble_root_start(void)
         disk->registerService(kIOServiceSynchronous);
         IOLog("MarbleStorage: root disk %u published, bytes %llu\n", i, table->Disks[i].Bytes);
     }
-    publishData(dataBytes, provider);
 }

@@ -27,7 +27,9 @@ static uint64_t io(unsigned op,uint64_t address,uint64_t value,void *bytes)
     else if (!(address==0x60 && ((fault==Fault::Stop && !value) || (fault==Fault::Start && value))) &&
              !(address==0x54 && fault==Fault::HighBase)) registers.at(address/4)=uint32_t(value);
     if (address==0x58) {
-      assert(released); released=false;
+      if (gUfsCoherent) { memcpy(device.data(), memory, sizeof(memory)); }
+      else { assert(released); }
+      released=false;
       // Exactly one doorbell bit, of an even request list entry (RootTransportLayout.h).
       assert(value && !(value&(value-1)));
       const unsigned entry=unsigned(__builtin_ctz(uint32_t(value)));
@@ -67,6 +69,7 @@ static uint64_t io(unsigned op,uint64_t address,uint64_t value,void *bytes)
         rsp[7]=2; rsp[11]=20; rsp[33]=18; rsp[34]=0x70;
         rsp[36]=6; rsp[46]=0x29; rsp[47]=0;
       }
+      if (gUfsCoherent) { memcpy(memory, device.data(), sizeof(memory)); }
     }
   }
   if (op==2 || op==3) {
@@ -172,6 +175,26 @@ int main()
   reset(); ufs_test_slots(1); assert(ufs_test_slot_count()==1 && ufs_test_free_slots()==1);
   assert(ufs_test_read(0,1,1,out.data())==0 && lastSlot==0 && ufs_test_free_slots()==1);
   ufs_test_panic(); assert(ufs_test_read(0,1,1,out.data())==0 && lastSlot==0);
+  {
+    // Coherent data-path mode: keeps UTRD + UCD cache-maintained while skipping dataBytes clean/invalidate.
+    reset();
+    assert(ufs_test_read(0,1,4,out.data())==0);
+    assert(releases == 3);   // UTRD + UCD + data
+    reset();
+    const unsigned beforeNop = releases;
+    assert(ufs_test_nop()==0);
+    assert(releases - beforeNop == 2); // UTRD + UCD
+    reset();
+    ufs_test_set_coherent(1);
+    const unsigned beforeCohNop = releases;
+    assert(ufs_test_nop()==0);
+    assert(releases - beforeCohNop == 2);
+    const unsigned beforeCohRd = releases;
+    dataAcquired = false;
+    assert(ufs_test_read(0,1,4,out.data())==0);
+    assert(releases - beforeCohRd == 2 && !dataAcquired);
+    ufs_test_set_coherent(0);
+  }
   puts("PASS: command slots: per-slot entry, descriptor, tag and data; pool; busy and task-set-full retries; panic slot; one-slot fallback");
   puts("PASS: actual command/queue path; malformed DMA responses, bounds, short reads, sense, quarantine, queue refusal and full-width DMA");
 }

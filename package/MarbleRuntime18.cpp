@@ -23,6 +23,8 @@ extern uint32_t marble_display_geometry[3];
 extern volatile uint32_t marble_display_transfers;
 extern uint64_t marble_data_bytes;
 extern volatile uint64_t marble_ufs_reads, marble_ufs_writes;
+void marble_ufs_stats_text(char *, size_t) __attribute__((weak_import));
+void marble_storage_stats_text(char *, size_t) __attribute__((weak_import));
 void marble_runtime18_start(void);
 void marble_runtime18_observe(unsigned);
 void marble_runtime18_observation_start(void);
@@ -120,6 +122,18 @@ extern "C" void native_root_block_capture_log(void)
     native_marble_touch_report(status, sizeof(status));
     used += snprintf(runtimeLog->text + used, sizeof(runtimeLog->text) - used, "%s\nUFS reads=%llu writes=%llu Data=%llu\n",
         status, marble_ufs_reads, marble_ufs_writes, marble_data_bytes);
+    if (&marble_ufs_stats_text && used < sizeof(runtimeLog->text)) {
+        char ufsStats[512];
+        ufsStats[0] = 0;
+        marble_ufs_stats_text(ufsStats, sizeof(ufsStats));
+        if (ufsStats[0]) used += snprintf(runtimeLog->text + used, sizeof(runtimeLog->text) - used, "%s\n", ufsStats);
+    }
+    if (&marble_storage_stats_text && used < sizeof(runtimeLog->text)) {
+        char storageStats[384];
+        storageStats[0] = 0;
+        marble_storage_stats_text(storageStats, sizeof(storageStats));
+        if (storageStats[0]) used += snprintf(runtimeLog->text + used, sizeof(runtimeLog->text) - used, "%s\n", storageStats);
+    }
     native_marble_gpu_report(status, sizeof(status));
     used += snprintf(runtimeLog->text + used, sizeof(runtimeLog->text) - used, "%s\n", status);
     runtimeLog->length = used;

@@ -125,3 +125,37 @@ static const char *configureUfsSmmu(const UfsSmmuPlan &p, uint16_t stream, Read 
     return "SMMU stream mapping readback";
   return nullptr;
 }
+
+// Stage-1 36-bit (64 GiB) 1 GiB-block WB-IS identity mapping for dma-coherent UFS streams:
+// Uses the self-referencing L0->L1 pattern proven on Qualcomm apps_smmu:
+//   l1[0] = tblPa | 3 (Table descriptor: if HW starts at Level 0, IA[47:39]==0 walks back to l1 as Level 1)
+//   l1[1] = 0 (no DRAM below 0x80000000 on SM7475/SM8550)
+//   l1[2..63] = (g << 30) | kUfsSmmuBlockWbIs (2 GiB..64 GiB 1:1 WB-IS blocks, covering all low & high DRAM).
+// Leaves CBAR=0x10000 untouched and sets MAIR0=0xff + SH=InnerShareable.
+static constexpr uint32_t kUfsSmmuTcr36 = 28U | (1U << 23);                        // T0SZ=28 (36-bit), EPD1=1, 4K granule, NC walks
+static constexpr uint32_t kUfsSmmuMairWb = 0xffU;                                  // AttrIndx 0: Normal Inner/Outer WB-RWA
+static constexpr uint32_t kUfsSmmuSctlrOn = 1U | (1U << 5) | (1U << 6);            // M | CFRE | CFIE
+static constexpr uint32_t kUfsSmmuFaults = 0xc00001feU;
+static constexpr uint64_t kUfsSmmuBlockWbIs = (1ULL << 11) | (1ULL << 10) | (3ULL << 8) | (1ULL << 6) | 1ULL; // nG|AF|SH=IS|AP=RW|Block
+
+static inline bool ufsSmmuSupports36BitStage1(uint32_t idr0, uint32_t idr2, uint32_t *tcr2Out)
+{
+  if (!(idr0 & (1U << 30)) || !(idr2 & (1U << 12))) return false;
+  const unsigned ias = ufsSmmuAddressBits(idr2 & 15U);
+  const unsigned oasCode = (idr2 >> 4) & 15U;
+  const unsigned oas = ufsSmmuAddressBits(oasCode);
+  const unsigned ubs = ufsSmmuAddressBits((idr2 >> 8) & 15U);
+  if (ias < 36 || oas < 36 || ubs < 36) return false;
+  if (tcr2Out) {
+    const uint32_t paSize = oasCode < 5U ? oasCode : 5U;
+    *tcr2Out = paSize | (7U << 15); // PASIZE=OAS, SEP=7 (upstream zero-extend)
+  }
+  return true;
+}
+
+static inline void ufsSmmuFillIdentityL1(uint64_t *l1, uint64_t tblPa)
+{
+  for (unsigned i = 0; i < 512; ++i) l1[i] = 0;
+  l1[0] = (tblPa & ~0xfffULL) | 3ULL;
+  for (uint64_t g = 2; g < 64; ++g) l1[g] = (g << 30) | kUfsSmmuBlockWbIs;
+}

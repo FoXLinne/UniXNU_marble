@@ -13,7 +13,8 @@ extern "C" void *memcpy(void *out, const void *in, size_t n) {
 #include "../RootTransportLayout.h"
 using IOReturn=uint32_t;
 constexpr IOReturn kIOReturnSuccess=0, kIOReturnError=0xe00002bc,
-  kIOReturnBadArgument=0xe00002c2, kIOReturnIOError=0xe00002ca,
+  kIOReturnBadArgument=0xe00002c2, kIOReturnUnsupported=0xe00002c7,
+  kIOReturnIOError=0xe00002ca,
   kIOReturnBusy=0xe00002d5, kIOReturnTimeout=0xe00002d6, kIOReturnNotReady=0xe00002d8;
 constexpr unsigned kMicrosecondScale=1, kMillisecondScale=1000;
 struct Host { uint8_t *virt; uint64_t phys; bool ready,poisoned; uintptr_t hc; void *lock; };
@@ -51,6 +52,9 @@ static uint32_t hostCompletionCount(unsigned) { return 0; }
 static bool hostInterruptMode() { return false; }
 static void hostWaitCompletion(unsigned, uint32_t, uint64_t) { IODelay(2); }
 static void hostWaitDone(uint64_t) {}
+static inline void ufsCoherentRelease() { asm volatile("dsb ishst" ::: "memory"); }
+static inline void ufsCoherentAcquire() { asm volatile("dsb ish" ::: "memory"); }
+static void cacheClean(const void *start, size_t length) { cacheCivac(start, length); }
 // Zero copy: the guest's cached identity map covers 0x40000000..0x48000000.
 static uint64_t hostDmaAddress(const void *va) { const uint64_t a=reinterpret_cast<uintptr_t>(va); return a>=0x40000000ULL && a<0x48000000ULL ? a : 0; }
 #include "../RootCommands.h"

@@ -86,5 +86,28 @@ int main()
   reset(); p=plan(); drop=0xffffffffU; assert(!configure());
   r[(0x1800+4*p.bank)/4]=0x10001; p=plan(); assert(p.error);
   writes.clear(); assert(configure() && writes.empty());
-  puts("PASS: SMMU geometry/conflicts, VA64 high-DMA regression, full-range width limits, ordered configuration, reuse/repair and blocked-write refusal");
+  // Stage-1 36-bit 1 GiB WB-IS identity mapping helpers for hardware-coherent UFS streams.
+  {
+    uint32_t tcr2 = 0;
+    assert(ufsSmmuSupports36BitStage1(0x40000080U, 0x5111U, &tcr2));
+    assert(tcr2 == (1U | (7U << 15)));
+    assert(ufsSmmuSupports36BitStage1(0x40000080U, 0x5555U, &tcr2));
+    assert(tcr2 == (5U | (7U << 15)));
+    assert(!ufsSmmuSupports36BitStage1(0x40000080U, 0x5110U, &tcr2));
+    assert(!ufsSmmuSupports36BitStage1(0x40000080U, 0x5101U, &tcr2));
+    assert(!ufsSmmuSupports36BitStage1(0x40000080U, 0x5011U, &tcr2));
+    assert(!ufsSmmuSupports36BitStage1(0x00000080U, 0x5111U, &tcr2));
+    assert(!ufsSmmuSupports36BitStage1(0x40000080U, 0x4111U, &tcr2));
+    uint64_t l1[512];
+    const uint64_t tblPa = 0x8c1234000ULL;
+    ufsSmmuFillIdentityL1(l1, tblPa);
+    assert(l1[0] == (tblPa | 3ULL));
+    assert(l1[1] == 0);
+    assert(l1[2] == ((2ULL << 30) | kUfsSmmuBlockWbIs));
+    assert(l1[3] == ((3ULL << 30) | kUfsSmmuBlockWbIs));
+    assert(l1[35] == ((35ULL << 30) | kUfsSmmuBlockWbIs));
+    assert(l1[63] == ((63ULL << 30) | kUfsSmmuBlockWbIs));
+    assert(l1[64] == 0 && l1[511] == 0);
+  }
+  puts("PASS: SMMU geometry/conflicts, VA64 high-DMA regression, full-range width limits, ordered configuration, reuse/repair, blocked-write refusal, and Stage-1 36-bit WB-IS identity helpers");
 }
