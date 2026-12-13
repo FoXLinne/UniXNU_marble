@@ -69,13 +69,16 @@ constexpr unsigned kRingFrames = 131072;
 int32_t *speakerRing;
 uint64_t ringRead, ringWritten;
 bool endpointOpened, wanted, playing, graphsReady;
-uint32_t requestGeneration, playbackGeneration;
+uint32_t requestGeneration, playbackGeneration, healthRestartCount;
+// Pad sampling performs 8192 MMIO reads and 16 amplifier reads per probe.
+unsigned audioProbeEnabled;
 uint32_t memoryHandle, inFlight, nextSlot, loudHistory;
 bool slotInFlight[kSlots];
 int speakerMajor = -1;
 void *speakerNode;
 void stopOutput();
 void fail(unsigned, int);
+bool reinitI2cAndAmps();
 bool command(const uint8_t *packet, unsigned bytes, uint32_t opcode) {
     if (!bytes || marble_adsp_send(channel, packet, bytes)) return false;
     ++marble_audio_stats[30];
@@ -299,6 +302,31 @@ bool graphControl(uint32_t opcode) {
     bytes = ar_graph_command(packet, sizeof(packet), 0x3001, ++token, opcode, second);
     return command(packet, bytes, opcode) && success;
 }
+bool reinitI2cAndAmps() {
+    gcc.write(0x62010, gcc.read(0x62010) | (1u << 4) | (1u << 2) | (1u << 1));
+    for (unsigned i = 0; i < 100 && (gcc.read(0x2e00c) & 0x80000000); ++i) IOSleep(1);
+    pin(56, 3u | (1u << 2), -1); pin(57, 3u | (1u << 2), -1);
+    // Stock Music keeps the receiver/speaker switch low.
+    pin(52, (1u << 9) | 1u, 0);
+    pin(1, (1u << 9) | 1u, 0); pin(120, (1u << 9) | 1u, 0);
+    IOSleep(2);
+    pin(1, (1u << 9) | 1u, 1); pin(120, (1u << 9) | 1u, 1);
+    IOSleep(5);
+    se.write(GENI_CLK_CFG, (2u << 4) | 1u);
+    se.write(GENI_SCL_COUNTERS, (5u << 20) | (11u << 10) | 22u);
+    GeniIo io = {.read = regRead, .write = regWrite, .ctx = &se}; uint32_t config = 0;
+    if (geni_i2c_prepare(&bus, &io, 0x34, &config)) { marble_audio_stats[5] = config; return false; }
+    marble_audio_stats[5] = config;
+    bool ok = true;
+    for (unsigned amp = 0; amp < 2; ++amp) {
+        uint16_t value = 0;
+        int result = readAmp(0x34 + amp, 0, value);
+        marble_audio_stats[6 + amp] = value;
+        marble_audio_stats[8 + amp] = uint32_t(result);
+        if (result || value != 0x2032) ok = false;
+    }
+    return ok;
+}
 void startOutput() {
     if (!graphsReady || !memoryHandle || marble_audio_stats[40] != 8) return;
     // tert_tdm: 121=mi2s2_sck, 122=mi2s2_data0 (amp feedback in),
@@ -306,7 +334,7 @@ void startOutput() {
     const unsigned pins[] = {121u, 122u, 123u};
     for (unsigned gpio : pins) pin(gpio, (1u << 2) | (3u << 6), -1);
     pin(124, (1u << 2) | (3u << 6) | 1u, -1);
-    if (!configureAmps()) { fail(12, -1); return; }
+    if (!configureAmps() && (!reinitI2cAndAmps() || !configureAmps())) { fail(12, -1); return; }
     uint8_t packet[512];
     unsigned bytes = ar_prm_clock(packet, sizeof(packet), 0x3001, ++token, 0x204, 96000 * 4 * 32);
     if (!command(packet, bytes, AR_OP_PRM_REQUEST)) { fail(13, int(marble_audio_stats[32])); muteAmps(); return; }
@@ -326,7 +354,11 @@ void startOutput() {
         slotInFlight[slot] = true; ++inFlight; ++nextSlot;
         ++marble_audio_stats[50];
     }
-    if (!startAmps()) { fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); return; }
+    if (!startAmps()) {
+        if (!reinitI2cAndAmps() || !configureAmps() || !startAmps()) {
+            fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); return;
+        }
+    }
     playing = true;
     snapshotSmmu();
     marble_audio_stats[0] = 16;
@@ -504,17 +536,31 @@ void worker(void *, wait_result_t) {
                 if (inFlight) --inFlight;
                 ++marble_audio_stats[51];
                 marble_audio_stats[57] = answer.status;
-                if (playing && !(marble_audio_stats[51] % 5)) probeSample();
+                if (audioProbeEnabled && playing && !(marble_audio_stats[51] % 5)) probeSample();
                 if (playing && !(marble_audio_stats[51] % 20)) {
-                    snapshotSmmu();
-                    bool healthy = true;
-                    for (unsigned amp = 0; amp < 2; ++amp) {
-                        uint16_t status = 0;
-                        if (readAmp(0x34 + amp, 1, status) || (status & 0x480a) || (status & 0x11) != 0x11)
-                            healthy = false;
-                        marble_audio_stats[46 + amp] = status;
+                    if (audioProbeEnabled) snapshotSmmu();
+                    auto checkAmps = [&]() {
+                        bool ok = true;
+                        for (unsigned amp = 0; amp < 2; ++amp) {
+                            uint16_t status = 0;
+                            if (readAmp(0x34 + amp, 1, status) || (status & 0x480a) || (status & 0x11) != 0x11)
+                                ok = false;
+                            marble_audio_stats[46 + amp] = status;
+                        }
+                        return ok;
+                    };
+                    bool healthy = checkAmps();
+                    if (!healthy) {
+                        IOSleep(2);
+                        healthy = checkAmps();
                     }
-                    if (!healthy) { fail(17, int(marble_audio_stats[46])); wanted = false; stopOutput(); }
+                    if (!healthy) {
+                        fail(17, int(marble_audio_stats[46]));
+                        stopOutput();
+                        if (++healthRestartCount > 2) wanted = false;
+                    } else {
+                        healthRestartCount = 0;
+                    }
                 }
             }
             const bool wasReady = probe.state == SpfReady;
@@ -543,6 +589,7 @@ void worker(void *, wait_result_t) {
         if (graphsReady && (wanted != playing || (wanted && requestGeneration != playbackGeneration))) {
             bool start = wanted;
             const uint32_t generation = requestGeneration;
+            if (generation != playbackGeneration) healthRestartCount = 0;
             IOLockUnlock(lock);
             stopOutput();
             if (start) startOutput();
@@ -583,6 +630,7 @@ void worker(void *, wait_result_t) {
 extern "C" void native_marble_audio_start(void) {
     unsigned enabled = 0; PE_parse_boot_argn("marble-audio", &enabled, sizeof(enabled));
     if (!enabled || running) return;
+    PE_parse_boot_argn("marble-audio-probe", &audioProbeEnabled, sizeof(audioProbeEnabled));
     lock = IOLockAlloc(); if (!lock) return;
     running = true; stopping = false;
     thread_t thread = nullptr;

@@ -14,10 +14,14 @@
 #include <stdio.h>
 static int fakeOpen(const char *, int, ...);
 static ssize_t fakeWrite(int, const void *, size_t);
+static unsigned speakerCloses, failNextStart;
+static int fakeClose(int fd) { assert(fd == 11); ++speakerCloses; return 0; }
+#define close fakeClose
 #define open fakeOpen
 #define write fakeWrite
 #define MARBLE_AUDIO_ROUTE_SNAPSHOTS 1
 #include "../../hal/MarbleHapticsPlugIn.c"
+#undef close
 #undef open
 #undef write
 static unsigned writes, failWrite;
@@ -82,6 +86,11 @@ static int fakeOpen(const char *path, int flags, ...) {
 }
 static ssize_t fakeWrite(int fd, const void *data, size_t bytes) {
     assert((fd == 10 || fd == 11) && bytes <= sizeof(last));
+    if (fd == 11 && failNextStart && ((const MarbleHapticsPacket *)data)->flags == MARBLE_HAPTICS_START) {
+        --failNextStart;
+        errno = ENXIO;
+        return -1;
+    }
     if (failWrite) { errno = EWOULDBLOCK; return -1; }
     memset(&last, 0, sizeof(last)); memcpy(&last, data, bytes); lastSize = bytes; ++writes; return (ssize_t)bytes;
 }
@@ -166,6 +175,15 @@ int main(void) {
     UInt32 on = 1;
     assert((*api)->SetPropertyData(api, kSpeakerIn, 0, &active, 0, NULL, sizeof(on), &on) == 0);
     assert(activityNotifications == 2 && activityObject == kSpeakerIn && activityValue == 1);
+    // A stale endpoint on wake must be reopened once. Two failures leave
+    // the next client free to start and must not leak a speaker user.
+    failNextStart = 2;
+    assert(StartIO(api, kSpeaker, 4) == kAudioHardwareNotRunningError);
+    assert(!companionUsers[kSpeaker] && speakerCloses == 1 && !failNextStart);
+    failNextStart = 1;
+    assert(StartIO(api, kSpeaker, 4) == 0 && speakerCloses == 2);
+    assert(companionUsers[kSpeaker] == 1 && !failNextStart);
+    assert(StopIO(api, kSpeaker, 4) == 0 && !companionUsers[kSpeaker]);
     routeSnapshotTest();
     puts("PASS: PCM transport, multiple-client lifecycle, restart timeline, per-stream activity notifications, reentrant host reads, route state transitions and snapshot ring wrap");
 }

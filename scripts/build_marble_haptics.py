@@ -14,7 +14,7 @@ import importlib.util
 
 DEVICE = Path(__file__).resolve().parents[1]
 
-def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_actuator=False, speaker_transport='builtin', routing_trace=False):
+def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_actuator=False, speaker_transport='builtin', routing_trace=False, route_snapshots=False):
     output.mkdir(parents=True, exist_ok=True)
     ios = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     mac = Path(subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip())
@@ -36,6 +36,7 @@ def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_ac
         subprocess.run(['xcrun', 'clang', '-target', 'arm64e-apple-ios18.0', '-isysroot', ios,
             '-I', temporary, '-I', str(DEVICE / 'package'), '-O2', '-g0', '-Wall', '-Wextra', '-Werror',
             '-bundle', '-fvisibility=hidden', *(['-DMARBLE_VIRTUAL_ACTUATOR=1'] if virtual_actuator else []),
+            *(['-DMARBLE_AUDIO_ROUTE_SNAPSHOTS=1'] if route_snapshots else []),
             *(['-DMARBLE_AUDIO_ROUTE_TRACE=1'] if routing_trace else []),
             *(['-DMARBLE_HAPTIC_SERVER_DIAGNOSTICS=1', '-lobjc'] if diagnostic_probe else []),
             *(['-DMARBLE_SPEAKER_THUNDERBOLT=1'] if speaker_transport == 'thunderbolt' else []),
@@ -107,12 +108,13 @@ def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_ac
         'device_uid': 'VirtualAudioDevice_Actuator' if virtual_actuator else 'Actuator',
         'virtual_actuator': virtual_actuator, 'sample_rate': 48000, 'pcm': 'PCM16 mono HAL and kernel',
         'speaker_transport': speaker_transport,
-        'routing_trace': routing_trace,
+        'routing_trace': routing_trace, 'route_snapshots': route_snapshots or diagnostic_probe,
         'source_sha256': {str(path.relative_to(DEVICE)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in [DEVICE / 'hal/MarbleHapticsPlugIn.c', DEVICE / 'package/MarbleHapticsAbi.h',
-                DEVICE / 'package/audio/MarbleSpeakerAbi.h',
+                DEVICE / 'package/audio/MarbleSpeakerAbi.h', DEVICE / 'hal/MarbleAudioIOERecovery.inc',
+                *([DEVICE / 'hal/MarbleAudioRouteSnapshots.inc'] if route_snapshots or diagnostic_probe else []),
                 *([DEVICE / 'hal/MarbleHapticsProbe.m', DEVICE / 'hal/MarbleHapticServerDiagnostics.inc',
-                   DEVICE / 'hal/MarbleAudioRouteSnapshots.inc', DEVICE / 'hal/MarbleAudioRoutingTrace.inc',
+                   DEVICE / 'hal/MarbleAudioRoutingTrace.inc',
                    DEVICE / 'hal/MarbleAudioRoutingImports.inc'] if diagnostic_probe else [])]}}
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(output)
@@ -125,7 +127,8 @@ if __name__ == '__main__':
     parser.add_argument('--wifi-runtime', type=Path)
     parser.add_argument('--virtual-actuator', action='store_true')
     parser.add_argument('--speaker-transport', choices=('builtin', 'thunderbolt'), default='builtin')
+    parser.add_argument('--route-snapshots', action='store_true', help='Capture HAL routes in memory without a probe daemon')
     parser.add_argument('--routing-trace', action='store_true')
     args = parser.parse_args()
     build(args.os_root.resolve(), args.output.resolve(), args.diagnostic_probe,
-          args.wifi_runtime.resolve() if args.wifi_runtime else None, args.virtual_actuator, args.speaker_transport, args.routing_trace)
+          args.wifi_runtime.resolve() if args.wifi_runtime else None, args.virtual_actuator, args.speaker_transport, args.routing_trace, args.route_snapshots)

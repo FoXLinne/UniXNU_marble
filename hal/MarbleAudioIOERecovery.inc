@@ -2,10 +2,13 @@
 // 22H384 VirtualAudio manual-lock IOE state latch recovery and N841 product
 // identity bridge for VirtualAudioDevice_Actuator creation.
 // 1. During manual lock, the lock-click sound runs on VirtualAudioDevice_Default
-//    while display power transitions to 0. Speaker::StopIO completes and VADRun
-//    returns to 0, but VirtualAudio's IOE+0x168 state bitmask stays latched at
-//    0x2, causing subsequent IOE::StartIO calls to skip prepare/DidStartIO and
-//    leaving system audio and video playback permanently stalled.
+//    while display power transitions to 0. Speaker's IOThread terminates and
+//    calls StopIO(kSpeaker) without VirtualAudio calling AudioDeviceStop, leaving
+//    VirtualAudio's IOE+0x168 state bitmask latched at 0x2 and Speaker's
+//    aggregate IOProc active, causing subsequent audio sessions to stall or fail.
+//    When Speaker and VirtualAudioDevice_Default are both idle while IOE+0x168
+//    is non-zero, invoke AudioDeviceStop on the tracked aggregate and clear
+//    IOE+0x168 cleanly.
 // 2. The board ADT advertises D84 (iPhone16,2) without /product/product-id so
 //    Dynamic Island UI works; MGGetProductType() therefore returns -1 and
 //    22H384 VirtualAudio refuses to create VirtualAudioDevice_Actuator. Patching
@@ -16,6 +19,7 @@
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <notify.h>
 #include <ptrauth.h>
 #include <stdint.h>
 #include <string.h>
@@ -23,6 +27,9 @@
 
 typedef OSStatus (*AudioDeviceStartFn)(AudioObjectID, void *);
 typedef OSStatus (*AudioDeviceStopFn)(AudioObjectID, void *);
+typedef OSStatus (*AudioObjectGetPropFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
+typedef OSStatus (*VaAudioPropListenerProc)(AudioObjectID, UInt32, const AudioObjectPropertyAddress *, void *);
+typedef OSStatus (*AudioObjectAddListenerFn)(AudioObjectID, const AudioObjectPropertyAddress *, VaAudioPropListenerProc, void *);
 
 static uintptr_t vaRecoveryBase;
 static AudioDeviceStartFn vaOriginalDeviceStart;
@@ -30,7 +37,11 @@ static AudioDeviceStopFn vaOriginalDeviceStop;
 static _Atomic uintptr_t vaTrackedIOE;
 static _Atomic uintptr_t vaTrackedProc;
 static _Atomic uint32_t vaTrackedDevice;
+static _Atomic AudioObjectID vaWatchedVadID;
 static dispatch_queue_t vaRecoveryQueue;
+static void vaScheduleStuckCheck(void);
+static void vaCheckStuckIOE(void *context);
+
 // [0] image matched, [1] hooks bitmask (1=AudioDeviceStart, 2=MGGetProductType),
 // [2] IOE tracked count, [3] AudioDeviceStart calls from 0x3ee0c,
 // [4] calls from 0x3f014, [5] stuck IOE resets, [6] last stuck state,
@@ -84,6 +95,7 @@ static OSStatus vaHookDeviceStartImpl(AudioObjectID device, void *proc, uintptr_
     uintptr_t ra = (uintptr_t)ptrauth_strip((void *)callerLR, ptrauth_key_return_address);
     uintptr_t base = vaRecoveryBase;
     bool tracked = false;
+    uintptr_t trackedIOE = 0;
     if (base && (ra == base + 0x3ee0c || ra == base + 0x3f014)) {
         tracked = true;
         if (ra == base + 0x3ee0c) atomic_fetch_add(&vaRecoveryStats[3], 1);
@@ -95,6 +107,7 @@ static OSStatus vaHookDeviceStartImpl(AudioObjectID device, void *proc, uintptr_
             atomic_store(&vaRecoveryStats[15], st);
             if (st & 3u) atomic_fetch_add(&vaRecoveryStats[14], 1);
             if (ioeDev == device) {
+                trackedIOE = callerX19;
                 if (atomic_exchange(&vaTrackedIOE, callerX19) != callerX19)
                     atomic_fetch_add(&vaRecoveryStats[2], 1);
                 atomic_store(&vaTrackedDevice, device);
@@ -107,8 +120,20 @@ static OSStatus vaHookDeviceStartImpl(AudioObjectID device, void *proc, uintptr_
     }
     OSStatus status = vaOriginalDeviceStart(device, proc);
     if (tracked) {
+        if (status && trackedIOE && vaOriginalDeviceStop) {
+            void *stopProc = proc ? proc : (void *)atomic_load(&vaTrackedProc);
+            if (stopProc) {
+                (void)vaOriginalDeviceStop(device, stopProc);
+                atomic_fetch_add(&vaRecoveryStats[11], 1);
+            }
+            atomic_store((_Atomic uint32_t *)(trackedIOE + 0x168), 0u);
+            status = vaOriginalDeviceStart(device, proc);
+        }
         atomic_store(&vaRecoveryStats[8], (uint32_t)status);
-        if (status) atomic_fetch_add(&vaRecoveryStats[9], 1);
+        if (status) {
+            atomic_fetch_add(&vaRecoveryStats[9], 1);
+            vaScheduleStuckCheck();
+        }
     }
     return status;
 }
@@ -172,8 +197,7 @@ static void vaCheckStuckIOE(void *context) {
     uintptr_t ioe = atomic_load(&vaTrackedIOE);
     uint32_t dev = atomic_load(&vaTrackedDevice);
     if (!ioe || !dev || *(const uint32_t *)(ioe + 0x80) != dev) return;
-    OSStatus (*getProp)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *) =
-        dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData");
+    AudioObjectGetPropFn getProp = (AudioObjectGetPropFn)dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData");
     if (!getProp) return;
     CFStringRef uid = CFSTR("VirtualAudioDevice_Default");
     AudioObjectID vad = 0;
@@ -192,25 +216,71 @@ static void vaCheckStuckIOE(void *context) {
     uint32_t st = atomic_load(statePtr);
     if ((st & 3u) != 0) {
         void *proc = (void *)atomic_load(&vaTrackedProc);
-        if (proc && vaOriginalDeviceStop) {
-            vaOriginalDeviceStop(dev, proc);
+        if (vaOriginalDeviceStop && proc) {
+            (void)vaOriginalDeviceStop(dev, proc);
             atomic_fetch_add(&vaRecoveryStats[11], 1);
         }
-        if (atomic_compare_exchange_strong(statePtr, &st, st & ~3u)) {
-            atomic_store(&vaRecoveryStats[6], st);
-            atomic_fetch_add(&vaRecoveryStats[5], 1);
-            os_log_error(OS_LOG_DEFAULT, "MarbleHaptics: cleared stuck VirtualAudio IOE state 0x%x", st);
-        }
+        atomic_store(statePtr, 0u);
+        atomic_store(&vaRecoveryStats[6], st);
+        atomic_fetch_add(&vaRecoveryStats[5], 1);
+    }
+}
+
+static OSStatus vaVadRunningChanged(AudioObjectID inObjectID, UInt32 inNumberAddresses,
+    const AudioObjectPropertyAddress inAddresses[], void *inClientData) {
+    (void)inObjectID; (void)inNumberAddresses; (void)inAddresses; (void)inClientData;
+    if (vaRecoveryQueue && atomic_load(&vaTrackedIOE)) {
+        dispatch_async_f(vaRecoveryQueue, NULL, vaCheckStuckIOE);
+        vaScheduleStuckCheck();
+    }
+    return 0;
+}
+
+static void vaEnsureVadListener(void) {
+    if (atomic_load(&vaWatchedVadID)) return;
+    AudioObjectGetPropFn getProp = (AudioObjectGetPropFn)dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData");
+    AudioObjectAddListenerFn addListener = (AudioObjectAddListenerFn)dlsym(RTLD_DEFAULT, "AudioObjectAddPropertyListener");
+    if (!getProp || !addListener) return;
+    CFStringRef uid = CFSTR("VirtualAudioDevice_Default");
+    AudioObjectID vad = 0;
+    UInt32 size = sizeof(vad);
+    AudioObjectPropertyAddress a = {'uidd', kAudioObjectPropertyScopeGlobal, 0};
+    if (getProp(1, &a, sizeof(uid), &uid, &size, &vad) || !vad) return;
+    AudioObjectID expected = 0;
+    if (!atomic_compare_exchange_strong(&vaWatchedVadID, &expected, vad)) return;
+    const AudioObjectPropertyAddress runAddr = {'goin', kAudioObjectPropertyScopeGlobal, 0};
+    if (addListener(vad, &runAddr, vaVadRunningChanged, NULL) != 0) {
+        atomic_store(&vaWatchedVadID, 0);
+    }
+}
+
+static void vaRegisterDisplayNotifications(void) {
+    if (!vaRecoveryQueue) return;
+    static const char *const kNames[] = {
+        "com.apple.iokit.hid.displayStatus",
+        "com.apple.springboard.lockstate",
+        "com.apple.springboard.hasBlankedScreen",
+    };
+    for (unsigned i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i) {
+        int token = 0;
+        (void)notify_register_dispatch(kNames[i], &token, vaRecoveryQueue, ^(int t) {
+            (void)t;
+            vaEnsureVadListener();
+            vaCheckStuckIOE(NULL);
+            vaScheduleStuckCheck();
+        });
     }
 }
 
 static void vaScheduleStuckCheck(void) {
     if (!vaRecoveryQueue || !atomic_load(&vaTrackedIOE)) return;
-    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC),
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC),
         vaRecoveryQueue, NULL, vaCheckStuckIOE);
-    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC),
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
         vaRecoveryQueue, NULL, vaCheckStuckIOE);
-    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC),
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC),
+        vaRecoveryQueue, NULL, vaCheckStuckIOE);
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 3500 * NSEC_PER_MSEC),
         vaRecoveryQueue, NULL, vaCheckStuckIOE);
 }
 
@@ -219,6 +289,6 @@ static void vaRecoveryWatch(void) {
     static atomic_bool started;
     if (atomic_exchange(&started, true)) return;
     vaRecoveryQueue = dispatch_queue_create("org.unixnu.marble.va.recovery", DISPATCH_QUEUE_SERIAL);
-    mlock((const void *)vaRecoveryStats, sizeof(vaRecoveryStats));
     _dyld_register_func_for_add_image(vaInstallImage);
+    vaRegisterDisplayNotifications();
 }

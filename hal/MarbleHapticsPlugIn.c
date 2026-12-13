@@ -22,7 +22,7 @@
 #include "MarbleHapticsAbi.h"
 #include "audio/MarbleSpeakerAbi.h"
 
-enum { kPlugin = kAudioObjectPlugInObject, kActuator = 2, kStream = 3, kSpeaker = 4, kSpeakerOut = 5, kSpeakerIn = 6, kHawking = 7, kHawkingIn = 8, kSpeakerVolume = 9, kCodec = 10, kCodecIn = 11, kMicSource = 12, kPeriod = 16384 };
+enum { kPlugin = kAudioObjectPlugInObject, kActuator = 2, kStream = 3, kSpeaker = 4, kSpeakerOut = 5, kSpeakerIn = 6, kHawking = 7, kHawkingIn = 8, kSpeakerVolume = 9, kCodec = 10, kCodecIn = 11, kMicSource = 12, kSpeakerMute = 13, kPeriod = 16384 };
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint references = 1;
@@ -32,10 +32,11 @@ static double ticksPerFrame;
 static int endpoint = -1;
 static int speakerEndpoint = -1;
 static _Atomic float speakerVolume = 1.0f;
+static _Atomic UInt32 speakerMuted = 0;
 static float speakerScalarToDb(float s) { s = fminf(1.0f, fmaxf(0.0f, s)); return -48.0f + 48.0f * s; }
 static float speakerDbToScalar(float db) { db = fminf(0.0f, fmaxf(-48.0f, db)); return (db + 48.0f) / 48.0f; }
-static float speakerGainForScalar(float s) { s = fminf(1.0f, fmaxf(0.0f, s)); return s <= 0.0f ? 0.0f : powf(10.0f, speakerScalarToDb(s) / 20.0f); }
-static _Atomic Boolean streamInactive[13];
+static float speakerGainForScalar(float s) { s = fminf(1.0f, fmaxf(0.0f, s)); return (atomic_load(&speakerMuted) || s <= 0.0f) ? 0.0f : powf(10.0f, speakerScalarToDb(s) / 20.0f); }
+static _Atomic Boolean streamInactive[14];
 #ifdef MARBLE_VIRTUAL_ACTUATOR
 static _Atomic AudioObjectID hostActuatorID;
 static dispatch_queue_t actuatorResolveQueue;
@@ -64,7 +65,7 @@ static void routingWatch(void);
 static uint64_t companionAnchor[13], companionSeed[13];
 static unsigned deviceFor(unsigned object) {
     if (object == kActuator || object == kStream) return kActuator;
-    if ((object >= kSpeaker && object <= kSpeakerIn) || object == kSpeakerVolume) return kSpeaker;
+    if ((object >= kSpeaker && object <= kSpeakerIn) || object == kSpeakerVolume || object == kSpeakerMute) return kSpeaker;
     if (object == kHawking || object == kHawkingIn) return kHawking;
     if (object == kCodec || object == kCodecIn || object == kMicSource) return kCodec;
     return 0;
@@ -271,6 +272,20 @@ static Value property(AudioObjectID object, const AudioObjectPropertyAddress *a,
         }
         return v;
     }
+    if (object == kSpeakerMute) {
+        v.found = true;
+        switch (a->mSelector) {
+            case kAudioObjectPropertyBaseClass: WORD(kAudioBooleanControlClassID); break;
+            case kAudioObjectPropertyClass: WORD(kAudioMuteControlClassID); break;
+            case kAudioObjectPropertyOwner: WORD(kSpeaker); break;
+            case kAudioObjectPropertyOwnedObjects: EMPTY(); break;
+            case kAudioControlPropertyScope: WORD(kAudioObjectPropertyScopeOutput); break;
+            case kAudioControlPropertyElement: WORD(0); break;
+            case kAudioBooleanControlPropertyValue: WORD(atomic_load(&speakerMuted)); break;
+            default: v.found = false; break;
+        }
+        return v;
+    }
     switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: WORD(kAudioObjectClassID); return v;
         case kAudioObjectPropertyClass:
@@ -328,13 +343,14 @@ static Value property(AudioObjectID object, const AudioObjectPropertyAddress *a,
                 if (a->mScope != kAudioObjectPropertyScopeOutput && inputFor(device)) { v.data.words[v.size / 4] = inputFor(device); v.size += 4; }
                 if (a->mSelector == kAudioObjectPropertyOwnedObjects && device == kSpeaker && a->mScope != kAudioObjectPropertyScopeInput) {
                     v.data.words[v.size / 4] = kSpeakerVolume; v.size += 4;
+                    v.data.words[v.size / 4] = kSpeakerMute; v.size += 4;
                 }
                 if (a->mSelector == kAudioObjectPropertyOwnedObjects && device == kCodec && a->mScope != kAudioObjectPropertyScopeOutput) {
                     v.data.words[v.size / 4] = kMicSource; v.size += 4;
                 }
                 break;
             case kAudioObjectPropertyControlList:
-                if (device == kSpeaker) WORD(kSpeakerVolume); else if (device == kCodec) WORD(kMicSource); else EMPTY(); break;
+                if (device == kSpeaker) { WORD(kSpeakerVolume); v.data.words[1] = kSpeakerMute; v.size = 8; } else if (device == kCodec) WORD(kMicSource); else EMPTY(); break;
             case kAudioDevicePropertyDeviceIsAlive: WORD(1); break;
             case kAudioDevicePropertyDeviceIsRunning: WORD(device == kActuator ? users != 0 : companionUsers[device] != 0); break;
             case kAudioDevicePropertyDeviceCanBeDefaultDevice:
@@ -397,6 +413,10 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
     if (!property(o, a, 0, NULL).found) return kAudioHardwareUnknownPropertyError;
     if (o == kSpeakerVolume) {
         *out = a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue;
+        return 0;
+    }
+    if (o == kSpeakerMute) {
+        *out = a->mSelector == kAudioBooleanControlPropertyValue;
         return 0;
     }
     *out = (o == deviceFor(o) && a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
@@ -470,6 +490,15 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
         }
         return 0;
     }
+    if (o == kSpeakerMute) {
+        if (size != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
+        atomic_store(&speakerMuted, *(const UInt32 *)data ? 1u : 0u);
+        if (host && host->PropertiesChanged) {
+            const AudioObjectPropertyAddress address = {kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, 0};
+            host->PropertiesChanged(host, kSpeakerMute, 1, &address);
+        }
+        return 0;
+    }
     if (o == deviceFor(o)) return size == sizeof(Float64) && *(const Float64 *)data == MARBLE_HAPTICS_RATE ? 0 : kAudioDeviceUnsupportedFormatError;
     if (a->mSelector == kAudioStreamPropertyIsActive) {
         if (size != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
@@ -501,6 +530,11 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
         if (o == kSpeaker && !companionUsers[o]) {
             if (speakerEndpoint < 0) speakerEndpoint = open(MARBLE_SPEAKER_DEVICE, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
             result = speakerEndpoint < 0 ? errno : speakerCommand(MARBLE_HAPTICS_START);
+            if (result && speakerEndpoint >= 0) {
+                close(speakerEndpoint);
+                speakerEndpoint = open(MARBLE_SPEAKER_DEVICE, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+                result = speakerEndpoint < 0 ? errno : speakerCommand(MARBLE_HAPTICS_START);
+            }
             atomic_store(&diagnostics[8], (uint32_t)result);
         }
         if (!result && !companionUsers[o]++) { companionAnchor[o] = mach_absolute_time(); ++companionSeed[o]; }
@@ -510,6 +544,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
             atomic_store(&diagnostics[29], (uint32_t)(mach_absolute_time() >> 24));
         }
         pthread_mutex_unlock(&lock);
+        if (o == kSpeaker) vaEnsureVadListener();
         return result ? kAudioHardwareNotRunningError : 0;
     }
     pthread_mutex_lock(&lock);
@@ -539,7 +574,10 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
             atomic_store(&diagnostics[30], (uint32_t)(mach_absolute_time() >> 24));
         }
         pthread_mutex_unlock(&lock);
-        if (speakerStopped) vaScheduleStuckCheck();
+        if (speakerStopped) {
+            vaEnsureVadListener();
+            vaScheduleStuckCheck();
+        }
         return 0;
     }
     pthread_mutex_lock(&lock);
