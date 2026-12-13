@@ -25,8 +25,7 @@ UPSTREAM_UNIXNU = WORK / 'upstream/UniXNU'
 MESA_SRC = WORK / 'UniXNU/.cache/mesa-work'
 OUT_ROOT = ROOT_WS / 'outputs/UniXNU_marble/ios18-port/native-metal'
 MESA_BLD = OUT_ROOT / 'mesa-compiler-ios18'
-BASELINE_DIR = ROOT_WS / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/final/rootstage-bluetooth-connection-timing'
-BASELINE_ADDON = BASELINE_DIR / 'stage/EFI/UniXNU/Payloads/kernel.macho.gpuaddon'
+BASELINE_ADDON = OUT_ROOT / 'inputs/resources.gpuaddon'
 LLVM_OBJCOPY = Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy')
 
 PM4_SOURCES = (

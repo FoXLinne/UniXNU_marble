@@ -43,7 +43,7 @@ def main():
     out = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/native-metal/kernel'
     out.mkdir(parents=True, exist_ok=True)
     base = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/build'
-    bt_kernel_dir = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/bluetooth-22H384/connection-timing-kernel'
+    bt_kernel_dir = out.parent / 'inputs/bluetooth'
     tree = base / 'tree'
     boot_dir = tree / 'build/marble-boot'
     gpu_dir = tree / 'build/marble-gpu'
