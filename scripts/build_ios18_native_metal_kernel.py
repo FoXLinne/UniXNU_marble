@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Incrementally rebuild the last known-bootable iOS 18 marble kernel with upstream Adreno740 ABI v2."""
+"""Rebuild marble drivers and relink the iOS 18 release kernel with NativeMetal and Iris."""
 import json
-import os
-import shutil
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
-from build_ios18_arm64e import DEVICE, PROFILE, release
-from build_ios18_gpu import accelerator_abi, sha
+from build_ios18_arm64e import DEVICE, PROFILE, build_board, build_platform, prepare, release
+from build_ios18_gpu import kernel as build_gpu, sha
+from build_ios18_storage import build as build_storage
+from marble_sources import stage_ios18
 
 OLD_PREFIX = '/Volumes/Extra/https-github-com-oosexgang-hackios-xnu'
 NEW_PREFIX = str(DEVICE.parents[1])
@@ -43,10 +43,9 @@ def main():
     out = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/native-metal/kernel'
     out.mkdir(parents=True, exist_ok=True)
     base = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/build'
-    bt_kernel_dir = out.parent / 'inputs/bluetooth'
-    tree = base / 'tree'
+    profile = tomllib.loads(PROFILE.read_text())
+    tree, env = prepare(base, DEVICE / 'ios18/source', base / 'stack', profile)
     boot_dir = tree / 'build/marble-boot'
-    gpu_dir = tree / 'build/marble-gpu'
 
     for name in ('ipsw', 'stack', 'XnuPrelink', 'tree', 'xnu'):
         link = out / name
@@ -58,86 +57,21 @@ def main():
         else:
             link.symlink_to(target)
 
+    build_platform(tree, out, env)
     dev_records = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
     c_rec = dev_records / 'bsd/DEVELOPMENT/kern_exec.o.json'
     cxx_rec = dev_records / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
-    env = dict(os.environ, UNIXNU_XNU_ARCH='arm64e', UNIXNU_IOS_VERSION='18.0',
-               PATH=os.pathsep.join([str(Path(sys.executable).parent),
-                                     '/opt/homebrew/opt/llvm/bin', '/opt/homebrew/opt/lld/bin',
-                                     os.environ['PATH']]))
-
-    adreno_src = DEVICE / 'ios18/sources/Adreno740'
-    adreno_metal_src = DEVICE / 'ios18/sources/AdrenoMetal'
-    gop_src = DEVICE / 'ios18/sources/GopFramebuffer'
+    # Recreate panel commands, USB bindings and radio objects before the optimized pass.
+    for name in ('SoftwareAES', 'AppleKeyStoreState'):
+        stage_ios18(name, base / name)
+    stage_ios18('RamBlock', base / 'NativeRamBlock')
+    subprocess.run([sys.executable, DEVICE / 'ios18/sources/QcomIris/tools/fetch-sources.py'], check=True)
+    build_gpu(base, source=base / 'stack')
+    build_storage(tree, base / 'IOStorageFamily-323', base / 'NativeRamBlock')
+    build_board(tree, env)
     smmu_src = DEVICE / 'ios18/sources/ArmSmmu4K'
-    pm4_src = DEVICE / 'ios18/sources/AdrenoPM4'
-    fw_src = DEVICE / 'ios18/sources/AdrenoFirmware'
     iris_src = DEVICE / 'ios18/sources/QcomIris'
     iris_linux = iris_src / 'deps/linux/drivers/media/platform/qcom/iris'
-
-    gpu_out = out / 'marble-gpu'
-    gpu_out.mkdir(exist_ok=True)
-    shutil.copyfile(adreno_metal_src / 'OriginalAcceleratorABI.h', gpu_out / 'OriginalAcceleratorABI.h')
-    accelerator_cpp = gpu_out / 'NativeAdrenoAccelerator.cpp'
-    accelerator_cpp.write_text((adreno_src / 'NativeAdrenoAccelerator.cpp').read_text().replace(
-        '#include "../AdrenoMetal/OriginalAcceleratorABI.h"', '#include "OriginalAcceleratorABI.h"'))
-
-    gpu_includes = [
-        tree / '.cache/xnu-work/osfmk',
-        DEVICE / 'package',
-        gpu_out,
-        adreno_src,
-        adreno_metal_src,
-        gop_src,
-        smmu_src,
-        pm4_src,
-        fw_src,
-    ]
-    base_gpu_flags = [
-        '-O2', '-g', '-fno-sanitize=signed-integer-overflow', '-DMARBLE_IOS18_GPU=1',
-        '-Wno-error', '-Wno-c99-designator', '-Wno-deprecated-enum-enum-conversion',
-        '-Wno-missing-include-dirs', '-Wno-unused-parameter', '-Wno-overloaded-virtual',
-    ]
-    for inc in gpu_includes:
-        base_gpu_flags += ['-I', str(inc)]
-
-    gpu_sources = [
-        DEVICE / 'package/MarbleAdreno.cpp',
-        DEVICE / 'package/MarbleGpu.cpp',
-        DEVICE / 'package/MarbleGmu.cpp',
-        *[adreno_src / ('NativeAdreno' + name + '.cpp') for name in (
-            'Memory', 'Pool', 'Cpu', 'SmmuMemory', 'SmmuContext', 'Vm', 'GpuContext',
-            'Ring', 'CpInit', 'Pwrup', 'Preempt', 'Submit', 'UserClient', 'Publish',
-            'Timer', 'KernelTime',
-        )],
-        accelerator_cpp,
-    ]
-
-    updated_gpu_objs = []
-    with (gpu_out / 'compile.log').open('w') as log:
-        for src in gpu_sources:
-            obj = gpu_out / (src.stem + '.o')
-            print('GPU:', src.name, flush=True)
-            rec = c_rec if src.suffix == '.c' else cxx_rec
-            compile_from_record(rec, src, obj, base_gpu_flags, env, log)
-            if src.name == 'NativeAdrenoAccelerator.cpp':
-                updated_gpu_objs += accelerator_abi(out, obj, gpu_out)
-                late = obj.with_suffix('.late.o')
-                subprocess.run([LLVM / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-                                '--globalize-symbol=__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp',
-                                obj, late], check=True)
-                obj = late
-            updated_gpu_objs.append(obj)
-
-    # Carry forward the exact bluetooth connection-timing boot objects from the last known-good kernel,
-    # and recompile optimized marble-boot sources from the current tree.
-    bt_objs = [bt_kernel_dir / name for name in (
-        'MarbleBluetooth.o', 'MarbleBluetoothFirmware.o',
-        'qbt_transport.o', 'qbt_core.o', 'qbt_linux.o',
-    )]
-    for obj in bt_objs:
-        if not obj.is_file():
-            raise RuntimeError(f'Missing baseline object: {obj}')
 
     boot_out = out / 'marble-boot'
     boot_out.mkdir(exist_ok=True)
@@ -193,7 +127,7 @@ def main():
         '-I', str(iris_linux),
     ]
     late_boot_sources = {'MarbleBacklight.cpp', 'MarbleUsb.cpp', 'NativeLegacyDisplay.cpp', 'VtParavirt.cpp'}
-    updated_boot_objs = list(bt_objs)
+    updated_boot_objs = []
     with (boot_out / 'compile.log').open('w') as log:
         for src in boot_sources:
             obj = boot_out / (src.stem + '.o')
@@ -208,21 +142,9 @@ def main():
                 obj = late
             updated_boot_objs.append(obj)
 
-    gpu_archive = gpu_dir / 'libMarbleGpu.a'
-    gpu_backup = out / 'base-libMarbleGpu.a'
     boot_archive = boot_dir / 'libMarbleBoot.a'
-    boot_backup = out / 'base-libMarbleBoot.a'
-    shutil.copy2(gpu_archive, gpu_backup)
-    shutil.copy2(boot_archive, boot_backup)
-    try:
-        subprocess.run(['xcrun', 'ar', 'r', gpu_archive, *updated_gpu_objs], check=True)
-        subprocess.run(['xcrun', 'ar', 'r', boot_archive, *updated_boot_objs], check=True)
-        release(tree, out, env, tomllib.loads(PROFILE.read_text()))
-    finally:
-        shutil.copy2(gpu_backup, gpu_archive)
-        shutil.copy2(boot_backup, boot_archive)
-        gpu_backup.unlink(missing_ok=True)
-        boot_backup.unlink(missing_ok=True)
+    subprocess.run(['xcrun', 'ar', 'r', boot_archive, *updated_boot_objs], check=True)
+    release(tree, out, env, profile)
 
     subprocess.run([sys.executable, DEVICE / 'scripts/build_ios18_arm64e.py', 'prelink', '--output', out],
                    env=env, check=True)
@@ -231,8 +153,6 @@ def main():
         'kernel': str(fileset),
         'kernel_sha256': sha(fileset),
         'native_sha256': sha(out / 'kernel.native.macho'),
-        'adreno740_upstream': 'fabdf173f4de125f4e5d09c961539658694e95f6',
-        'baseline': 'rootstage-bluetooth-connection-timing',
     }
     (out / 'kernel-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(json.dumps(manifest, indent=2))

@@ -239,8 +239,9 @@ def accelerator_abi(root, obj, out):
     return [out / 'gpu-bindings.o', out / 'gpu-addresses.o']
 
 
-def kernel(root):
-    source = source_tree(root)
+def kernel(root, source=None):
+    staged = source is not None
+    source = source or source_tree(root)
     tree = root / 'tree'
     out = tree / 'build/marble-gpu'
     out.mkdir(parents=True, exist_ok=True)
@@ -296,7 +297,7 @@ def kernel(root):
     archive = out / 'libMarbleGpu.a'
     archive.unlink(missing_ok=True)
     subprocess.run(['xcrun', 'ar', 'rcs', archive, *objects], check=True)
-    (out / 'build.json').write_text(json.dumps(dict(sources=SOURCES, archive=str(archive),
+    (out / 'build.json').write_text(json.dumps(dict(sources=({'tree': str(source)} if staged else SOURCES), archive=str(archive),
         sha256=sha(archive), objects=[p.name for p in objects], abi='arm64e / 22H384'), indent=2) + '\n')
     print(archive)
 

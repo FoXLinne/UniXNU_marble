@@ -82,48 +82,34 @@ def prepare(out, upstream, stack, profile):
     work = tree / '.cache/xnu-work'
     if not work.exists():
         subprocess.run(['git', 'clone', '--quiet', '--shared', reference, work], check=True)
-    patch = DEVICE / profile['kernel']['patch']
-    performance_patch = DEVICE / profile['kernel']['performance_patch']
-    apply_patch(work, patch)
-    apply_patch(work, DEVICE / profile['kernel']['gpu_patch'])
-    ui_patch = DEVICE / profile['kernel']['ui_patch']
-    apply_patch(work, ui_patch)
-    filesystem_patch = DEVICE / profile['kernel']['filesystem_patch']
-    apply_patch(work, filesystem_patch)
-    rtc_patch = DEVICE / 'patches/xnu-11417/native-rtc.patch'
-    apply_patch(work, rtc_patch)
-    apply_patch(work, performance_patch)
-    native_pac_el0_patch = DEVICE / 'patches/xnu-11417/native-pac-el0.patch'
-    apply_patch(work, native_pac_el0_patch)
-    dataprotect_patch = DEVICE / 'patches/xnu-11417/sheng-owner-dataprotect.patch'
-    apply_patch(work, dataprotect_patch)
-    console_patch = DEVICE / 'patches/xnu-11417/early-video-console.patch'
-    apply_patch(work, console_patch)
-    metal_cache_patch = DEVICE / 'patches/xnu-11417/metal-cache-access.patch'
-    apply_patch(work, metal_cache_patch)
-    cache_times_patch = DEVICE / 'patches/xnu-11417/metal-cache-times.patch'
-    apply_patch(work, cache_times_patch)
-    microtime_patch = DEVICE / 'patches/xnu-11417/fractional-mhz-microtime.patch'
-    apply_patch(work, microtime_patch)
-    msgbuf_patch = DEVICE / 'patches/xnu-11417/release-msgbuf-size.patch'
-    apply_patch(work, msgbuf_patch)
-    backlight_patch = DEVICE / 'ios18/source/patches/xnu/zzwb-native-sandbox-grant-set-properties.patch'
-    apply_patch(work, backlight_patch)
-    appsync_patch = DEVICE / 'patches/xnu-11417/appsync-user-trust.patch'
-    apply_patch(work, appsync_patch)
-    apply_patch(work, DEVICE / 'patches/xnu-11417/wifi-association-event-cluster.patch')
-    launch_constraints_patch = DEVICE / 'ios18/source/patches/xnu/zzyc-owner-skip-launch-constraints.patch'
-    apply_patch(work, launch_constraints_patch)
-    apply_patch(work, DEVICE / 'patches/xnu-11417/haptics-device-access.patch')
-    retained_sleep_patch = DEVICE / 'patches/xnu-11417/marble-retained-sleep.patch'
-    apply_patch(work, retained_sleep_patch)
-    gpu_page_size_patch = DEVICE / 'patches/xnu-11417/webkit-gpu-page-size.patch'
-    apply_patch(work, gpu_page_size_patch)
+    board_patches = DEVICE / 'patches/xnu-11417'
+    common = DEVICE / 'ios18/source/patches'
+    patches = [
+        DEVICE / profile['kernel'][key]
+        for key in ('patch', 'gpu_patch', 'ui_patch', 'filesystem_patch')
+    ] + [
+        board_patches / 'native-rtc.patch',
+        DEVICE / profile['kernel']['performance_patch'],
+        board_patches / 'native-pac-el0.patch',
+        board_patches / 'sheng-owner-dataprotect.patch',
+        board_patches / 'early-video-console.patch',
+        board_patches / 'metal-cache-access.patch',
+        board_patches / 'metal-cache-times.patch',
+        board_patches / 'fractional-mhz-microtime.patch',
+        board_patches / 'release-msgbuf-size.patch',
+        common / 'xnu/zzwb-native-sandbox-grant-set-properties.patch',
+        board_patches / 'appsync-user-trust.patch',
+        board_patches / 'wifi-association-event-cluster.patch',
+        common / 'xnu/zzyc-owner-skip-launch-constraints.patch',
+        board_patches / 'haptics-device-access.patch',
+        board_patches / 'marble-retained-sleep.patch',
+        board_patches / 'webkit-gpu-page-size.patch',
+        common / 'xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch',
+    ]
+    for patch in patches:
+        apply_patch(work, patch)
     patch_list = out / 'xnu-patches.list'
-    patch_list.write_text(str(patch) + '\n' + str(DEVICE / profile['kernel']['gpu_patch']) + '\n' + str(ui_patch) + '\n' + str(filesystem_patch) + '\n' + str(rtc_patch) + '\n' + str(performance_patch) + '\n' + str(native_pac_el0_patch) + '\n' + str(dataprotect_patch) + '\n' + str(console_patch) + '\n')
-    with patch_list.open('a') as stream:
-        stream.write(str(metal_cache_patch) + '\n' + str(cache_times_patch) + '\n' + str(microtime_patch) + '\n' + str(msgbuf_patch) + '\n' + str(backlight_patch) + '\n' + str(appsync_patch) + '\n' + str(launch_constraints_patch) + '\n')
-        stream.write(str(retained_sleep_patch) + '\n' + str(gpu_page_size_patch) + '\n')
+    patch_list.write_text(''.join(f'{patch}\n' for patch in patches))
     env = dict(os.environ, UNIXNU_XNU_TAG='xnu-' + os_spec['xnu_version'],
                UNIXNU_XNU_COMMIT=os_spec['xnu_revision'], UNIXNU_XNU_DARWIN=os_spec['darwin'],
                UNIXNU_XNU_VERSION=os_spec['xnu_version'], UNIXNU_XNU_ARCH=os_spec['arch'],
@@ -132,6 +118,21 @@ def prepare(out, upstream, stack, profile):
                JOBS='2', PATH=os.pathsep.join([str(Path(sys.executable).parent),
                        '/opt/homebrew/opt/llvm/bin', '/opt/homebrew/opt/lld/bin', os.environ['PATH']]))
     return tree, env
+
+
+def build_platform(tree, out, env):
+    record = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
+    if not record.is_file():
+        with (out / 'kernel-bootstrap.log').open('w') as log:
+            subprocess.run(['bash', str(tree / 'scripts/build-xnu-4k-baseline.sh')],
+                           cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    for name, arguments in [('corecrypto', ['build-corecrypto-14.py']),
+                            ('corecrypto-namespace', ['build-corecrypto-14.py', '--namespace']),
+                            ('platform', ['build-arm-driver.py', 'ArmDTPlatform']),
+                            ('cpu', ['build-arm-driver.py', 'ArmCpu'])]:
+        with (out / (name + '-build.log')).open('w') as log:
+            subprocess.run([sys.executable, tree / 'scripts' / arguments[0], *arguments[1:]],
+                           cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
 def release(tree, out, env, profile):
@@ -654,18 +655,7 @@ def main():
         print(boot_image(out, upstream, stack, profile, args.unique_chip_id))
         return
     if args.command == 'kernel':
-        record = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
-        if not record.is_file():
-            with (out / 'kernel-bootstrap.log').open('w') as log:
-                subprocess.run(['bash', str(tree / 'scripts/build-xnu-4k-baseline.sh')],
-                               cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-        for name, arguments in [('corecrypto', ['build-corecrypto-14.py']),
-                                ('corecrypto-namespace', ['build-corecrypto-14.py', '--namespace']),
-                                ('platform', ['build-arm-driver.py', 'ArmDTPlatform']),
-                                ('cpu', ['build-arm-driver.py', 'ArmCpu'])]:
-            with (out / (name + '-build.log')).open('w') as log:
-                subprocess.run([sys.executable, tree / 'scripts' / arguments[0], *arguments[1:]],
-                               cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        build_platform(tree, out, env)
         env = dict(env, XNU_BOOTSTRAP='0', XNU_SOURCE_CORECRYPTO14='1',
                    XNU_ARM_DT_PLATFORM='1', XNU_ARMCPU='1', XNU_NATIVE_PAN='1', XNU_NATIVE_CS_HASH_CACHE='1',
                    XNU_EXTRA_CFLAGS=NATIVE_CFLAGS,

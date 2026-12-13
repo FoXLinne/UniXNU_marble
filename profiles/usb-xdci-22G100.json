@@ -1,6 +1,6 @@
 {
  "kernelcache_sha256": "ca40e9e341804a4c55c43de06088bed67a046e3ea379aabe9f25542c42e081f0",
- "source": "outputs/UniXNU_marble/usb-fix-20261109/usb-inputs/kernelcache.decompressed",
+ "source": "outputs/UniXNU_marble/ios18-port/native-metal/inputs/usb-22G100/kernelcache.decompressed",
  "bundle": "com.apple.driver.AppleUSBXDCI",
  "upstream": "e4efe95c903a737e0f5955e5b50a8fb4d2a7d718",
  "import_slide": "0x4000000",
