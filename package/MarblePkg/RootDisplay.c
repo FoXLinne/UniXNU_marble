@@ -101,6 +101,12 @@ STATIC BOOLEAN PanelCommand(UINT8 Command, UINT8 First, UINT8 Second, UINT32 Len
   return PanelPacket(0xc0390000U|Length,
     0xff000000U|((Length==3 ? Second : 0xffU)<<16)|(First<<8)|Command,8,NULL);
 }
+STATIC BOOLEAN PanelCommandHs(UINT8 Command, UINT8 First, UINT8 Second, UINT32 Length) {
+  /* Active-video brightness updates must stay in HS mode so DSI does not
+   * repeatedly toggle HS->LP-11->HS mid-frame and corrupt OLED scanout. */
+  return PanelPacketMode(0xc0390000U|Length,
+    0xff000000U|((Length==3 ? Second : 0xffU)<<16)|(First<<8)|Command,8,NULL,FALSE,NULL,NULL);
+}
 /* Short DCS responses: the controller returns network-byte-order packets.
  * Keep their data type and payload together so a failed read stays observable.
  * DCS 0x0a bit 2 is display-on, bit 4 is sleep-out; 0x52 returns brightness.
@@ -117,7 +123,7 @@ STATIC VOID PanelReadState(VOID) {
 STATIC BOOLEAN PanelBrightness(UINT32 Level) {
   if (Level<4) Level=4;
   if (Level>4095) Level=4095;
-  if (!mPanelAsleep && !PanelCommand(0x51,(UINT8)(Level>>8),(UINT8)Level,3)) return FALSE;
+  if (!mPanelAsleep && !PanelCommandHs(0x51,(UINT8)(Level>>8),(UINT8)Level,3)) return FALSE;
   mPanelBrightness=Level;
   return TRUE;
 }

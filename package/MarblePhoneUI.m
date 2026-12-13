@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -486,9 +487,48 @@ static void install(void *context)
     installed = true;
 }
 
+// QuartzCore iOS 18.7.11 (22H384): disable AGX hardware tile-store rotation
+// (MTLTextureDescriptor setRotation:3 + transposed projection matrix) in
+// backboardd so landscape apps render full-screen via standard GPU shader rotation.
+static bool hwRotDisabled;
+static void installDisableHardwareSurfaceRotation(const struct mach_header *header, intptr_t slide)
+{
+    if (__atomic_load_n(&hwRotDisabled, __ATOMIC_ACQUIRE)) return;
+    if (!header || header->magic != MH_MAGIC_64) return;
+    if (strcmp(getprogname(), "backboardd") != 0) return;
+    static const uint8_t kQuartzCoreUUID[16] = {
+        0x22, 0x09, 0x34, 0x9c, 0x88, 0xb3, 0x36, 0x1d,
+        0xa6, 0x7f, 0x4a, 0x24, 0x22, 0x3e, 0xb2, 0x08
+    };
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
+    const uint8_t *cmd = (const uint8_t *)(mh + 1);
+    bool matched = false;
+    for (uint32_t i = 0; i < mh->ncmds; ++i) {
+        const struct load_command *lc = (const struct load_command *)cmd;
+        if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(struct uuid_command)) {
+            const struct uuid_command *uc = (const struct uuid_command *)lc;
+            if (memcmp(uc->uuid, kQuartzCoreUUID, 16) == 0) matched = true;
+            break;
+        }
+        if (lc->cmdsize == 0) break;
+        cmd += lc->cmdsize;
+    }
+    if (!matched) return;
+    // Verify CA::OGL::MetalContext::get_surface ldrb w19, [x8, #0xc98] at 0x184771e68.
+    const uint32_t *insn = (const uint32_t *)((uintptr_t)0x184771e68ULL + (uintptr_t)slide);
+    if (*insn != 0x39726113u) return;
+    volatile uint8_t *fbcFlag = (volatile uint8_t *)((uintptr_t)0x1eb138c98ULL + (uintptr_t)slide);
+    volatile int64_t *fbcOnce = (volatile int64_t *)((uintptr_t)0x1eb1382d0ULL + (uintptr_t)slide);
+    __atomic_store_n(fbcFlag, (uint8_t)1u, __ATOMIC_RELEASE);
+    __atomic_store_n(fbcOnce, (int64_t)-1LL, __ATOMIC_RELEASE);
+    __atomic_store_n(&hwRotDisabled, true, __ATOMIC_RELEASE);
+    void (*note)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "native_bridge_metal_note");
+    if (note) note("qc_no_hw_rot=1");
+}
+
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
-    (void)header; (void)slide;
+    installDisableHardwareSurfaceRotation(header, slide);
     installLegacySliderTelemetry();
     installNativeScreen();
     installSegmentationSave();
