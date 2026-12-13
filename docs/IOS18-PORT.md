@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 启动与存储 | UFS 启动，64 GiB Data，RootStage 可读内核日志。Apple USB 曾配对并运行 SSH | 两种 USB 模式分别验证拔插和锁屏重连 |
 | NativeMetal 与 GLES | 桌面、Safari、设置可渲染，动态条纹和游戏字体修复。v13 强制 SYSMEM 后出现闪烁和发热，v14 恢复 GMEM、程序复用及 IOSurface 围栏等待 | Arcaea 实际游玩核对丢字、Sky 音符和闪烁，复测 PiliPlus 画面 |
-| 视频 | v7 真机播放 H.264、HEVC 8 位 1080p60 和 HEVC 10 位 4K30，PiliPlus 729 帧零丢帧 | VP9 实际解码和连续切换视频 |
+| 视频 | v7 播放 H.264、HEVC 8 位 1080p60 和 HEVC 10 位 4K30，PiliPlus 729 帧零丢帧。Infuse 播放 H.264 1080p 时硬件解码器输出 5 帧。`InfusePlus.dylib` 调用播放器缺失的 `remainingLabelType` 引发闪退 | 用原版 Infuse 复测同一视频。验证 VP9 和连续切换视频 |
 | 音频与触觉 | perf-v2 两轮熄屏恢复后游戏有声。内核自检可振动 | 主动锁屏后播放、系统触觉入口 |
 | 显示与电源 | 标准与放大视图、自动锁屏、调频有真机记录。高速亮度写入通过主机回归测试 | 观察自动调暗、点按回亮、深睡后触摸和实体键唤醒。验证电池统计，接入环境光与原彩 |
 | 网络与蓝牙 | Wi-Fi 关联、DHCP、睡眠恢复收包。鼠标可配对和重连，AirPods 出盒掉线 | 蓝牙音频、键盘及多设备连接 |
