@@ -129,9 +129,11 @@ def main():
     parser.add_argument('--bluetooth-firmware', type=Path, help='Stock marble Bluetooth firmware matching firmware/bluetooth/manifest.json')
     parser.add_argument('--video-firmware', type=Path, help='Directory containing stock marble vpu20_4v.mbn firmware')
     parser.add_argument('--kernel', type=Path, help='New fileset kernel built from the current device sources')
-    parser.add_argument('--firmware-binaries', type=Path, help='Built MarbleBoot AARCH64 applications for this candidate')
+    firmware = parser.add_mutually_exclusive_group()
+    firmware.add_argument('--build-firmware', type=Path, help='Rebuild iOS 18 EFI applications in this directory')
+    firmware.add_argument('--firmware-binaries', type=Path, help='Built MarbleBoot AARCH64 applications for this candidate')
     parser.add_argument('--baseline', type=Path,
-                        help='Running candidate directory containing temporary-boot.json and kernel.macho')
+                        help='Directory with board settings and stage templates, optionally a prior kernel')
     parser.add_argument('--display-scale', type=int, choices=(2, 3),
                         help='Integer artwork scale; FrontBoard uses the panel-to-layout point scale')
     parser.add_argument('--cpu-regs', default=','.join(hex(value) for value in XNU_AFFINITIES),
@@ -178,13 +180,14 @@ def main():
     platform = DEVICE / 'firmware'
     if args.firmware_binaries:
         binaries = args.firmware_binaries.resolve()
-    elif candidate:
+    elif candidate and not args.build_firmware:
         binaries = args.baseline / 'Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64'
     else:
         # The iOS 18 handoff uses the v3 RootStage table in its DarwinBoot.
-        stack = stage_ios18_build(out / 'firmware-stack')
+        work = args.build_firmware.resolve() if args.build_firmware else out
+        stack = stage_ios18_build(work / 'firmware-stack')
         stage_ios18('DarwinBoot', stack / 'drivers/DarwinBoot')
-        binaries = build_applications(out, platform, stack)
+        binaries = build_applications(work, platform, stack)
     kernel = out / 'kernel.macho'
     selected_kernel = args.kernel or (args.baseline / 'kernel.macho' if candidate else root / 'kernel.fileset.macho')
     shutil.copyfile(selected_kernel, kernel)
@@ -206,10 +209,13 @@ def main():
         gpu = json.loads((root / 'gpu/userspace.json').read_text())
     if hashlib.sha256(addon.read_bytes()).hexdigest() != gpu['addon_sha256']:
         raise ValueError('GPU addon differs from its signed userspace build')
+    # Overlay all runtime directories in order and compress the addon once.
+    directories = []
     bluetooth_runtime = None
     if args.bluetooth_runtime:
-        if not inherit_addon or not args.temporary or 'qbt=1' not in candidate['boot_args'].split():
-            parser.error('--bluetooth-runtime requires a temporary Bluetooth-enabled baseline with its complete addon')
+        if (not candidate or not args.temporary or 'qbt=1' not in candidate['boot_args'].split()
+                or not (inherit_addon or args.gpu_addon) or args.wifi_runtime):
+            parser.error('--bluetooth-runtime requires a temporary Bluetooth-enabled baseline and matching addon')
         runtime = args.bluetooth_runtime.resolve()
         bluetooth_runtime = json.loads((runtime / 'report.json').read_text())
         expected_files = {'bin/unixnu-BlueTool', 'xpc/launchd.plist', 'xpc/launchd.plist.sig'}
@@ -226,10 +232,7 @@ def main():
             if {str(path.relative_to(runtime)) for path in (runtime / entry).rglob('*') if path.is_file()} != {
                     relative for relative in expected_files if relative.startswith(entry + '/') }:
                 raise ValueError('Unexpected files in Bluetooth runtime ' + entry)
-        modified = out / 'bluetooth-runtime.gpuaddon'
-        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py', addon, modified,
-                        'bin', runtime / 'bin', 'xpc', runtime / 'xpc'], check=True)
-        addon = modified
+        directories += ['bin', runtime / 'bin', 'xpc', runtime / 'xpc']
     appsync = None
     if args.appsync_runtime:
         addon, appsync = append_appsync(addon, args.appsync_runtime.resolve(), out / 'runtime.gpuaddon')
@@ -241,13 +244,8 @@ def main():
         for relative, digest in wifi_runtime['files'].items():
             if hashlib.sha256((args.wifi_runtime / relative).read_bytes()).hexdigest() != digest:
                 raise ValueError('Wi-Fi runtime differs from build: ' + relative)
-        directories = []
         for prefix, relative in wifi_runtime['directories'].items():
             directories += [prefix, args.wifi_runtime / relative]
-        wifi_addon = out / 'wifi-runtime.gpuaddon'
-        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
-                        addon, wifi_addon, *directories], check=True)
-        addon = wifi_addon
         args.kernel_arg.append('marble-wifi-service=1')
     haptics_runtime = None
     if args.haptics_runtime:
@@ -257,13 +255,10 @@ def main():
         for relative, digest in haptics_runtime['files'].items():
             if hashlib.sha256((args.haptics_runtime / relative).read_bytes()).hexdigest() != digest:
                 raise ValueError('Haptics runtime differs from build: ' + relative)
-        directories = []
+        if bluetooth_runtime and 'xpc' in haptics_runtime['directories']:
+            parser.error('The diagnostic haptics launchd cache would replace the Bluetooth jobs')
         for prefix, relative in haptics_runtime['directories'].items():
             directories += [prefix, args.haptics_runtime / relative]
-        haptics_addon = out / 'haptics-runtime.gpuaddon'
-        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
-                        addon, haptics_addon, *directories], check=True)
-        addon = haptics_addon
         args.kernel_arg.append('marble-haptics=2')
     wifi_firmware = None
     if args.wifi_firmware:
@@ -274,18 +269,12 @@ def main():
                 raise ValueError('Wi-Fi firmware differs from selected profile: ' + entry['name'])
         prefix = re.search(r'^#define MARBLE_WIFI_FIRMWARE_PREFIX "([^"]+)"',
                            (DEVICE / 'package/MarbleWifiFirmware.h').read_text(), re.M).group(1)
-        wifi_addon = out / 'wifi.gpuaddon'
-        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
-                        addon, wifi_addon, prefix, args.wifi_firmware.resolve()], check=True)
-        addon = wifi_addon
+        directories += [prefix, args.wifi_firmware.resolve()]
     if args.video_firmware:
         vfw = args.video_firmware.resolve()
         if not (vfw / 'vpu20_4v.mbn').is_file():
             raise ValueError('Video firmware directory missing vpu20_4v.mbn: ' + str(vfw))
-        video_addon = out / 'video-firmware.gpuaddon'
-        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
-                        addon, video_addon, 'firmware/qcom/sm7475/marble', vfw], check=True)
-        addon = video_addon
+        directories += ['firmware/qcom/sm7475/marble', vfw]
     bluetooth_firmware = None
     if args.bluetooth_firmware:
         manifest = DEVICE / 'firmware/bluetooth/manifest.json'
@@ -299,11 +288,13 @@ def main():
                 raise ValueError('Bluetooth firmware differs from its marble manifest: ' + name)
         prefix = re.search(r'^#define MARBLE_BT_FIRMWARE_PREFIX "([^"]+)"',
                            (DEVICE / 'package/MarbleBluetoothFirmware.h').read_text(), re.M).group(1)
-        bluetooth_addon = out / 'bluetooth.gpuaddon'
-        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
-                        addon, bluetooth_addon, prefix, args.bluetooth_firmware.resolve()], check=True)
-        addon = bluetooth_addon
+        directories += [prefix, args.bluetooth_firmware.resolve()]
         args.kernel_arg.append('qbt=1')
+    if directories:
+        merged = out / 'merged.gpuaddon'
+        subprocess.run([sys.executable, DEVICE / 'ios18/source/scripts/addon-add-dir.py',
+                        addon, merged, *directories], check=True)
+        addon = merged
     data = kernel.read_bytes()
     data += bytes(-len(data) % 4096)
     offset = len(data)
@@ -590,8 +581,9 @@ def main():
             appsync_build=appsync['build'] if appsync else None), indent=2) + '\n')
     if candidate:
         data = json.loads(report.read_text())
-        data['baseline_candidate'] = args.baseline.name
-        data['baseline_kernel_sha256'] = candidate['kernel_sha256']
+        if not args.kernel:
+            data['baseline_candidate'] = args.baseline.name
+            data['baseline_kernel_sha256'] = candidate['kernel_sha256']
         if inherit_addon:
             for key in ('appsync_runtime', 'appsync_build', 'wifi_firmware', 'wifi_runtime',
                         'haptics_runtime', 'bluetooth_firmware_manifest_sha256'):

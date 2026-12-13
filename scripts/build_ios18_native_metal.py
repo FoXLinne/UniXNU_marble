@@ -417,7 +417,7 @@ def main():
         frontend_source_sha256=sha(NM_REPO / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm'),
         seed_pack=seed_pack_info,
         cdhashes=dict(cdhash=bundle_cdhash, phone_ui_cdhash=phone_ui_cdhash),
-        sources=dict(NativeMetal=nm_rev, Adreno740='fabdf173f4de125f4e5d09c961539658694e95f6'),
+        sources=dict(NativeMetal=nm_rev),
     )
     (out_dir / 'userspace.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(json.dumps(manifest, indent=2))
