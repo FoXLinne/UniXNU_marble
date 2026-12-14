@@ -163,16 +163,6 @@ def bootloader(wait_for=None):
     if wait_for is not None and (wait_for == 'marble' or not re.fullmatch(r'[a-zA-Z0-9._-]+', wait_for)):
         raise SystemExit('请填写引导加载器的硬件序列号')
     deadline = time.monotonic() + 60 if wait_for else None
-    devices = fastboot_devices()
-    if not wait_for and devices == ['marble']:
-        from root_control import RootUsb
-        usb = RootUsb(timeout_ms=5000)
-        try:
-            usb.command('reboot-bootloader')
-        finally:
-            usb.close()
-        deadline = time.monotonic() + 30
-        devices = []
 
     def remaining(limit):
         if deadline is None:
@@ -183,6 +173,20 @@ def bootloader(wait_for=None):
         return min(limit, left)
 
     while True:
+        try:
+            devices = fastboot_devices(remaining(8))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if deadline is None:
+                raise
+            devices = []
+        if deadline is None and devices == ['marble']:
+            from root_control import RootUsb
+            usb = RootUsb(timeout_ms=5000)
+            try:
+                usb.command('reboot-bootloader')
+            finally:
+                usb.close()
+            deadline = time.monotonic() + 30
         # Never send a reboot while waiting for a specific bootloader. A
         # transient RootStage can be the new image's preboot USB interface.
         if wait_for and devices.count(wait_for) > 1:
@@ -203,7 +207,6 @@ def bootloader(wait_for=None):
         if deadline is None:
             raise SystemExit('请检查目标手机的引导加载器 Fastboot 连接')
         time.sleep(remaining(0.5))
-        devices = fastboot_devices(remaining(8))
 
 
 def boot(slot, wait_for=None):

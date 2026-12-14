@@ -115,6 +115,16 @@ class Packages(unittest.TestCase):
         self.assertFalse((self.root / 'last-boot').exists())
 
     @patch('marble.time.sleep')
+    @patch('marble.fastboot_devices', side_effect=[subprocess.TimeoutExpired('fastboot', 8),
+           subprocess.CalledProcessError(1, 'fastboot'), ['marble'], ['target']])
+    @patch('marble.fastboot_var', side_effect=['marble', 'no'])
+    def test_wait_survives_enumeration_errors(self, getvar, devices, sleep):
+        with patch('root_control.RootUsb', side_effect=AssertionError()):
+            self.assertEqual(marble.bootloader('target'), 'target')
+        self.assertEqual(devices.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
+
+    @patch('marble.time.sleep')
     @patch('marble.fastboot_devices', side_effect=[['marble'], ['marble'], [], ['serial']])
     @patch('marble.fastboot_var', side_effect=['marble', 'no'])
     @patch('root_control.RootUsb')
