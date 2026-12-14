@@ -342,16 +342,6 @@
       "fetched_at": "2026-11-20T22:46:20.780896+08:00"
     },
     {
-      "url": "https://github.com/steelbrain/metal2vulkan",
-      "path": "work/UniXNU/.cache/gpu-reference/metal2vulkan",
-      "branch": "development",
-      "revision": "053e789a0e962a09a1c382e68adfb8f2d5fefeba",
-      "commit_date": "2026-11-17T02:01:49-08:00",
-      "subject": "Re-pin the runtime sources at the landing tip",
-      "status": "fetched",
-      "fetched_at": "2026-11-20T22:46:22.147228+08:00"
-    },
-    {
       "url": "https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa",
       "path": "work/UniXNU/.cache/mesa-work",
       "branch": "upstream/main",

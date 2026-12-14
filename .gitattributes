@@ -1,1 +1,2 @@
-upstream_patches/*.patch -whitespace
+patches/components/*.patch -whitespace
+patches/mesa/*.patch -whitespace

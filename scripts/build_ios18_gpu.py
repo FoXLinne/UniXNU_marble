@@ -1,152 +1,20 @@
 #!/usr/bin/env python3
-"""Build the Marble A725 kernel and Metal runtime for the 22H384 target."""
-import argparse
+"""Build the Marble A725 kernel objects for the 22H384 target."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import sys
-import tempfile
-import tomllib
-
-from prepare_ios18_wallpaper import prepare_wallpaper
-from marble_sources import stage_ios18, stage_ios18_build
 
 DEVICE = Path(__file__).resolve().parents[1]
 LLVM = Path('/opt/homebrew/opt/llvm/bin')
 PROFILE = json.loads((DEVICE / 'profiles/gpu-22H384.json').read_text())
-ORIGINS = {entry['name']: entry for entry in json.loads((DEVICE / 'source_origins.json').read_text())['sources']}
-SOURCES = {name: ORIGINS['ios18-build' if name == 'UniXNU' else name]['upstream_commit']
-           for name in PROFILE['sources']}
 
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def translator_patch_inputs():
-    return {name: sha(DEVICE / name) for name in PROFILE['translator']['patches']}
-
-
-def stage_translator(gpu):
-    snapshot = PROFILE['translator']['snapshot']
-    patches = translator_patch_inputs()
-    patch_id = hashlib.sha256(''.join(patches.values()).encode()).hexdigest()
-    tree_id = subprocess.check_output(
-        ['git', '-C', DEVICE, 'rev-parse', '--verify', snapshot], text=True).strip()
-    destination = gpu / f'metal2vulkan-{tree_id[:12]}-{patch_id[:12]}'
-    if not destination.is_dir():
-        with tempfile.TemporaryDirectory(prefix='translator-', dir=gpu) as temporary:
-            archive = Path(temporary) / 'source.tar'
-            tree = Path(temporary) / 'tree'
-            tree.mkdir()
-            subprocess.run(['git', '-C', DEVICE, 'archive', '-o', archive, snapshot], check=True)
-            subprocess.run(['tar', '-xf', archive, '-C', tree], check=True)
-            for patch in patches:
-                subprocess.run(['git', 'apply', DEVICE / patch], cwd=tree, check=True)
-            try:
-                tree.rename(destination)
-            except FileExistsError:
-                if not destination.is_dir():
-                    raise
-    return destination
-
-
-def phone_ui(root):
-    gpu = root / 'gpu'
-    manifest = json.loads((gpu / 'userspace.json').read_text())
-    addon, owner = gpu / 'metal.gpuaddon', gpu / 'owner.trustcache'
-    if sha(addon) != manifest['addon_sha256'] or sha(owner) != manifest['trust_cache_sha256']:
-        raise RuntimeError('Phone UI input differs from its signed userspace manifest')
-    with tempfile.TemporaryDirectory(prefix='phone-ui-', dir=gpu) as temporary:
-        stage = Path(temporary) / 'stage'
-        subprocess.run([sys.executable, DEVICE / 'scripts/build_phone_ui.py', '--addon', addon,
-                        '--output', stage, '--target', 'ios18'], check=True)
-        report = json.loads((stage / 'phone-ui.json').read_text())
-        if report['turnip_sha256'] != manifest.get('turnip_bundle_sha256', report['turnip_sha256']):
-            raise RuntimeError('Phone UI bundle changed the signed Turnip library')
-        shutil.copyfile(stage / 'phone-ui.gpuaddon', addon)
-    identity = tomllib.loads((DEVICE / 'profiles/ios-18.7.11-22H384.toml').read_text())['ui_identity']
-    wallpaper = prepare_wallpaper(addon, Path('/Volumes/CrystalUpdate22H384.N841OS'),
-                                  identity, gpu / 'wallpaper-assets')
-    trust = manifest['cdhashes']
-    trust['cdhash'], trust['phone_ui_cdhash'] = report['cdhashes'][1], report['cdhashes'][0]
-    entries = sorted(bytes.fromhex(trust[key]) for key in
-                     ('cdhash', 'turnip_cdhash', 'daemon_cdhash', 'phone_ui_cdhash'))
-    identity = hashlib.sha256(b''.join(entries)).digest()[:16]
-    owner.write_bytes(struct.pack('<I16sI', 2, identity, len(entries)) + b''.join(
-        entry + bytes([2, 0, 0, 0]) for entry in entries))
-    manifest.update(addon_sha256=sha(addon), trust_cache_sha256=sha(owner),
-                    turnip_bundle_sha256=report['turnip_sha256'],
-                    phone_ui_target=report['target'], phone_ui_source_sha256=sha(DEVICE / 'package/MarblePhoneUI.m'),
-                    wallpaper=wallpaper)
-    (gpu / 'userspace.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print(addon)
-
-
-def source_tree(root):
-    gpu = root / 'gpu'
-    gpu.mkdir(exist_ok=True)
-    tree = gpu / 'UniXNU'
-    stage_ios18_build(tree)
-    for name in SOURCES:
-        if name != 'UniXNU':
-            stage_ios18(name, gpu / name)
-    for name in ('AdrenoPM4', 'AdrenoFirmware'):
-        stage_ios18(name, gpu / name)
-    stage_ios18('GopFramebuffer', root / 'GopFramebuffer')
-    host_patch = DEVICE / 'patches/UniXNU/ios18-gpu-host.patch'
-    applied = subprocess.run(['git', '-C', tree, 'apply', '--reverse', '--check', host_patch],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if applied.returncode:
-        subprocess.run(['git', '-C', tree, 'apply', host_patch], check=True)
-    links = {
-        gpu / 'GopFramebuffer': root / 'GopFramebuffer',
-        tree / 'drivers/Adreno740': gpu / 'Adreno740',
-        tree / 'drivers/AdrenoMetal': gpu / 'AdrenoMetal',
-        tree / 'drivers/GopFramebuffer': root / 'GopFramebuffer',
-        tree / 'kits/ArmSmmu4K': gpu / 'ArmSmmu4K',
-        tree / 'kits/AdrenoPM4': gpu / 'AdrenoPM4',
-        tree / 'kits/AdrenoFirmware': gpu / 'AdrenoFirmware',
-    }
-    for path, target in links.items():
-        if path.is_symlink() and path.resolve() != target.resolve():
-            path.unlink()
-        if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
-            path.rmdir()
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to(target.resolve(), target_is_directory=True)
-    cache = tree / '.cache'
-    if cache.is_symlink():
-        cache.unlink()
-    cache.mkdir(exist_ok=True)
-    shared = DEVICE.parent / 'UniXNU/.cache'
-    for path in shared.iterdir():
-        target = cache / path.name
-        if path.name != 'gpu-reference' and path.suffix != '.log' and not target.exists():
-            target.symlink_to(path.resolve(), target_is_directory=path.is_dir())
-    reference = cache / 'gpu-reference'
-    reference.mkdir(exist_ok=True)
-    translator = stage_translator(gpu)
-    translator_link = reference / 'metal2vulkan'
-    if translator_link.is_symlink() and translator_link.resolve() != translator.resolve():
-        translator_link.unlink()
-    elif translator_link.exists() and not translator_link.is_symlink():
-        archived = gpu / 'metal2vulkan-reference-963f0e64'
-        translator_link.rename(archived)
-    if not translator_link.exists():
-        translator_link.symlink_to(translator.resolve(), target_is_directory=True)
-    inputs = tree / 'scripts/data/gpu-metal-vulkan-inputs.json'
-    pins = json.loads(inputs.read_text())
-    pin = PROFILE['translator']
-    pins['translator'] = {key: pin[key] for key in ('repository', 'commit', 'branch') if key in pin}
-    inputs.write_text(json.dumps(pins, indent=2) + '\n')
-    (gpu / 'sources.json').write_text(json.dumps(SOURCES, indent=2) + '\n')
-    return tree
 
 
 def compile_source(tree, source, obj, includes, log):
@@ -239,9 +107,7 @@ def accelerator_abi(root, obj, out):
     return [out / 'gpu-bindings.o', out / 'gpu-addresses.o']
 
 
-def kernel(root, source=None):
-    staged = source is not None
-    source = source or source_tree(root)
+def kernel(root, source):
     tree = root / 'tree'
     out = tree / 'build/marble-gpu'
     out.mkdir(parents=True, exist_ok=True)
@@ -297,118 +163,6 @@ def kernel(root, source=None):
     archive = out / 'libMarbleGpu.a'
     archive.unlink(missing_ok=True)
     subprocess.run(['xcrun', 'ar', 'rcs', archive, *objects], check=True)
-    (out / 'build.json').write_text(json.dumps(dict(sources=({'tree': str(source)} if staged else SOURCES), archive=str(archive),
+    (out / 'build.json').write_text(json.dumps(dict(sources={'tree': str(source)}, archive=str(archive),
         sha256=sha(archive), objects=[p.name for p in objects], abi='arm64e / 22H384'), indent=2) + '\n')
     print(archive)
-
-
-def userspace(root):
-    tree = source_tree(root)
-    mesa = root / 'gpu/Mesa'
-    stage_ios18('Mesa', mesa)
-    source_link = tree / '.cache/mesa-work'
-    if source_link.is_symlink():
-        source_link.unlink()
-    if not source_link.exists():
-        source_link.symlink_to(mesa.resolve(), target_is_directory=True)
-    manifest = tree / 'scripts/data/adreno-compiler-inputs.json'
-    pins = json.loads((DEVICE / 'ios18/source/scripts/data/adreno-compiler-inputs.json').read_text())
-    manifest.write_text(json.dumps(pins, indent=2) + '\n')
-    turnip_out = tree / 'build/mesa-tu-ios18'
-    info = turnip_out / 'meson-info/meson-info.json'
-    if info.is_file() and Path(json.loads(info.read_text())['directories']['source']).resolve() != mesa.resolve():
-        previous = turnip_out.with_name('mesa-tu-ios18-before-source-fix')
-        turnip_out.rename(previous)
-    # arm64e Metal callers use the upstream Rust PAC boundary, built against the 18.0 ABI.
-    for name in ('build-turnip-darwin.py', 'build-adreno-metal-plugin.py', 'build-adreno-metal-bridge.py'):
-        original = (DEVICE / 'ios18/source/scripts' / name).read_text()
-        translated = (original.replace('ios27', 'ios18').replace('ios27.0', 'ios18.0')
-                                           .replace("'27.0'", "'18.0'").replace('iOS 27', 'iOS 18')
-                                           .replace('plugin27', 'plugin18'))
-        if name == 'build-adreno-metal-plugin.py':
-            translated = translated.replace('bundle.mkdir(parents=True)',
-                'bundle.mkdir(parents=True)\nshutil.copyfile(ROOT / "build/QuartzCore.metallib", bundle / "QuartzCore.metallib")')
-        (tree / 'scripts' / name).write_text(translated)
-    build = tree / 'build'
-    build.mkdir(exist_ok=True)
-    # Keep the Rust dependency cache; Cargo binds each archive to its source and compilation target.
-    rust_cache = build / 'm2v-target'
-    existing = DEVICE.parent / 'UniXNU/build/m2v-target'
-    if not rust_cache.exists() and existing.exists():
-        rust_cache.symlink_to(existing.resolve(), target_is_directory=True)
-    volumes = [Path('/Volumes/CrystalUpdate22H384.N841OS'),
-               Path('/Volumes/CrystalUpdate22H384.N841SystemCryptex')]
-    libraries = set()
-    for volume in volumes:
-        if not volume.is_dir():
-            raise RuntimeError(f'Mount the original 22H384 volume: {volume}')
-        for path in volume.rglob('*.metallib'):
-            if path.is_file():
-                libraries.add('/' + str(path.relative_to(volume)))
-    quartzcore = volumes[1] / 'System/Library/Frameworks/QuartzCore.framework/default.metallib'
-    shutil.copyfile(quartzcore, build / 'QuartzCore.metallib')
-    libraries.discard('/System/Library/Frameworks/QuartzCore.framework/default.metallib')
-    libraries.add('/System/Library/Extensions/NativeAdrenoMetal.bundle/QuartzCore.metallib')
-    prime = build / 'prime-list.txt'
-    prime.write_text(''.join(name + '\n' for name in sorted(libraries)))
-    env = dict(os.environ, PATH=os.pathsep.join([str(Path(sys.executable).parent),
-               str(Path.home() / '.cargo/bin'), '/opt/homebrew/bin', '/opt/homebrew/opt/llvm/bin',
-               os.environ['PATH']]))
-    for name, arguments in [('turnip', ['build-turnip-darwin.py', '--target', 'ios18']),
-                            ('plugin', ['build-adreno-metal-plugin.py', '--target', 'ios18', '--no-replay'])]:
-        with (root / 'gpu' / (name + '-build.log')).open('w') as log:
-            subprocess.run([sys.executable, tree / 'scripts' / arguments[0], *arguments[1:]],
-                           cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-    addon = root / 'gpu/metal.gpuaddon'
-    addon.unlink(missing_ok=True)
-    env['ADRENO_PLUGIN_DIR'] = str(build / 'adreno-metal-plugin18')
-    subprocess.run([sys.executable, tree / 'scripts/make-gpu-addon.py', '--publish', '--no-daemon',
-                    '--prime-list', prime, addon], env=env, check=True)
-    trust = json.loads((build / 'adreno-metal-plugin18/trust.json').read_text())
-    entries = sorted(bytes.fromhex(trust[key]) for key in ('cdhash', 'turnip_cdhash', 'daemon_cdhash'))
-    identity = hashlib.sha256(b''.join(entries)).digest()[:16]
-    module = struct.pack('<I16sI', 2, identity, len(entries)) + b''.join(
-        entry + bytes([2, 0, 0, 0]) for entry in entries)
-    owner = root / 'gpu/owner.trustcache'
-    owner.write_bytes(module)
-    (root / 'gpu/userspace.json').write_text(json.dumps(dict(
-        sources={**SOURCES, 'Mesa': ORIGINS['ios18-Mesa']['upstream_commit'],
-                 'metal2vulkan': PROFILE['translator']['commit']},
-        target='arm64e-apple-ios18.0', addon=str(addon), addon_sha256=sha(addon),
-        trust_cache=str(owner), trust_cache_sha256=sha(owner), cdhashes=trust,
-        primelist_entries=len(libraries), translator=PROFILE['translator']['commit'],
-        translator_snapshot=PROFILE['translator']['snapshot'],
-        translator_patches_sha256=translator_patch_inputs(),
-        quartzcore_metallib_sha256=sha(quartzcore),
-        turnip_sha256=sha(build / 'mesa-tu-ios18/src/freedreno/vulkan/libvulkan_freedreno.dylib')),
-        indent=2) + '\n')
-    phone_ui(root)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('kernel', 'userspace', 'ui', 'all'))
-    parser.add_argument('--root', required=True, type=Path)
-    parser.add_argument('--assets', type=Path)
-    parser.add_argument('--images', type=Path)
-    parser.add_argument('--data-seed', type=Path)
-    parser.add_argument('--skip-setup', action='store_true')
-    args = parser.parse_args()
-    root = args.root.resolve()
-    if args.command != 'all':
-        {'kernel': kernel, 'userspace': userspace, 'ui': phone_ui}[args.command](root)
-        return
-    if not args.images or not args.data_seed:
-        parser.error('all requires --images and --data-seed from the retained iOS 18 installation')
-    userspace(root)
-    for command in ('kernel', 'prelink'):
-        subprocess.run([sys.executable, DEVICE / 'scripts/build_ios18_arm64e.py', command,
-                        '--output', root], check=True)
-    subprocess.run([sys.executable, DEVICE / 'scripts/pack_ios18_ufs.py', '--root', root,
-                    '--assets', (args.assets or root / 'gpu/boot').resolve(),
-                    '--images', args.images.resolve(), '--data-seed', args.data_seed.resolve(),
-                    '--temporary', *(['--skip-setup'] if args.skip_setup else [])], check=True)
-
-
-if __name__ == '__main__':
-    main()

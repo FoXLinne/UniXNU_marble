@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild marble drivers and relink the iOS 18 release kernel with NativeMetal and Iris."""
+import argparse
 import json
 import subprocess
 import sys
@@ -40,7 +41,10 @@ def compile_from_record(record_path: Path, source: Path, obj: Path, extra_flags:
 
 
 def main():
-    out = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/native-metal/kernel'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, default=DEVICE.parents[1] /
+                        'outputs/UniXNU_marble/ios18-port/native-metal/kernel')
+    out = parser.parse_args().output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     base = DEVICE.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/build'
     profile = tomllib.loads(PROFILE.read_text())
@@ -52,6 +56,8 @@ def main():
         target = (base / name).resolve()
         if link.is_symlink() or link.exists():
             if link.resolve() != target:
+                if not link.is_symlink():
+                    raise SystemExit(f'Existing path conflicts with build input: {link}')
                 link.unlink()
                 link.symlink_to(target)
         else:

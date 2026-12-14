@@ -2,6 +2,7 @@
 """Host verification for marble's UFS transport headers, alignment planner, range lock, buffer pool, and write cache."""
 from pathlib import Path
 import subprocess
+import tomllib
 
 repo = Path(__file__).resolve().parents[2]
 out = repo.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/host-tests/marble-ufs'
@@ -339,8 +340,10 @@ assert start_fn.index('publishData(dataBytes, provider);') < start_fn.index('for
     'Data must publish before root disks so MobileGestalt NANDSize reads disk0 as 64 GiB Data'
 for required in ('marble_ufs_stats_text', 'marble_storage_stats_text'):
     assert required in rt_src, f'missing in MarbleRuntime18.cpp: {required}'
-arm64e_src = (repo / 'scripts/build_ios18_arm64e.py').read_text()
-assert 'marble-storage-capacity.patch' in arm64e_src, 'missing marble-storage-capacity.patch in build_ios18_arm64e.py'
+profile = tomllib.loads((repo / 'profiles/ios-18.7.11-22H384.toml').read_text())
+series = repo / profile['kernel']['series']
+patches = [(series.parent / line).resolve() for line in series.read_text().splitlines()]
+assert repo / 'patches/xnu-11417/marble-storage-capacity.patch' in patches, 'missing capacity patch in XNU series'
 assert (repo / 'patches/xnu-11417/marble-storage-capacity.patch').is_file(), 'missing XNU capacity patch'
 
 # Unit test the production native_marble_storage_register_data/getattr logic from MarbleSystemOS.c.

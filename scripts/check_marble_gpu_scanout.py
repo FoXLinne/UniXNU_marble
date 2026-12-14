@@ -8,7 +8,7 @@ import tempfile
 
 DEVICE = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--root', type=Path, default=DEVICE.parent.parent / 'outputs/UniXNU_marble/ios18_arm64e')
+parser.add_argument('--root', type=Path, help='Optional historical build tree')
 args = parser.parse_args()
 sys.path.insert(0, str(DEVICE / 'scripts'))
 from pack_ios18_ufs import merge_kernel_args
@@ -22,7 +22,7 @@ for invalid in ('', 'a=1 b=2', '\0', '=1'):
         continue
     raise AssertionError(repr(invalid))
 print('PASS: boot argument replacement and rejected malformed overrides', flush=True)
-driver = args.root.resolve() / 'gpu/AdrenoMetal'
+driver = args.root.resolve() / 'gpu/AdrenoMetal' if args.root else DEVICE / 'ios18/sources/AdrenoMetal'
 source = (DEVICE / 'package/MarbleAdreno.cpp').read_text()
 start = source.index('    static void finishPreemption(')
 end = source.index('    static int gmuWrite(', start)
@@ -34,7 +34,10 @@ fixture = r'''
 using thread_call_param_t = void *;
 static bool inInterrupt;
 static unsigned queued,finished,wakes;
-volatile uint32_t marble_gpu_irq[8];
+volatile uint32_t marble_gpu_irq[8], marble_gpu_clock_count;
+volatile uint64_t marble_gpu_clock[64][4];
+static bool native_gpu_trace_enabled() {return true;}
+static uint64_t mach_absolute_time() {return 123;}
 static bool native_adreno_preempt_irq() {assert(!inInterrupt);++finished;return true;}
 static void thread_call_enter(void *) {assert(inInterrupt);++queued;}
 using event_t = void *;
@@ -42,7 +45,9 @@ static void thread_wakeup(event_t) {++wakes;}
 struct CommandProcessor {
     uint32_t status=0,cleared=0,interrupts=0;
     void *preemptCall=this;
-    uint32_t read(uint32_t reg) {assert(reg==GEN7_RBBM_INT_0_STATUS);return status;}
+    uint32_t read(uint32_t reg) {if (reg==GEN7_RBBM_INT_0_STATUS) return status;
+        assert(reg==0x31c || reg==0x31d || reg==0x980 || reg==0x981);
+        return reg;}
     void write(uint32_t reg,uint32_t value) {assert(reg==GEN7_RBBM_INT_CLEAR_CMD);cleared=value;}
 ''' + handlers + r'''
 };
@@ -59,6 +64,10 @@ int main() {
     assert(finished==1 && marble_gpu_irq[7]==1);
     inInterrupt=true;cp.status=0;cp.interrupt(&cp);
     assert(wakes==3 && queued==1 && cp.interrupts==3);
+    cp.status=MarbleGpuFenceInterrupt;
+    while (cp.interrupts<64) cp.interrupt(&cp);
+    assert(marble_gpu_clock_count==1 && marble_gpu_clock[1][1]==123);
+    assert(marble_gpu_clock[1][2]==0x31d0000031cULL && marble_gpu_clock[1][3]==0x98100000980ULL);
 }
 '''
 with tempfile.TemporaryDirectory(prefix='marble-gpu-scanout-') as tmp:

@@ -31,7 +31,8 @@ def main():
         record = dict(source)
         record.update(source_digest(ROOT / source['local']))
         records.append(record)
-    output = ROOT / 'source_snapshot.json'
+    output = ROOT / 'build/source_snapshot.json'
+    output.parent.mkdir(exist_ok=True)
     output.write_text(json.dumps({'device': 'marble', 'sources': records}, indent=2) + '\n')
     print(output)
 

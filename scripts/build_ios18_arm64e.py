@@ -47,8 +47,6 @@ def checkout(path, url, revision, tag=None):
 
 
 def apply_patch(work, patch):
-    if Path(work).name in ('SoftwareAES', 'NativeRamBlock', 'XnuPrelink'):
-        return
     applied = subprocess.run(['git', '-C', work, 'apply', '--reverse', '--check', patch],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if applied.returncode:
@@ -65,10 +63,13 @@ def prepare(out, upstream, stack, profile):
     tree = out / 'tree'
     (tree / 'refer').mkdir(parents=True, exist_ok=True)
     (tree / '.cache').mkdir(exist_ok=True)
-    for source in (stack / 'refer').iterdir():
+    for source in [reference, *(stack / 'refer').iterdir()]:
         target = tree / 'refer' / source.name
+        expected = reference if source.name == 'xnu' else source.resolve()
+        if target.is_symlink() and target.resolve() != expected:
+            target.unlink()
         if not target.exists():
-            target.symlink_to(reference if source.name == 'xnu' else source.resolve(), target_is_directory=True)
+            target.symlink_to(expected, target_is_directory=True)
     for name in ('drivers', 'kits', 'package'):
         target = tree / name
         if target.is_symlink() and target.resolve() != (stack / name).resolve():
@@ -82,31 +83,8 @@ def prepare(out, upstream, stack, profile):
     work = tree / '.cache/xnu-work'
     if not work.exists():
         subprocess.run(['git', 'clone', '--quiet', '--shared', reference, work], check=True)
-    board_patches = DEVICE / 'patches/xnu-11417'
-    common = DEVICE / 'ios18/source/patches'
-    patches = [
-        DEVICE / profile['kernel'][key]
-        for key in ('patch', 'gpu_patch', 'ui_patch', 'filesystem_patch')
-    ] + [
-        board_patches / 'native-rtc.patch',
-        DEVICE / profile['kernel']['performance_patch'],
-        board_patches / 'native-pac-el0.patch',
-        board_patches / 'sheng-owner-dataprotect.patch',
-        board_patches / 'early-video-console.patch',
-        board_patches / 'metal-cache-access.patch',
-        board_patches / 'metal-cache-times.patch',
-        board_patches / 'fractional-mhz-microtime.patch',
-        board_patches / 'release-msgbuf-size.patch',
-        common / 'xnu/zzwb-native-sandbox-grant-set-properties.patch',
-        board_patches / 'appsync-user-trust.patch',
-        board_patches / 'wifi-association-event-cluster.patch',
-        common / 'xnu/zzyc-owner-skip-launch-constraints.patch',
-        board_patches / 'haptics-device-access.patch',
-        board_patches / 'marble-retained-sleep.patch',
-        board_patches / 'webkit-gpu-page-size.patch',
-        board_patches / 'marble-storage-capacity.patch',
-        common / 'xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch',
-    ]
+    series = DEVICE / profile['kernel']['series']
+    patches = [(series.parent / name).resolve() for name in series.read_text().splitlines() if name]
     for patch in patches:
         apply_patch(work, patch)
     patch_list = out / 'xnu-patches.list'
@@ -667,13 +645,12 @@ def main():
                  source_revision('SoftwareAES'))
         checkout(out / 'AppleKeyStoreState', 'https://github.com/UniXNU/AppleKeyStoreState.git',
                  source_revision('AppleKeyStoreState'))
-        apply_patch(out / 'SoftwareAES', DEVICE / 'patches/SoftwareAES/arm64e-base.patch')
         checkout(out / 'GopFramebuffer', 'https://github.com/UniXNU/GopFramebuffer.git',
                  source_revision('GopFramebuffer'))
         checkout(out / 'IOHIDFamily', 'https://github.com/apple-oss-distributions/IOHIDFamily.git',
                  'e31e90a24c27ad6cbe981650d12a1a4124065b03', 'IOHIDFamily-2238.120.5')
         from build_ios18_gpu import kernel as build_gpu
-        build_gpu(out)
+        build_gpu(out, source=stack)
         build_board(tree, env)
         storage = out / 'IOStorageFamily-323'
         checkout(storage, 'https://github.com/apple-oss-distributions/IOStorageFamily.git',
@@ -681,7 +658,6 @@ def main():
         ram = out / 'NativeRamBlock'
         checkout(ram, 'https://github.com/UniXNU/NativeRamBlock.git',
                  source_revision('RamBlock'))
-        apply_patch(ram, DEVICE / 'patches/NativeRamBlock/data-snapshot.patch')
         from build_ios18_storage import build as build_storage
         build_storage(tree, storage, ram)
         with (out / 'kernel-build.log').open('w') as log:
@@ -694,7 +670,6 @@ def main():
         cache = fetch(out, upstream, profile)
     tool = out / 'XnuPrelink'
     checkout(tool, profile['upstream']['prelink_url'], profile['upstream']['prelink_commit'])
-    apply_patch(tool, DEVICE / profile['upstream']['prelink_patch'])
     native = out / 'kernel.native.macho'
     output = out / 'kernel.fileset.macho'
     if 'com.apple.driver.AppleUSBXDCI' in profile['kernel']['roots']:

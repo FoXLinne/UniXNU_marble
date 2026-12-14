@@ -12,19 +12,19 @@ local = "socs/sm7475"
 
 [[source]]
 name = "ArmDTPlatform"
-local = "ios17/source/drivers/ArmDTPlatform"
+local = "ios18/sources/ArmDTPlatform"
 kind = "driver"
 git = "https://github.com/UniXNU/ArmDTPlatform.git"
 
 [[source]]
 name = "ArmCpu"
-local = "ios17/source/drivers/ArmCpu"
+local = "ios18/sources/ArmCpu"
 kind = "driver"
 git = "https://github.com/UniXNU/ArmCpu.git"
 
 [[source]]
 name = "DarwinBoot"
-local = "ios17/source/drivers/DarwinBoot"
+local = "ios18/sources/DarwinBoot"
 kind = "driver"
 git = "https://github.com/UniXNU/DarwinBoot.git"
 
@@ -48,7 +48,7 @@ git = "https://github.com/UniXNU/GopFramebuffer.git"
 
 [[source]]
 name = "QcomGeniSpi"
-local = "ios17/source/drivers/NativeGeniSpi"
+local = "ios18/sources/QcomGeniSpi"
 kind = "driver"
 git = "https://github.com/UniXNU/QcomGeniSpi.git"
 

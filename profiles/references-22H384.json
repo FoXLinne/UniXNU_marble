@@ -1,0 +1,30 @@
+{
+  "AvailabilityVersions": [
+    "https://github.com/apple-oss-distributions/AvailabilityVersions.git",
+    "933f9360f1b70dfbda5548386a3d65e0358b4f7d"
+  ],
+  "IOStorageFamily": [
+    "https://github.com/apple-oss-distributions/IOStorageFamily.git",
+    "e45fbe30a7879e0b16e26dddb78538f1b00e0bff"
+  ],
+  "corecrypto-2023": [
+    "https://github.com/ONLYA/corecrypto-2023.git",
+    "11fba65b12d8830630e248dfa8344caf8b065f26"
+  ],
+  "libdispatch": [
+    "https://github.com/apple-oss-distributions/libdispatch.git",
+    "30fe6a7d945340ce69cef121132f049e810089a5"
+  ],
+  "libplatform": [
+    "https://github.com/apple-oss-distributions/libplatform.git",
+    "a00a4cc36da2110578bcf3b8eeeeb93dcc7f4e11"
+  ],
+  "libpthread": [
+    "https://github.com/apple-oss-distributions/libpthread.git",
+    "c0e60fb5ecfc54cf379c261d3f9572cc22ded891"
+  ],
+  "xnu": [
+    "https://github.com/apple-oss-distributions/xnu.git",
+    "43a90889846e00bfb5cf1d255cdc0a701a1e05a4"
+  ]
+}

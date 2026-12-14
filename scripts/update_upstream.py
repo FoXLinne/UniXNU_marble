@@ -37,8 +37,7 @@ def refresh(record):
         if attempt < 3:
             time.sleep(4 * (attempt + 1))
     response.check_returncode()
-    branch = ('development' if 'steelbrain/metal2vulkan' in record['url'] else
-              re.search(r'^ref: refs/heads/(\S+)\s+HEAD$', response.stdout, re.M)[1])
+    branch = re.search(r'^ref: refs/heads/(\S+)\s+HEAD$', response.stdout, re.M)[1]
     for attempt in range(4):
         response = git(path, 'fetch', '--prune', '--depth=1', '--filter=blob:none', 'origin',
                        f'+refs/heads/{branch}:refs/remotes/origin/{branch}', text=True)

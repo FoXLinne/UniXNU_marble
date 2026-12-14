@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 DEVICE = Path(__file__).resolve().parents[1]
@@ -38,14 +39,6 @@ def copy_sources(source, destination, excluded=()):
     shutil.copytree(source, destination, dirs_exist_ok=True, symlinks=True,
                     copy_function=copy_source_file,
                     ignore=shutil.ignore_patterns('.git', '__pycache__', *excluded))
-    return destination
-
-
-def stage_ios17(destination):
-    destination = copy_sources(DEVICE / 'ios17/source', destination)
-    for name, relative in (('Mesa', '.cache/mesa-work'),
-                           ('metal2vulkan', '.cache/gpu-reference/metal2vulkan')):
-        copy_sources(DEVICE / 'ios17/sources' / name, destination / relative)
     return destination
 
 
@@ -90,8 +83,28 @@ def stage_ios18_stack(destination):
         stage_ios18(name, destination / 'kits' / name)
     references = destination / 'refer'
     references.mkdir(exist_ok=True)
-    for source in (DEVICE.parent / 'UniXNU/refer').iterdir():
-        target = references / source.name
+    pins = json.loads((DEVICE / 'profiles/references-22H384.json').read_text())
+    for name, (url, revision) in pins.items():
+        # prepare() supplies the 22H384 kernel checkout separately.
+        if name == 'xnu':
+            continue
+        source = DEVICE.parent / 'UniXNU/refer' / name
+        if not source.exists():
+            source = DEVICE.parents[1] / 'outputs/UniXNU_marble/references' / name
+            if not source.exists():
+                source.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=source.parent) as temp:
+                    checkout = Path(temp) / name
+                    subprocess.run(['git', 'init', '-q', checkout], check=True)
+                    subprocess.run(['git', '-C', checkout, 'fetch', '--depth=1', url, revision], check=True)
+                    subprocess.run(['git', '-C', checkout, 'checkout', '-q', '--detach', revision], check=True)
+                    checkout.rename(source)
+        head = subprocess.check_output(['git', '-C', source, 'rev-parse', 'HEAD'], text=True).strip()
+        if head != revision:
+            raise RuntimeError(f'{source}: expected {revision}, found {head}')
+        target = references / name
+        if target.is_symlink() and target.resolve() != source.resolve():
+            target.unlink()
         if not target.exists():
             target.symlink_to(source.resolve(), target_is_directory=True)
     return destination
