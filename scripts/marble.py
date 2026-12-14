@@ -348,6 +348,16 @@ def main():
         return status()
     if args.action == 'debug':
         from marble_debug import debug
+        if args.task in ('follow', 'archive'):
+            import signal
+
+            # Unwind the capture context even when the terminal closes or
+            # a supervisor stops just the parent of idevicesyslog.
+            def stop_capture(signum, frame):
+                raise SystemExit(128 + signum)
+
+            for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                signal.signal(signum, stop_capture)
         return debug(args, INPUTS, fastboot_devices, fastboot_var)
     lock = Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock'
     with lock.open('a') as stream:

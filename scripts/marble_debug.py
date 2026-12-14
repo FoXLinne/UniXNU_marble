@@ -291,11 +291,8 @@ def debug(args, inputs, fastboot_devices, fastboot_var):
     if args.output is not None:
         raise SystemExit('--output 适用于 debug archive')
     if args.task == 'follow':
-        try:
-            note('等待 marble 日志连接')
-            return follow(udid, args.via, args.kernel, args.seconds)
-        except KeyboardInterrupt:
-            return
+        note('等待 marble 日志连接')
+        return follow(udid, args.via, args.kernel, args.seconds)
     if args.seconds or args.kernel:
         raise SystemExit('debug follow 支持 --seconds 与 --kernel，debug archive 支持 --seconds')
     active = routes(udid, args.via)

@@ -3,6 +3,9 @@ import io
 import json
 import os
 import plistlib
+import select
+import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -176,6 +179,34 @@ sys.stdout.buffer.write(data if '-n' in sys.argv else data[:1536])
             self.assertEqual(set(self.root.iterdir()), {output, archive, tool, self.root / 'stage'})
             with patch('marble_debug.ARCHIVE_LIMIT', 512), self.assertRaisesRegex(SystemExit, '上限'):
                 debug.archive_logs(UDID, 'usb', 120, self.root / 'huge.tar')
+
+    def test_terminal_close_releases_the_subscription(self):
+        tools = {'idevice_id': f'print("{UDID} (USB)")',
+                 'idevicesyslog': f'''import os, time
+print('[connected:{UDID}]')
+print(os.getpid(), flush=True)
+time.sleep(10)'''}
+        for name, source in tools.items():
+            tool = self.root / name
+            tool.write_text(f'#!{sys.executable}\n' + source)
+            tool.chmod(0o700)
+        command = [sys.executable, '-c',
+                   'import marble, pathlib; marble.INPUTS = pathlib.Path.cwd(); marble.main()',
+                   'debug', 'follow', '--seconds', '6']
+        env = dict(os.environ, PATH=str(self.root), PYTHONPATH=str(marble.SCRIPTS))
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            with subprocess.Popen(command, cwd=self.root, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as parent:
+                try:
+                    self.assertTrue(select.select([parent.stdout], [], [], 5)[0])
+                    subscriber = int(parent.stdout.readline())
+                    parent.send_signal(sig)
+                    self.assertEqual(parent.wait(timeout=3), 128 + sig)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(subscriber, 0)
+                finally:
+                    if parent.poll() is None:
+                        parent.kill()
 
     def test_invalid_archive(self):
         for content in [b'', bytes(2048), b'bad data' * 512, b'incomplete']:
