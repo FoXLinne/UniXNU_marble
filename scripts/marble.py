@@ -95,6 +95,7 @@ def compile_part(part, path, script, version, only):
 
 def build(name, only, usb_owner='firmware'):
     from clean_workspace import reserve_slot
+    from marble_package import file_digest
     if name in LINKS or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]*', name):
         raise SystemExit('请使用独立的候选名')
     slot = FINAL / name
@@ -128,7 +129,8 @@ def build(name, only, usb_owner='firmware'):
         report = json.loads((out / REPORT).read_text())
         if (device, metal) != (revision(DEVICE), revision(METAL)):
             raise SystemExit('构建期间源码版本变化，请重新构建')
-        report.update(image=str(slot / IMAGE), build=f'marble {device}  NativeMetal {metal}')
+        report.update(image=str(slot / IMAGE), boot_sha256=file_digest(out / IMAGE),
+                      build=f'marble {device}  NativeMetal {metal}')
         ready = out / 'ready'
         ready.mkdir()
         for file in (IMAGE, 'kernel.macho'):
@@ -205,6 +207,11 @@ def bootloader(wait_for=None):
 
 
 def boot(slot, wait_for=None):
+    report = json.loads((slot / REPORT).read_text())
+    if 'boot_sha256' in report:
+        from marble_package import file_digest
+        if file_digest(slot / IMAGE) != report['boot_sha256']:
+            raise SystemExit('镜像摘要与清单冲突，已取消启动')
     serial = bootloader(wait_for)
     cmd = ['fastboot', '-s', serial]
     subprocess.run([*cmd, 'boot', slot / IMAGE], check=True, timeout=60)
@@ -219,6 +226,21 @@ def kernel_identity(kernel):
     native = Image(collection.data, collection.entries['com.apple.kernel'][1])
     offset = native.command(0x1b)[0] + 8  # LC_UUID
     return native.base + offset - native.at, UUID(bytes=bytes(native.data[offset:offset + 16]))
+
+
+def verify_package(slot, baseline=None):
+    from marble_package import verify, inventory, compare
+    report = json.loads((slot / REPORT).read_text())
+    result = verify(slot, IMAGE, report)
+    result['kernel_uuid'] = str(kernel_identity(slot / CONFIG['kernel'])[1])
+    if baseline:
+        previous = json.loads((baseline / REPORT).read_text())
+        verify(baseline, IMAGE, previous)
+        result.update(against=baseline.name,
+                      kernel_changed=report['kernel_sha256'] != previous['kernel_sha256'],
+                      owner_trust_cache_changed=report['owner_trust_cache_sha256'] != previous['owner_trust_cache_sha256'],
+                      addon=compare(inventory(baseline / 'runtime.gpuaddon'), inventory(slot / 'runtime.gpuaddon')))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def verify_kernel(kernel, memory):
@@ -301,6 +323,9 @@ def main():
     b.add_argument('--only', choices=('kernel', 'metal', 'pack'), default='all')
     b.add_argument('--usb-owner', choices=('firmware', 'kernel'), default='firmware',
                    help='firmware 运行七核 RootStage，kernel 运行八核 Apple USB')
+    verify = sub.add_parser('verify', help='离线核对临时镜像、启动参数、内核和运行插件')
+    verify.add_argument('name', nargs='?', default='latest')
+    verify.add_argument('--against', metavar='NAME', help='与另一份候选比较可复用文件')
     boot_parser = sub.add_parser('boot')
     boot_parser.add_argument('name', nargs='?', default='current')
     boot_parser.add_argument('--wait-for', metavar='SERIAL', help='等待指定序列号进入引导加载器，最长 60 秒')
@@ -326,6 +351,13 @@ def main():
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == 'build':
             return build(args.name, args.only, args.usb_owner)
+        if args.action == 'verify':
+            import struct
+            import zlib
+            try:
+                return verify_package(select(args.name), select(args.against) if args.against else None)
+            except (KeyError, struct.error, zlib.error, IndexError) as error:
+                raise SystemExit(f'临时镜像或清单字段异常，{error}') from error
         if args.action == 'boot':
             return boot(select(args.name), args.wait_for)
         if args.action == 'fastboot':
