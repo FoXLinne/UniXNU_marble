@@ -1,10 +1,13 @@
 """Read-only Apple USB and Wi-Fi diagnostics for the local marble identity."""
+from contextlib import contextmanager
 import json
 import os
 import plistlib
 import select
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from uuid import UUID
 from xml.parsers.expat import ExpatError
@@ -12,6 +15,8 @@ from xml.parsers.expat import ExpatError
 from build_ios18_arm64e import read_adt
 
 ROUTES = {'usb': 'USB', 'wifi': 'Network'}
+ARCHIVE_REQUEST = 32 * 1024 * 1024
+ARCHIVE_LIMIT = 64 * 1024 * 1024
 PROPERTIES = ('NativeKernelUUID', 'NativeBootSessionUUID', 'NativeCPUCount', 'NativeUSBStage',
               'NativeUSBInterrupts', 'NativeUSBPowerOn', 'NativeUSBPowerOff',
               'NativeUSBCableCalls', 'NativeUSBCableResult')
@@ -111,44 +116,11 @@ def note(message):
     print(time.strftime('%Y-%m-%d %H:%M:%S'), message, file=sys.stderr, flush=True)
 
 
-def stream(udid, route, kernel, deadline, output):
-    """One subscription. Bound startup even when syslog waits after a failed handshake."""
-    command = [*target('idevicesyslog', udid, route), '-x', '--no-colors']
-    if kernel:
-        command.append('-k')
-    connected = False
-    marker = f'[connected:{udid}]\n'.encode()
-    expires = time.monotonic() + 7
-    pending = b''
+@contextmanager
+def capture(command):
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
         try:
-            while True:
-                now = time.monotonic()
-                if now >= deadline:
-                    break
-                if now >= expires:
-                    if not connected or route not in routes(udid, route, min(3, deadline - now)):
-                        break
-                    expires = time.monotonic() + 15
-                    continue
-                if not select.select([child.stdout], [], [], min(expires, deadline) - now)[0]:
-                    continue
-                data = os.read(child.stdout.fileno(), 65536)
-                if not data:
-                    break
-                if not connected:
-                    pending += data
-                    if marker not in pending:
-                        if len(pending) > 262144:
-                            break
-                        continue
-                    connected = True
-                    note(f'{route} 日志已连接')
-                    data = pending.replace(marker, b'', 1)
-                    pending = b''
-                expires = time.monotonic() + 15
-                output.write(data)
-                output.flush()
+            yield child
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -156,6 +128,111 @@ def stream(udid, route, kernel, deadline, output):
                     child.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     child.kill()
+
+
+def validate_archive(file):
+    # idevicesyslog 1.4.0 ignores the return value from ostrace_create_archive.
+    # Read headers without unpacking device-provided files or following links.
+    size = file.tell()
+    if size < 1536 or size % 512:
+        raise ValueError('日志归档为空或长度异常')
+    file.seek(0)
+    found = False
+    try:
+        with tarfile.open(fileobj=file, mode='r:') as archive:
+            for entry in archive:
+                if entry.isfile() and entry.size:
+                    found = True
+            end = archive.offset
+    except tarfile.TarError as error:
+        raise ValueError('日志归档格式异常') from error
+    # A short transfer may end on a block boundary or inside the final member.
+    file.seek(end)
+    if not found or file.read(1024) != bytes(1024):
+        raise ValueError('日志归档缺少数据或结束标记')
+
+
+def archive_logs(udid, transport, seconds, destination):
+    if destination.exists() or destination.is_symlink():
+        raise SystemExit('日志文件已存在，请指定新路径')
+    message = '请连接已配对的 marble'
+    for route in routes(udid, transport):
+        command = [*target('idevicesyslog', udid, route), '--age-limit', str(seconds),
+                   '--size-limit', str(ARCHIVE_REQUEST), 'archive', '-']
+        with tempfile.NamedTemporaryFile(dir=destination.parent) as file:
+            try:
+                deadline = time.monotonic() + 60
+                with capture(command) as child:
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                            raise ValueError('日志归档接收超时')
+                        block = os.read(child.stdout.fileno(), 65536)
+                        if not block:
+                            break
+                        if file.tell() + len(block) > ARCHIVE_LIMIT:
+                            raise ValueError('日志归档超过本机接收上限')
+                        file.write(block)
+                    if child.wait(timeout=max(0, deadline - time.monotonic())):
+                        raise ValueError('日志归档请求失败，请检查配对和解锁状态')
+                validate_archive(file)
+            except (ValueError, subprocess.TimeoutExpired) as error:
+                message = f'{route} {error}' if isinstance(error, ValueError) else f'{route} 日志归档接收超时'
+                note(message)
+                continue
+            os.link(file.name, destination)
+            print(destination)
+            return
+    raise SystemExit(message)
+
+
+def stream(udid, route, kernel, deadline, output):
+    """One subscription. Bound startup even when syslog waits after a failed handshake."""
+    command = [*target('idevicesyslog', udid, route), '-x', '--no-colors']
+    if kernel:
+        command.append('-k')
+    connected = False
+    marker = f'[connected:{udid}]\n'.encode()
+    removed = f'[disconnected:{udid}]\n'.encode()
+    expires = time.monotonic() + 7
+    pending = b''
+    with capture(command) as child:
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if now >= expires:
+                if not connected or route not in routes(udid, route, min(3, deadline - now)):
+                    break
+                expires = time.monotonic() + 15
+                continue
+            if not select.select([child.stdout], [], [], min(expires, deadline) - now)[0]:
+                continue
+            data = os.read(child.stdout.fileno(), 65536)
+            if not data:
+                break
+            data = pending + data
+            if not connected:
+                if marker not in data:
+                    if len(data) > 262144:
+                        break
+                    pending = data
+                    continue
+                connected = True
+                note(f'{route} 日志已连接')
+                data = data.replace(marker, b'', 1)
+            expires = time.monotonic() + 15
+            # Control messages can straddle pipe reads. Keep the UDID out
+            # of saved application logs and switch promptly on removal.
+            pending = b''
+            data, detached, _ = data.partition(removed)
+            start = data.rfind(b'[')
+            if not detached and start >= 0 and removed.startswith(data[start:]):
+                data, pending = data[:start], data[start:]
+            output.write(data)
+            output.flush()
+            if detached:
+                break
     return connected
 
 
@@ -186,16 +263,22 @@ def follow(udid, transport, kernel, seconds):
 
 def debug(args, inputs, fastboot_devices, fastboot_var):
     udid = board_udid(inputs)
+    if args.seconds < 0:
+        raise SystemExit('--seconds 请使用非负整数')
+    if args.task == 'archive':
+        if args.output is None or args.kernel:
+            raise SystemExit('debug archive 请用 --output 指定完整日志归档路径，并省略 --kernel')
+        return archive_logs(udid, args.via, args.seconds or 120, args.output)
+    if args.output is not None:
+        raise SystemExit('--output 适用于 debug archive')
     if args.task == 'follow':
-        if args.seconds < 0:
-            raise SystemExit('--seconds 请使用正整数，持续接收请用 0')
         try:
             note('等待 marble 日志连接')
             return follow(udid, args.via, args.kernel, args.seconds)
         except KeyboardInterrupt:
             return
     if args.seconds or args.kernel:
-        raise SystemExit('--seconds 和 --kernel 适用于 debug follow')
+        raise SystemExit('debug follow 支持 --seconds 与 --kernel，debug archive 支持 --seconds')
     active = routes(udid, args.via)
     if args.task == 'probe':
         failure = '请连接已配对的 marble'

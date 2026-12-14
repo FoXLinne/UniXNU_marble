@@ -3,8 +3,8 @@ import io
 import json
 import os
 import plistlib
-import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -109,7 +109,10 @@ if os.getenv('STALLED'):
 sys.stdout.write('[connect')
 sys.stdout.flush()
 time.sleep(.02)
-sys.stdout.write('ed:' + sys.argv[2] + ']\nmessage\n')
+sys.stdout.write('ed:' + sys.argv[2] + ']\nmessage\n[discon')
+sys.stdout.flush()
+time.sleep(.02)
+sys.stdout.write('nected:' + sys.argv[2] + ']\n')
 ''')
         tool.chmod(0o700)
         with patch.dict(os.environ, PATH=str(self.root)):
@@ -120,6 +123,47 @@ sys.stdout.write('ed:' + sys.argv[2] + ']\nmessage\n')
             start = time.monotonic()
             self.assertFalse(debug.stream(UDID, 'wifi', True, start+.2, capture))
             self.assertLess(time.monotonic()-start, 2)
+
+    @patch('marble_debug.routes', return_value=['usb', 'wifi'])
+    @patch('marble_debug.note')
+    def test_recover_archive_after_disconnect(self, note, routes):
+        archive = self.root / 'input.tar'
+        with tarfile.open(archive, mode='w') as writer:
+            entry = tarfile.TarInfo('dev.logarchive/test.tracev3')
+            entry.size = 5
+            writer.addfile(entry, io.BytesIO(b'hello'))
+        tool = self.root / 'idevicesyslog'
+        tool.write_text(f'#!{sys.executable}\n' + r'''
+import sys
+from pathlib import Path
+assert sys.argv[1:3] == ['-u', '00008020-1234567890ABCDEF']
+assert sys.argv[-6:] == ['--age-limit', '120', '--size-limit', '33554432', 'archive', '-']
+data = Path(__file__).with_name('input.tar').read_bytes()
+# Simulate the client reporting success after a partial transfer.
+sys.stdout.buffer.write(data if '-n' in sys.argv else data[:1536])
+''')
+        tool.chmod(0o700)
+        output = self.root / 'saved.tar'
+        with patch.dict(os.environ, PATH=str(self.root)), patch('sys.stdout', io.StringIO()):
+            debug.archive_logs(UDID, 'auto', 120, output)
+            self.assertEqual(output.read_bytes(), archive.read_bytes())
+            self.assertEqual(output.stat().st_mode & 0o077, 0)
+            self.assertTrue(any('usb' in call.args[0] for call in note.call_args_list))
+            with self.assertRaisesRegex(SystemExit, '已存在'):
+                debug.archive_logs(UDID, 'auto', 120, output)
+            routes.return_value = ['usb']
+            with self.assertRaisesRegex(SystemExit, '结束标记'):
+                debug.archive_logs(UDID, 'usb', 120, self.root / 'broken.tar')
+            self.assertEqual(set(self.root.iterdir()), {output, archive, tool, self.root / 'stage'})
+            with patch('marble_debug.ARCHIVE_LIMIT', 512), self.assertRaisesRegex(SystemExit, '上限'):
+                debug.archive_logs(UDID, 'usb', 120, self.root / 'huge.tar')
+
+    def test_invalid_archive(self):
+        for content in [b'', bytes(2048), b'bad data' * 512, b'incomplete']:
+            file = io.BytesIO(content)
+            file.seek(0, 2)
+            with self.assertRaises(ValueError):
+                debug.validate_archive(file)
 
 
 if __name__ == '__main__':
