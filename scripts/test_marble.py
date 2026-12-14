@@ -78,7 +78,7 @@ class Packages(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 marble.boot(new)
         run.assert_not_called()
-        output.side_effect = ['a fastboot', 'product: marble'] * 2
+        output.side_effect = ['a fastboot', 'product: marble', 'is-userspace: no'] * 2
         run.side_effect = [subprocess.CalledProcessError(1, 'fastboot'), None]
         with self.assertRaises(subprocess.CalledProcessError):
             marble.boot(new)
@@ -87,6 +87,54 @@ class Packages(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], ['fastboot', '-s', 'a', 'boot', new / marble.IMAGE])
         self.assertEqual(marble.select('last-boot'), new)
         self.assertEqual(marble.select('current'), old)
+
+    @patch('marble.subprocess.run')
+    @patch('marble.subprocess.check_output')
+    def test_reject_userspace_and_unknown_fastboot(self, output, run):
+        slot = self.slot('new')
+        for answer in ('is-userspace: yes', 'is-userspace: unknown'):
+            output.side_effect = ['a fastboot', 'product: marble', answer]
+            with self.assertRaisesRegex(SystemExit, 'fastbootd'):
+                marble.boot(slot)
+        with self.assertRaises(SystemExit):
+            marble.boot(slot, 'marble')
+        run.assert_not_called()
+        self.assertFalse((self.root / 'last-boot').exists())
+
+    @patch('marble.time.sleep')
+    @patch('marble.fastboot_devices', side_effect=[['marble'], [], ['other'], ['other', 'target'], ['target']])
+    @patch('marble.fastboot_var', side_effect=[subprocess.TimeoutExpired('fastboot', 4), 'marble', 'no'])
+    @patch('marble.subprocess.run', side_effect=subprocess.TimeoutExpired('fastboot', 60))
+    def test_wait_for_serial_never_resends_image(self, run, getvar, devices, sleep):
+        with patch('root_control.RootUsb', side_effect=AssertionError()):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                marble.boot(self.slot('new'), 'target')
+        self.assertTrue(all(call.args[0] == 'target' for call in getvar.call_args_list))
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][1:4], ['-s', 'target', 'boot'])
+        self.assertFalse((self.root / 'last-boot').exists())
+
+    @patch('marble.time.sleep')
+    @patch('marble.fastboot_devices', side_effect=[['marble'], ['marble'], [], ['serial']])
+    @patch('marble.fastboot_var', side_effect=['marble', 'no'])
+    @patch('root_control.RootUsb')
+    def test_stop_at_bootloader(self, usb, getvar, devices, sleep):
+        self.assertEqual(marble.bootloader(), 'serial')
+        usb.return_value.command.assert_called_once_with('reboot-bootloader')
+        usb.return_value.close.assert_called_once_with()
+        self.assertEqual(getvar.call_args.args[:2], ('serial', 'is-userspace'))
+
+    @patch('marble.subprocess.run')
+    @patch('marble.fastboot_devices', return_value=['target', 'target'])
+    def test_ambiguous_serial_and_expired_wait(self, devices, run):
+        slot = self.slot('new')
+        with self.assertRaisesRegex(SystemExit, '重复'):
+            marble.boot(slot, 'target')
+        devices.return_value = []
+        with patch('marble.time.monotonic', side_effect=[0, 61]):
+            with self.assertRaisesRegex(SystemExit, '超时'):
+                marble.boot(slot, 'target')
+        run.assert_not_called()
 
 
 if __name__ == '__main__':

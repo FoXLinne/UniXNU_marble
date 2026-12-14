@@ -184,7 +184,7 @@ def follow(udid, transport, kernel, seconds):
         raise SystemExit('等待 marble 日志连接超时')
 
 
-def debug(args, inputs, fastboot_devices):
+def debug(args, inputs, fastboot_devices, fastboot_var):
     udid = board_udid(inputs)
     if args.task == 'follow':
         if args.seconds < 0:
@@ -219,14 +219,10 @@ def debug(args, inputs, fastboot_devices):
         print('USB 枚举为 RootStage')
     elif len(devices) == 1:
         def getvar(key):
-            command = ['fastboot', '-s', devices[0], 'getvar', key]
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, timeout=4)
-            if result.returncode == 0:
-                for line in result.stdout.splitlines():
-                    if line.startswith(key + ':'):
-                        return line.partition(':')[2].strip()
-            return '未知'
+            try:
+                return fastboot_var(devices[0], key)
+            except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                return '未知'
         if getvar('product') == 'marble':
             label = {'no': '引导加载器 Fastboot', 'yes': '用户空间 fastbootd'}
             print(label.get(getvar('is-userspace'), 'Fastboot 类型未知'), 'marble 槽位', getvar('current-slot'))

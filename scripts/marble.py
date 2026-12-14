@@ -142,14 +142,27 @@ def build(name, only, usb_owner='firmware'):
     print(slot / IMAGE)
 
 
-def fastboot_devices():
-    lines = subprocess.check_output(['fastboot', 'devices'], text=True, timeout=8).splitlines()
+def fastboot_devices(timeout=8):
+    lines = subprocess.check_output(['fastboot', 'devices'], text=True, timeout=timeout).splitlines()
     return [line.split()[0] for line in lines if line.strip()]
 
 
-def boot(slot):
+def fastboot_var(serial, key, timeout=4):
+    info = subprocess.check_output(['fastboot', '-s', serial, 'getvar', key], stderr=subprocess.STDOUT,
+                                   text=True, timeout=timeout)
+    for line in info.splitlines():
+        if line.startswith(key + ':'):
+            return line.partition(':')[2].strip()
+    raise RuntimeError(f'Fastboot 缺少 {key} 响应')
+
+
+def bootloader(wait_for=None):
+    """Wait passively for an exact serial or request the existing RootStage reset once."""
+    if wait_for is not None and (wait_for == 'marble' or not re.fullmatch(r'[a-zA-Z0-9._-]+', wait_for)):
+        raise SystemExit('请填写引导加载器的硬件序列号')
+    deadline = time.monotonic() + 60 if wait_for else None
     devices = fastboot_devices()
-    if devices == ['marble']:
+    if not wait_for and devices == ['marble']:
         from root_control import RootUsb
         usb = RootUsb(timeout_ms=5000)
         try:
@@ -157,18 +170,43 @@ def boot(slot):
         finally:
             usb.close()
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            time.sleep(0.5)
-            devices = fastboot_devices()
-            if devices and devices != ['marble']:
-                break
-    if len(devices) != 1 or devices == ['marble']:
-        raise SystemExit('请连接一台处于引导加载器 Fastboot 模式的 marble')
-    cmd = ['fastboot', '-s', devices[0]]
-    info = subprocess.check_output([*cmd, 'getvar', 'product'], stderr=subprocess.STDOUT,
-                                   text=True, timeout=8)
-    if not re.search(r'^product:\s*marble\s*$', info, re.M):
-        raise SystemExit('目标设备型号与 marble 不符')
+        devices = []
+
+    def remaining(limit):
+        if deadline is None:
+            return limit
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SystemExit('等待引导加载器 Fastboot 超时')
+        return min(limit, left)
+
+    while True:
+        # Never send a reboot while waiting for a specific bootloader. A
+        # transient RootStage can be the new image's preboot USB interface.
+        if wait_for and devices.count(wait_for) > 1:
+            raise SystemExit('检测到重复的 Fastboot 序列号')
+        serial = wait_for if wait_for in devices else None
+        if not wait_for and len(devices) == 1 and devices[0] != 'marble':
+            serial = devices[0]
+        if serial:
+            try:
+                if fastboot_var(serial, 'product', remaining(4)) != 'marble':
+                    raise SystemExit('目标设备型号与 marble 不符')
+                if fastboot_var(serial, 'is-userspace', remaining(4)) != 'no':
+                    raise SystemExit('临时启动需要引导加载器 Fastboot，当前为 fastbootd 或未知状态')
+                return serial
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError):
+                if deadline is None:
+                    raise
+        if deadline is None:
+            raise SystemExit('请检查目标手机的引导加载器 Fastboot 连接')
+        time.sleep(remaining(0.5))
+        devices = fastboot_devices(remaining(8))
+
+
+def boot(slot, wait_for=None):
+    serial = bootloader(wait_for)
+    cmd = ['fastboot', '-s', serial]
     subprocess.run([*cmd, 'boot', slot / IMAGE], check=True, timeout=60)
     point('last-boot', slot)
 
@@ -263,7 +301,10 @@ def main():
     b.add_argument('--only', choices=('kernel', 'metal', 'pack'), default='all')
     b.add_argument('--usb-owner', choices=('firmware', 'kernel'), default='firmware',
                    help='firmware 运行七核 RootStage，kernel 运行八核 Apple USB')
-    sub.add_parser('boot').add_argument('name', nargs='?', default='current')
+    boot_parser = sub.add_parser('boot')
+    boot_parser.add_argument('name', nargs='?', default='current')
+    boot_parser.add_argument('--wait-for', metavar='SERIAL', help='等待指定序列号进入引导加载器，最长 60 秒')
+    sub.add_parser('fastboot', help='从 RootStage 返回引导加载器并检查 Fastboot')
     sub.add_parser('check')
     sub.add_parser('log')
     d = sub.add_parser('debug', help='查看连接、检查进程或接收 Apple 系统日志')
@@ -276,17 +317,24 @@ def main():
         return status()
     if args.action == 'debug':
         from marble_debug import debug
-        return debug(args, INPUTS, fastboot_devices)
+        return debug(args, INPUTS, fastboot_devices, fastboot_var)
     lock = Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock'
     with lock.open('a') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == 'build':
             return build(args.name, args.only, args.usb_owner)
         if args.action == 'boot':
-            return boot(select(args.name))
+            return boot(select(args.name), args.wait_for)
+        if args.action == 'fastboot':
+            bootloader()
+            print('marble 引导加载器 Fastboot 就绪')
+            return
         key = 'last-boot' if (ROOT / 'last-boot').is_symlink() else 'current'
         slot = select(key)
         if args.action == 'log':
+            if (json.loads((slot / REPORT).read_text()).get('usb_owner') == 'kernel'
+                    and fastboot_devices() != ['marble']):
+                raise SystemExit('Apple 实时内核日志请用 ./marble debug follow --kernel，固件恢复后可用 ./marble log')
             return inspect(slot, log=True)
         check_boot(slot)
 
