@@ -25,6 +25,7 @@ class Packages(unittest.TestCase):
         slot.mkdir()
         for f in [marble.IMAGE, marble.REPORT, 'kernel.macho', 'kernel.layout.json']:
             (slot / f).touch()
+        (slot / marble.REPORT).write_text('{}')
         return slot
 
     def test_rotation(self):

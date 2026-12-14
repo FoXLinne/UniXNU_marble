@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import UUID
 
 SCRIPTS = Path(__file__).resolve().parent
 DEVICE = SCRIPTS.parent
@@ -172,13 +173,19 @@ def boot(slot):
     point('last-boot', slot)
 
 
-def verify_kernel(kernel, memory):
-    # kernel_symbols loads the matching fileset reader.
+def kernel_identity(kernel):
+    if 'kc_image' not in sys.modules:
+        sys.path.insert(0, str(DEVICE / 'ios18/sources/XnuPrelink'))
     from kc_image import Image
     collection = Image(kernel.read_bytes())
     native = Image(collection.data, collection.entries['com.apple.kernel'][1])
     offset = native.command(0x1b)[0] + 8  # LC_UUID
-    if memory.read(native.base + offset - native.at, 16) != native.data[offset:offset + 16]:
+    return native.base + offset - native.at, UUID(bytes=bytes(native.data[offset:offset + 16]))
+
+
+def verify_kernel(kernel, memory):
+    address, identity = kernel_identity(kernel)
+    if memory.read(address, 16) != identity.bytes:
         raise SystemExit('运行中的内核与所选候选不匹配，请核对启动版本')
 
 
@@ -205,30 +212,41 @@ def inspect(slot, log=False):
         names = {p['name'] for p in procs if p['state'] != 5}
         if not {'SpringBoard', 'backboardd'} <= names:
             return '等待 SpringBoard 和 backboardd'
-        result = 'SpringBoard 和 backboardd 已运行'
-        print(slot.name, result)
-        report = json.loads((slot / REPORT).read_text())
-        report['result'] = result
-        tmp = slot / '.result'
-        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
-        tmp.replace(slot / REPORT)
-        point('current', slot)
     finally:
         usb.close()
 
 
 def check_boot(slot):
+    report = json.loads((slot / REPORT).read_text())
+    native = report.get('usb_owner') == 'kernel'
+    if native:
+        from marble_debug import board_udid, check_native
+        udid = board_udid(INPUTS)
+        _, identity = kernel_identity(slot / CONFIG['kernel'])
     link = ROOT / 'last-boot'
     age = time.time() - link.lstat().st_mtime if link.is_symlink() else 75
     deadline = time.monotonic() + max(0, 75 - max(0, age))
     previous = None
     while True:
         message = '等待 RootStage 连接'
-        if fastboot_devices() == ['marble']:
+        if native:
+            try:
+                message = check_native(udid, identity, len(report['enabled_cpu_affinities']))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                message = '等待 Apple 设备列表'
+        elif fastboot_devices() == ['marble']:
             message = inspect(slot)
-            if message is None:
-                return
+        if message is None:
+            report['result'] = 'SpringBoard 和 backboardd 已运行'
+            tmp = slot / '.result'
+            tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+            tmp.replace(slot / REPORT)
+            point('current', slot)
+            print(slot.name, report['result'])
+            return
         if time.monotonic() >= deadline:
+            if native:
+                raise SystemExit(message + '，可用 ./marble debug probe 排查连接和启动状态')
             raise SystemExit(message + '，可用 ./marble log 排查启动情况')
         if message != previous:
             print(message, flush=True)
@@ -248,9 +266,17 @@ def main():
     sub.add_parser('boot').add_argument('name', nargs='?', default='current')
     sub.add_parser('check')
     sub.add_parser('log')
+    d = sub.add_parser('debug', help='查看连接、检查进程或接收 Apple 系统日志')
+    d.add_argument('task', nargs='?', choices=('status', 'probe', 'follow'), default='status')
+    d.add_argument('--via', choices=('auto', 'usb', 'wifi'), default='auto')
+    d.add_argument('--kernel', action='store_true', help='筛选内核消息')
+    d.add_argument('--seconds', type=int, default=0, help='接收时长，默认持续至 Ctrl+C')
     args = parser.parse_args()
     if args.action in (None, 'status'):
         return status()
+    if args.action == 'debug':
+        from marble_debug import debug
+        return debug(args, INPUTS, fastboot_devices)
     lock = Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock'
     with lock.open('a') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
