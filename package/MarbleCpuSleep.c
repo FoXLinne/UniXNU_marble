@@ -8,7 +8,7 @@
 
 /* Native retained suspend. XNU owns the CPU shutdown/resume contexts; this
  * board hook supplies a wakeable WFI/WFE state without an Apple PMGR reset.
- * CPU1 (resident USB) is outside XNU's CPU table and stays firmware-owned. */
+ * The ADT omits CPU1 only when the firmware owns USB. */
 #include <pexpert/pexpert.h>
 #include <arm/machine_routines.h>
 #include "MarbleWifi.h"
@@ -17,7 +17,7 @@ extern void arm_init_cpu(cpu_data_t *, uint64_t) __attribute__((noreturn));
 extern void native_marble_cpu_idle(unsigned, _Bool);
 extern void native_marble_cpu_l3_sleep(_Bool);
 extern uint32_t native_resident_pending_wake_command(void);
-extern _Bool native_resident_usb_has_doorbell(void);
+extern _Bool native_resident_usb_needs_poll(void);
 volatile uint64_t marble_system_sleep[24];
 volatile uint64_t marble_system_sleep_wait[8];
 volatile uint64_t marble_wifi_retained_batch[3]; // deferred, deadline, other wake
@@ -98,9 +98,9 @@ void native_marble_retained_sleep(void *opaque)
         // to the retained firmware's memory reader.
         marble_system_sleep[8]=marble_system_sleep[8];
         publish_retained_sleep();
-        // Older resident firmware needs a mailbox deadline. Negotiated
-        // firmware rings the boot core for every pending control command.
-        const _Bool needs_mailbox_timer = !native_resident_usb_has_doorbell();
+        // Only the legacy firmware mailbox needs a deadline. With Apple USB
+        // there is no mailbox, and newer resident firmware sends an SGI.
+        const _Bool needs_mailbox_timer = native_resident_usb_needs_poll();
         uint64_t mailbox_check = 0, armed_deadline = 0;
         uint64_t now;
         __asm__ volatile("mrs %0,cntvct_el0":"=r"(now));

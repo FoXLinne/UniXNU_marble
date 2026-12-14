@@ -140,10 +140,10 @@ extern "C" bool native_resident_prepare(void)
   return return_stub!=0;
 }
 
-extern "C" bool native_resident_usb_has_doorbell(void);
-extern "C" bool native_resident_usb_has_doorbell(void)
+extern "C" bool native_resident_usb_needs_poll(void);
+extern "C" bool native_resident_usb_needs_poll(void)
 {
-  return usbDoorbell;
+  return usb_host && !usbDoorbell;
 }
 
 extern "C" uint32_t native_resident_pending_wake_command(void);
