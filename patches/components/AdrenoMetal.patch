@@ -1,0 +1,180 @@
+diff --git a/GpuScanoutClient.h b/GpuScanoutClient.h
+index 7b259b50b81c13f4f5c99b30ae917f6d8501b0f4..494114c3549b34c41236873ffbbed9ecb4dba808 100644
+--- a/GpuScanoutClient.h
++++ b/GpuScanoutClient.h
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-// Userspace side of the GPU hand-off (boot-arg sheng-fb-gpu=1): serves the display driver's frames with the GPU. For every offered frame the
++// Userspace side of the GPU hand-off (boot-arg fb-gpu=1): serves the display driver's frames with the GPU. For every offered frame the
+ // GPU copies the compositor's surface pages into the scanout mapping (GpuScanoutPresenter.h), and the swap is completed with the GPU's
+ // verdict. A failed copy is reported as failed; the display driver then falls back to its own path and counts it.
+ // The calls reach the kernel through a Transport. In the plugin that is the Adreno accelerator's connection (the original sandbox profiles
+@@ -47,20 +47,34 @@ public:
+         note(0x6710);
+         int status = transport_.call(transport_.context, NGP_METHOD_MODE, nullptr, 0, &mode, sizeof mode);
+         note(0x6711);
+-        if (status || mode.version != NGP_VERSION || mode.format != NGP_BGRX8888 || !mode.width || !mode.height ||
+-            mode.stride < mode.width * 4 || mode.bytes < mode.stride * mode.height) return fail(2, status);
++        if (status || (mode.version != NGP_VERSION && mode.version != NGP_VERSION_BUFFERED) ||
++            mode.format != NGP_BGRX8888 || !mode.width || !mode.height || mode.width > 16384 || mode.height > 16384 ||
++            mode.stride < mode.width * 4 || mode.stride > UINT64_MAX / mode.height ||
++            mode.bytes < mode.stride * mode.height) return fail(2, status);
+         const size_t page = (size_t)getpagesize();
++        if (mode.stride * mode.height > UINT64_MAX - (page - 1)) return fail(2, status);
++        const uint64_t span = (mode.stride * mode.height + page - 1) & ~(uint64_t)(page - 1);
++        buffered_ = mode.version == NGP_VERSION_BUFFERED;
++        if (buffered_ && (span > UINT64_MAX / NGP_MAX_SCANOUT_BUFFERS ||
++                         mode.bytes != span * NGP_MAX_SCANOUT_BUFFERS)) return fail(2, status);
+         uint64_t address = 0, length = 0;
+         note(0x6712);
+         status = transport_.mapScanout(transport_.context, &address, &length);
+         note(0x6713);
+-        if (status || !address || length < mode.bytes) return fail(3, status);
++        if (status || !address || length < mode.bytes || address > UINT64_MAX - length) return fail(3, status);
+         // The mapping covers whole pages; the framebuffer allocation ends on a page boundary, the copy never writes past the last row.
+-        gpupresent::Scanout scanout = {(void *)(uintptr_t)address, (size_t)((mode.bytes + page - 1) & ~(page - 1)), (size_t)mode.stride,
++        gpupresent::Scanout scanout = {(void *)(uintptr_t)address, (size_t)span, (size_t)mode.stride,
+                                        (uint32_t)mode.width, (uint32_t)mode.height};
+         note(0x6714);
+-        scanout_ = scanout;
+-        presenter_ = new gpupresent::Presenter(device, scanout);
++        const unsigned targets = buffered_ ? NGP_MAX_SCANOUT_BUFFERS : 1;
++        for (unsigned i = 0; i < targets; ++i) {
++            scanouts_[i] = scanout;
++            scanouts_[i].base = (void *)(uintptr_t)(address + i * span);
++            presenters_[i] = new gpupresent::Presenter(device, scanouts_[i]);
++            if (!presenters_[i]->ready()) return fail(3, 0);
++        }
++        scanout_ = scanouts_[0];
++        presenter_ = presenters_[0];
+         note(0x6715);
+         if (!presenter_->ready()) return fail(3, 0);
+         stats_->step = 4;
+@@ -70,15 +84,24 @@ public:
+     // protocol error that makes further serving pointless.
+     bool serveOne(uint64_t timeoutMs) {
+         NGPWait wait = {timeoutMs};
+-        NGPSwap swap = {};
++        NGPBufferedSwap buffered = {};
++        NGPSwap &swap = buffered.frame;
+         if (!stats_->timeouts && !stats_->frames) note(0x6720);   // first wait
+-        const int status = transport_.call(transport_.context, NGP_METHOD_WAIT_SWAP, &wait, sizeof wait, &swap, sizeof swap);
++        const int status = transport_.call(transport_.context, NGP_METHOD_WAIT_SWAP, &wait, sizeof wait,
++                                           &buffered, buffered_ ? sizeof buffered : sizeof swap);
+         if (status) {
+             if ((unsigned)status == 0xe00002d6u /* kIOReturnTimeout */) {++stats_->timeouts; return true;}
+             ++stats_->failures;
+             stats_->error = status;
+             return false;
+         }
++        if (buffered.target >= (buffered_ ? NGP_MAX_SCANOUT_BUFFERS : 1)) {
++            ++stats_->failures;
++            stats_->error = 0xe00002c2u;
++            return false;
++        }
++        presenter_ = presenters_[buffered.target];
++        scanout_ = scanouts_[buffered.target];
+         const size_t page = (size_t)getpagesize();
+         {   // measurement: the second half of the run copies half the rows
+             static uint64_t first = 0;
+@@ -99,7 +122,8 @@ public:
+             stats_->totalMs += stats_->lastMs;
+         }
+         stats_->lastResult = (int)r;
+-        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 && stats_->verified < 4) verify(swap);
++        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 &&
++            swap.width==scanout_.width && swap.height==scanout_.height && stats_->verified < 4) verify(swap);
+         note(0x6731);   // the GPU copy returned
+         const uint64_t copiedUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+         NGPComplete done = {swap.sequence, r == gpupresent::kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
+@@ -127,6 +151,9 @@ private:
+     bool fail(int step, int error) {stats_->step = step; stats_->error = error; return false;}
+     Transport transport_ = {};
+     gpupresent::Presenter *presenter_ = nullptr;
++    gpupresent::Presenter *presenters_[NGP_MAX_SCANOUT_BUFFERS] = {};
++    gpupresent::Scanout scanouts_[NGP_MAX_SCANOUT_BUFFERS] = {};
++    bool buffered_ = false;
+     gpupresent::Scanout scanout_ = {};
+     Stats *stats_ = nullptr;
+ };
+diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
+index 8c64a98f17b038a09a24f2aec78c9404ca2bd071..f9acc2a1d72b129aee120f431a74a533947d8761 100644
+--- a/GpuScanoutPresenter.h
++++ b/GpuScanoutPresenter.h
+@@ -54,6 +54,7 @@ public:
+     // One frame: encodes the GPU copy, commits, waits for the GPU. Rows are copied as whole rows of width*4 bytes.
+     Result present(const Frame &frame) {
+         if (!ready()) return kBadScanout;
++        if (frame.width != scanout_.width || frame.height != scanout_.height) return scale(frame);
+         if (frame.format == NGP_RGBA16F_LINEAR || frame.format == NGP_RGBA16F_ENCODED) return convert(frame);
+         if (frame.format != NGP_BGRX8888) return kBadFrame;
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 4;
+@@ -132,6 +133,36 @@ public:
+         [commands waitUntilCompleted];
+         return commands.status == MTLCommandBufferStatusCompleted ? kOk : kGpuFailed;
+     }
++    Result scale(const Frame &frame) {
++        const size_t page=(size_t)getpagesize();
++        const bool half=frame.format==NGP_RGBA16F_LINEAR || frame.format==NGP_RGBA16F_ENCODED;
++        const size_t pixel=half?8:4;
++        if ((frame.format!=NGP_BGRX8888 && !half) || !frame.base || !frame.width || !frame.height ||
++            ((uintptr_t)frame.base & (page-1)) || !frame.bytes || (frame.bytes & (page-1)) ||
++            (frame.stride & 3) || (scanout_.stride & 3) || frame.stride<(size_t)frame.width*pixel ||
++            frame.height>frame.bytes/frame.stride ||
++            frame.stride*(frame.height-1)+(size_t)frame.width*pixel>frame.bytes) return kBadFrame;
++        if (!pipeline(scale_,scaleFailed_,@"scanout_scale")) return kNoResource;
++        id<MTLBuffer> source=sourceFor(frame);
++        id<MTLBuffer> codes=half?table(frame.format==NGP_RGBA16F_ENCODED):source;
++        if (!source || !codes) return kNoResource;
++        id<MTLCommandBuffer> commands=[queue_ commandBuffer];
++        id<MTLComputeCommandEncoder> encoder=commands?[commands computeCommandEncoder]:nil;
++        if (!encoder) return kNoResource;
++        const uint32_t params[12]={frame.width,frame.height,(uint32_t)(frame.stride/4),(uint32_t)(scanout_.stride/4),
++            scanout_.width,scanout_.height,0,0,frame.format,0,0,0};
++        [encoder setComputePipelineState:scale_];
++        [encoder setBuffer:source offset:0 atIndex:0];
++        [encoder setBuffer:target_ offset:0 atIndex:1];
++        [encoder setBuffer:codes offset:0 atIndex:2];
++        [encoder setBytes:params length:sizeof params atIndex:3];
++        [encoder dispatchThreadgroups:MTLSizeMake((scanout_.width+15)/16,(scanout_.height+7)/8,1)
++                threadsPerThreadgroup:MTLSizeMake(16,8,1)];
++        [encoder endEncoding];
++        [commands commit];
++        [commands waitUntilCompleted];
++        return commands.status==MTLCommandBufferStatusCompleted?kOk:kGpuFailed;
++    }
+     // A kernel of the scanout library, made once; a failure is not retried (every later half-float frame then goes back to the display
+     // driver's own path, every BGRA frame to the blit).
+     bool pipeline(__strong id<MTLComputePipelineState> &state, bool &failed, NSString *name) {
+@@ -188,6 +219,8 @@ private:
+     id<MTLCommandQueue> queue_;
+     id<MTLBuffer> target_;
+     id<MTLComputePipelineState> convert_ = nil, opaque_ = nil;
++    bool scaleFailed_=false;
++    __strong id<MTLComputePipelineState> scale_=nil;
+     bool convertFailed_ = false, opaqueFailed_ = false;
+     id<MTLBuffer> tables_[2] = {nil, nil};
+     Source sources_[kSources] = {};
+diff --git a/OriginalAcceleratorABI.h b/OriginalAcceleratorABI.h
+index a052b099b0186ce8519fb5e912bac30ef249ec29..f72f0afd14505e4f904c4ffc71b35b74a90a0fa3 100644
+--- a/OriginalAcceleratorABI.h
++++ b/OriginalAcceleratorABI.h
+@@ -5,7 +5,17 @@
+ // or operational overrides beyond IOService. This declares a real ancestry;
+ // no original class, method, vtable or metaclass is replaced.
+ #include <IOKit/IOService.h>
++#if XNU_TARGET_OS_OSX
++// macOS: the accelerator base is IOGraphicsFamily's IOAccelerator, of the same shape (136 bytes, no overrides beyond the
++// destructors and getMetaClass); IOGPU's Metal discovery matches IOServiceMatching("IOAccelerator").
++class IOAccelerator : public IOService {
++ OSDeclareAbstractStructors(IOAccelerator)
++};
++#define NATIVE_ACCELERATOR_BASE IOAccelerator
++#else
+ class IOAcceleratorES : public IOService {
+  OSDeclareAbstractStructors(IOAcceleratorES)
+ };
+-static_assert(sizeof(IOService)==136 && sizeof(IOAcceleratorES)==136,"Qualified original accelerator base extent");
++#define NATIVE_ACCELERATOR_BASE IOAcceleratorES
++#endif
++static_assert(sizeof(IOService)==136 && sizeof(NATIVE_ACCELERATOR_BASE)==136,"Qualified original accelerator base extent");

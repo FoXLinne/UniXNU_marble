@@ -1,0 +1,29 @@
+diff --git a/ArmDTPlatform.cpp b/ArmDTPlatform.cpp
+index fdafc430325eee5b6e8eb9d64341e604ac94744e..77911144fedb8b9309c7af3428f795af79bf7ca5 100644
+--- a/ArmDTPlatform.cpp
++++ b/ArmDTPlatform.cpp
+@@ -36,6 +36,7 @@ public:
+   bool configure (IOService *provider) override;
+   const char *deleteList (void) override;
+   const char *excludeList (void) override;
++  bool getModelName (char *name, int maxLength) override;
+ private:
+   bool hasNVRAMProxy (IOService *provider);
+   bool createDeviceNubs (IOService *provider);
+@@ -43,6 +44,16 @@ private:
+ 
+ OSDefineMetaClassAndStructors (ArmDTPlatform, IODTPlatformExpert)
+ 
++bool ArmDTPlatform::getModelName (char *name, int maxLength)
++{
++  auto *provider = getProvider ();
++  auto *model = provider ? OSDynamicCast (OSData, provider->getProperty ("ui-hardware-model")) : nullptr;
++  if (model == nullptr) return IODTPlatformExpert::getModelName (name, maxLength);
++  const auto *value = static_cast<const char *> (model->getBytesNoCopy ());
++  if (maxLength <= 0 || !value || strnlen (value, model->getLength ()) == model->getLength ()) return false;
++  return strlcpy (name, value, static_cast<size_t> (maxLength)) < static_cast<size_t> (maxLength);
++}
++
+ // Serialized empty name lists: XNU's processTopLevel() treats a null pointer
+ // as "every entry" (remove every child), not as "nothing". An empty list
+ // genuinely selects no entry, so the supplied device tree is preserved.

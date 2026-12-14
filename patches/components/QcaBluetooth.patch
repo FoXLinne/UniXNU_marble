@@ -1,0 +1,855 @@
+diff --git a/include/qbt.h b/include/qbt.h
+index b34cdae5e6e2ef0200b00bca0de30d416d320516..9049ef1b371d9ab8cd54486675a154ce18962d0c 100644
+--- a/include/qbt.h
++++ b/include/qbt.h
+@@ -8,6 +8,7 @@
+ extern "C" {
+ #endif
+ struct qbt;
++enum qbt_controller_family { QBT_WCN7850 = 0, QBT_WCN6855 = 1 };
+ /* All protocol entry points run on one executor. IRQ and socket producers use
+  * their own queues and wake it; callbacks never reenter a command operation. */
+ struct qbt_platform {
+@@ -29,10 +30,11 @@ struct qbt_platform {
+     int (*firmware_get)(void *, const char *, const uint8_t **, size_t *);
+     void (*firmware_put)(void *, const uint8_t *, size_t);
+     void (*log)(void *, int, const char *);
+-    /* Optional discovery diagnostics on the executor. TX means the complete
+-     * command reached uart_write, not that the controller acknowledged it.
+-     * Bytes exclude the H4 type and remain valid only during this callback. */
++    /* Optional diagnostics on the executor. For ACL (type 2) bytes contain
++     * the four-byte HCI header only. Command and event bytes exclude H4 type.
++     * The pointer remains valid for this callback. */
+     void (*trace_hci)(void *, bool tx, uint8_t type, const uint8_t *, size_t);
++    enum qbt_controller_family controller_family;
+ };
+ enum qbt_discovery_command {
+     QBT_INQUIRY,
+diff --git a/include/qbt_transport.h b/include/qbt_transport.h
+index 4a2128f7c61076d3054e62499ff853ec76d02833..07729c225c3a2e8d52b256ca9ed81d8e0dbf5d13 100644
+--- a/include/qbt_transport.h
++++ b/include/qbt_transport.h
+@@ -13,13 +13,16 @@ struct qbt_transport_ops {
+     int (*power)(void *, bool);
+ };
+ extern volatile uint32_t qbt_transport_activity[4];
+-int qbt_transport_init(const struct qbt_transport_ops *);
++int qbt_transport_init(const struct qbt_transport_ops *, uint32_t baud);
+ void qbt_transport_boot_result(int error, const char *firmware, uint32_t baud);
+ void qbt_transport_power_result(bool enabled, int error, const char *firmware, uint32_t baud);
+ uint32_t qbt_transport_receive(const uint8_t *, uint32_t);
+ uint32_t qbt_transport_tx_pending(void);
+ uint32_t qbt_transport_tx_take(uint8_t *, uint32_t);
++uint64_t qbt_transport_session(void);
++bool qbt_transport_bind_session(uint64_t);
+ bool qbt_transport_active(void);
++bool qbt_transport_connected(void);
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/qbt_core.c b/src/qbt_core.c
+index 395718d99aa29cd376e7c077b121dced68b95e2b..0c6eed592e947dee806d0fe89902948fe13b7ef3 100644
+--- a/src/qbt_core.c
++++ b/src/qbt_core.c
+@@ -6,7 +6,7 @@
+ #define SLEEP_IND 0xfe
+ #define WAKE_IND 0xfd
+ #define WAKE_ACK 0xfc
+-static uint64_t now(struct qbt *q) { return q->ops.now_ns(q->ops.context); }
++static uint64_t now(const struct qbt *q) { return q->ops.now_ns(q->ops.context); }
+ static bool drained(struct qbt *q) { return q->ops.uart_drained(q->ops.context); }
+ static int clock_on(struct qbt *q) {
+     if (q->clock_on) return 0;
+@@ -53,14 +53,25 @@ static int discovery_command(unsigned opcode)
+ static bool trace_command(unsigned opcode)
+ {
+     return discovery_command(opcode) >= 0 || opcode == 0x0402 ||
+-        opcode == 0x0c01 || opcode == 0x0c03 || opcode == 0x0c45 || opcode == 0x2001;
++        (opcode >= 0x0c00 && opcode < 0x2100) || (opcode & 0xfc00) == 0xfc00 ||
++        opcode == 0x0c01 || opcode == 0x0c03 || opcode == 0x0c45 || opcode == 0x2001 ||
++        opcode == 0x0405 || opcode == 0x0406 || opcode == 0x0408 ||
++        opcode == 0x0409 || opcode == 0x040a || opcode == 0x0411 ||
++        opcode == 0x0413 || opcode == 0x0419 || opcode == 0x041b ||
++        opcode == 0x041c || opcode == 0x041d || opcode == 0x041f ||
++        opcode == 0x042b || opcode == 0x0434 || opcode == 0x042c || opcode == 0x042d ||
++        opcode == 0x200d || opcode == 0x2043 || opcode == 0x200e;
+ }
+ 
+ static void trace_event(struct qbt *q, const uint8_t *p, unsigned n)
+ {
+     if (!q->ops.trace_hci || n < 2) return;
+     bool keep = p[0] == 0x01 || p[0] == 0x02 || p[0] == 0x07 ||
+-        p[0] == 0x10 || p[0] == 0x22 || p[0] == 0x2f;
++        p[0] == 0x10 || p[0] == 0x22 || p[0] == 0x2f ||
++        p[0] == 0x03 || p[0] == 0x05 || p[0] == 0x06 || p[0] == 0x08 ||
++        p[0] == 0x31 || p[0] == 0x32 || p[0] == 0x36 || p[0] == 0x59 ||
++        (p[0] == 0x3e && n >= 4 && (p[2] == 0x01 || p[2] == 0x03 || p[2] == 0x05 ||
++            p[2] == 0x0a || p[2] == 0x0c || p[2] == 0x29));
+     if (n >= 6 && (p[0] == 0x0e || p[0] == 0x0f)) {
+         unsigned at = p[0] == 0x0e ? 3 : 4;
+         keep = trace_command(p[at] | (unsigned)p[at + 1] << 8);
+@@ -71,16 +82,17 @@ static void trace_event(struct qbt *q, const uint8_t *p, unsigned n)
+ static size_t tx_advance(struct qbt_tx_frame *, const uint8_t *, size_t,
+                          struct qbt_discovery_stats *);
+ 
+-/* Reassemble only command bytes accepted by the UART. IBS and ACL payloads
+- * never enter the trace, including frames split across DMA submissions. */
++/* Trace accepted command bytes and ACL headers across DMA submissions. */
+ static void trace_tx(struct qbt *q, const uint8_t *p, size_t n,
+                      struct qbt_tx_frame before)
+ {
+     if (!q->ops.trace_hci) return;
+     for (size_t i = 0; i < n; ++i) {
+         bool type = before.type == 1;
++        bool acl_header_complete = before.type == 2 && before.need == 1;
+         bool start = !before.type && p[i] == 1;
+         (void)tx_advance(&before, p + i, 1, NULL);
++        if (acl_header_complete) q->ops.trace_hci(q->ops.context, true, 2, before.header, 4);
+         if (start) q->trace_command_length = 0;
+         else if (type && q->trace_command_length < sizeof(q->trace_command))
+             q->trace_command[q->trace_command_length++] = p[i];
+@@ -135,6 +147,156 @@ static size_t tx_advance(struct qbt_tx_frame *f, const uint8_t *p, size_t n,
+     }
+     return i;
+ }
++/* Classic Connection Complete reports the peer's address even on Page Timeout.
++ * A failed cached page may be retried with R2 scan repetition and no offset.
++ * Do not change the initial page, packet types, role policy or other peers. */
++static void note_page_result(struct qbt *q, const uint8_t *event, unsigned size)
++{
++    if (q->ops.controller_family != QBT_WCN6855 || size != 13 ||
++        event[0] != 0x03 || event[1] != 11 || event[11] != 1)
++        return;
++    const uint8_t *peer = event + 5;
++    struct qbt_page_timeout *slot = q->page_timeouts;
++    for (unsigned i = 0; i < sizeof(q->page_timeouts) / sizeof(*slot); ++i) {
++        struct qbt_page_timeout *entry = &q->page_timeouts[i];
++        if (entry->until && !memcmp(entry->peer, peer, sizeof(entry->peer))) {
++            if (!event[2]) entry->until = 0;
++            slot = entry;
++            break;
++        }
++        if (entry->until < slot->until) slot = entry;
++    }
++    if (event[2] == 0x04) {
++        memcpy(slot->peer, peer, sizeof(slot->peer));
++        slot->until = now(q) + 30000000000ULL;
++    }
++}
++
++static unsigned tx_index(const struct qbt *q, unsigned offset)
++{
++    return (q->tx_head + offset) % QBT_TX_CAPACITY;
++}
++
++static void prepare_page_retry(struct qbt *q, uint64_t time)
++{
++    if (q->ops.controller_family != QBT_WCN6855 || q->tx_frame.type || q->tx_length < 17 ||
++        q->tx[q->tx_head] != 1 || q->tx[tx_index(q, 1)] != 0x05 ||
++        q->tx[tx_index(q, 2)] != 0x04 || q->tx[tx_index(q, 3)] != 13 ||
++        !(q->tx[tx_index(q, 15)] & 0x80))
++        return;
++    uint8_t peer[6];
++    for (unsigned i = 0; i < sizeof(peer); ++i) peer[i] = q->tx[tx_index(q, 4 + i)];
++    for (unsigned i = 0; i < sizeof(q->page_timeouts) / sizeof(q->page_timeouts[0]); ++i) {
++        const struct qbt_page_timeout *entry = &q->page_timeouts[i];
++        if (time < entry->until && !memcmp(peer, entry->peer, sizeof(peer))) {
++            q->tx[tx_index(q, 12)] = 2;
++            q->tx[tx_index(q, 14)] = 0;
++            q->tx[tx_index(q, 15)] = 0;
++            break;
++        }
++    }
++}
++
++/* Wait for the complete H4 command before inspecting or changing its parameters. */
++static bool controller_command_ready(const struct qbt *q)
++{
++    if (q->ops.controller_family != QBT_WCN6855 || q->tx_frame.type ||
++        !q->tx_length || q->tx[q->tx_head] != 1)
++        return true;
++    if (q->tx_length < 4)
++        return false;
++    unsigned opcode = q->tx[tx_index(q, 1)] | (unsigned)q->tx[tx_index(q, 2)] << 8;
++    unsigned length = q->tx[tx_index(q, 3)];
++    const bool needs_parameters = (opcode == 0x2043 && length == 26) ||
++        (opcode == 0x0c1a && length == 1) ||
++        (opcode == 0x0405 && length == 13) ||
++        (opcode == 0x0c6d && length == 2) ||
++        (opcode == 0x2041 && (length == 8 || length == 13)) ||
++        (opcode == 0x2042 && length == 6);
++    return !needs_parameters || q->tx_length >= length + 4;
++}
++
++static void prepare_controller_command(struct qbt *q)
++{
++    if (q->ops.controller_family != QBT_WCN6855 || q->tx_frame.type ||
++        q->tx_length < 4 || q->tx[q->tx_head] != 1)
++        return;
++    unsigned opcode = q->tx[tx_index(q, 1)] | (unsigned)q->tx[tx_index(q, 2)] << 8;
++    unsigned length = q->tx[tx_index(q, 3)];
++    if (q->tx_length < length + 4)
++        return;
++    /* WCN6855 loses the first data events with the 22H384 fast-start tuple.
++     * Match the complete 1M timing request. Keep the peer, address policy,
++     * scan window, and subsequent connection updates under host control. */
++    if (opcode == 0x2043 && length == 26 && q->tx[tx_index(q, 13)] == 1) {
++        static const uint8_t fast_start[] = {8, 0, 24, 0, 0, 0, 72, 0, 2, 0, 12, 0};
++        static const uint8_t stable_start[] = {24, 0, 24, 0, 0, 0, 200, 0, 0, 0, 0, 0};
++        for (unsigned i = 0; i < sizeof(fast_start); ++i) {
++            if (q->tx[tx_index(q, 18 + i)] != fast_start[i]) return;
++        }
++        for (unsigned i = 0; i < sizeof(stable_start); ++i)
++            q->tx[tx_index(q, 18 + i)] = stable_start[i];
++        return;
++    }
++    // Bluetooth 5.3 repurposed Simultaneous_LE_Host as an unused field.
++    // Keep LE_Supported_Host and clear the legacy second parameter.
++    if (opcode == 0x0c6d && length == 2) {
++        q->tx[tx_index(q, 5)] = 0;
++        return;
++    }
++    if (opcode == 0x0c1a && length == 1) {
++        q->discoverable_requested = (q->tx[tx_index(q, 4)] & 1) != 0;
++        q->discoverable_pending = true;
++        return;
++    }
++    // Let the host age repeated active-scan reports. Keep passive-scan filtering.
++    if (opcode == 0x2041 && (length == 8 || length == 13)) {
++        uint8_t phys = q->tx[tx_index(q, 6)];
++        /* A general inquiry is a foreground discovery request. Collect 1M
++         * scan responses as well, so scannable devices can supply their names.
++         * Keep the original scan policy for filtered and background scans. */
++        if ((q->classic_inquiry_active || q->discoverable) && q->tx[tx_index(q, 5)] == 0 &&
++            ((phys == 1 && length == 8) || (phys == 5 && length == 13)) &&
++            q->tx[tx_index(q, 7)] == 0)
++            q->tx[tx_index(q, 7)] = 1;
++        q->scan_params_pending = true;
++        q->scan_pending_active =
++            ((phys == 1 || phys == 4) && length == 8 && q->tx[tx_index(q, 7)] == 1) ||
++            (phys == 5 && length == 13 &&
++             (q->tx[tx_index(q, 7)] == 1 || q->tx[tx_index(q, 12)] == 1));
++    } else if (opcode == 0x2042 && length == 6 && q->scan_active &&
++               q->tx[tx_index(q, 4)] == 1 && q->tx[tx_index(q, 5)] == 1) {
++        q->tx[tx_index(q, 5)] = 0;
++    }
++}
++
++static void note_scan_result(struct qbt *q, const uint8_t *event, unsigned size)
++{
++    if (event[0] == 0x01 && size == 3) {
++        q->classic_inquiry_active = false;
++        return;
++    }
++    if (size == 6 && event[0] == 0x0f && event[4] == 0x01 && event[5] == 0x04) {
++        if (!event[2]) q->classic_inquiry_active = true;
++        return;
++    }
++    if (size != 6 || event[0] != 0x0e)
++        return;
++    if (event[3] == 0x1a && event[4] == 0x0c && q->discoverable_pending) {
++        if (!event[5]) q->discoverable = q->discoverable_requested;
++        q->discoverable_pending = false;
++    } else if (event[3] == 0x02 && event[4] == 0x04 && !event[5]) {
++        q->classic_inquiry_active = false;
++    } else if (event[3] == 0x41 && event[4] == 0x20 && q->scan_params_pending) {
++        if (!event[5])
++            q->scan_active = q->scan_pending_active;
++        q->scan_params_pending = false;
++    } else if (event[3] == 0x03 && event[4] == 0x0c && !event[5]) {
++        q->scan_params_pending = q->scan_active = q->classic_inquiry_active = false;
++        q->discoverable_pending = q->discoverable = false;
++    }
++}
++
+ static void event(struct qbt *q) {
+     const uint8_t *e = q->event; unsigned n = q->event_length;
+     trace_event(q, e, n);
+@@ -163,6 +325,8 @@ static void event(struct qbt *q) {
+     }
+     if (q->service && !q->drop) {
+         discovery_event(&q->stats.discovery, e, n);
++        note_page_result(q, e, n);
++        note_scan_result(q, e, n);
+         q->forward[0] = 4; memcpy(q->forward + 1, e, n);
+         q->forward_length = n + 1;
+     } else q->stats.unmatched_events++;
+@@ -207,6 +371,8 @@ size_t qbt_receive(struct qbt *q, const uint8_t *data, size_t length) {
+                 (q->header[2] | (unsigned)q->header[3] << 8) & (t == 5 ? 0x3fff : 0xffff);
+             q->drop = q->drop || !q->service || (t == 2 &&
+                 (q->header[0] | (unsigned)q->header[1] << 8) == 0x2edc);
++            if (t == 2 && !q->drop && q->ops.trace_hci)
++                q->ops.trace_hci(q->ops.context, false, 2, q->header, 4);
+             if (t == 4) { memcpy(q->event, q->header, 2); q->event_length = 2; }
+             else if (!q->drop) { q->forward[0] = t; memcpy(q->forward + 1, q->header, q->header_length); q->forward_length = q->header_length + 1; }
+             if (!q->body && t == 4) event(q);
+@@ -240,7 +406,9 @@ size_t qbt_transmit_capacity(const struct qbt *q) {
+ void qbt_step(struct qbt *q) {
+     if (q->info.state == 3) return;
+     (void)flush(q);
+-    uint64_t t = now(q); bool pending = q->command_length || (q->service && q->tx_length);
++    uint64_t t = now(q);
++    bool host_ready = q->service && q->tx_length && controller_command_ready(q);
++    bool pending = q->command_length || host_ready;
+     /* A control byte needs the UART clock as much as a packet does. */
+     if (pending || q->control_length) {
+         int e = clock_on(q);
+@@ -265,7 +433,13 @@ void qbt_step(struct qbt *q) {
+     if (!q->ibs || q->tx_state == QBT_AWAKE) {
+         const uint8_t *p = NULL; size_t n = 0; bool cmd = q->command_length != 0;
+         if (cmd) { p = q->command + q->command_offset; n = q->command_length - q->command_offset; }
+-        else if (q->service && q->tx_length) { p = q->tx + q->tx_head; n = QBT_TX_CAPACITY - q->tx_head; if (n > q->tx_length) n = q->tx_length; }
++        else if (host_ready) {
++            prepare_page_retry(q, t);
++            prepare_controller_command(q);
++            p = q->tx + q->tx_head;
++            n = QBT_TX_CAPACITY - q->tx_head;
++            if (n > q->tx_length) n = q->tx_length;
++        }
+         if (n) {
+             if (n > QBT_CHUNK) n = QBT_CHUNK;
+             struct qbt_tx_frame preview=q->tx_frame;
+@@ -279,18 +453,21 @@ void qbt_step(struct qbt *q) {
+             else { q->tx_head = (q->tx_head + (unsigned)used) % QBT_TX_CAPACITY; q->tx_length -= (unsigned)used; }
+             if (used) q->idle_at = t + QBT_TX_IDLE;
+         }
+-        if (q->ibs && !q->command_length && !q->tx_length && !q->control_length &&
++        if (q->ibs && !pending && !q->control_length &&
+             !q->tx_frame.type && q->tx_state == QBT_AWAKE && q->idle_at && t >= q->idle_at && drained(q)) {
+             control(q, SLEEP_IND); q->tx_state = QBT_ASLEEP; q->idle_at = 0; q->stats.sleep_ind++;
+         }
+     }
+-    if (q->ibs && q->tx_state == QBT_ASLEEP && !q->rx_awake && !q->tx_length &&
+-        !q->command_length && !q->control_length && !q->tx_frame.type && q->clock_on && drained(q)) {
++    /* DMA may hand over only part of a frame. Keep the receiver available
++     * until the remaining bytes arrive, even if the peer wake state is idle. */
++    if (q->ibs && q->tx_state == QBT_ASLEEP && !q->rx_awake && !pending &&
++        !q->header_need && !q->body && !q->command_length && !q->control_length &&
++        !q->tx_frame.type && q->clock_on && drained(q)) {
+         if (!q->ops.clock(q->ops.context, false)) {
+             q->clock_on = false; q->stats.clock_sleeps++;
+             /* The platform services the UART while it stops it and may hand over bytes through qbt_receive. A wake
+              * indication among them leaves an acknowledgement to send and a peer that is awake: the clock goes back on. */
+-            if (q->info.state != 3 && (q->control_length || q->rx_awake)) {
++            if (q->info.state != 3 && (q->control_length || q->rx_awake || q->header_need || q->body)) {
+                 q->stats.clock_reverts++;
+                 int e = clock_on(q);
+                 if (e) qbt_fail(q, e);
+@@ -304,16 +481,26 @@ uint64_t qbt_deadline(const struct qbt *q) {
+     /* Zero asks for another step at once, so it is given only while the UART takes bytes: after a refused write the
+      * next attempt waits for write_retry_at. */
+     if (q->control_length && !q->tx_frame.type && idle) return q->write_retry_at;
+-    if ((q->command_length || (q->service && q->tx_length)) && idle && q->tx_state != QBT_WAKING) return q->write_retry_at;
++    uint64_t deadline = UINT64_MAX;
++    if (idle && q->tx_state != QBT_WAKING) {
++        if (q->command_length) return q->write_retry_at;
++        if (q->service && q->tx_length && controller_command_ready(q)) {
++            return q->write_retry_at;
++        }
++    }
+     if (q->tx_state == QBT_WAKING && q->retry_at) return q->retry_at;
+-    if (q->ibs && !q->tx_frame.type && q->tx_state == QBT_AWAKE && q->idle_at && idle) return q->idle_at;
+-    return UINT64_MAX;
++    if (q->ibs && !q->tx_frame.type && q->tx_state == QBT_AWAKE &&
++        q->idle_at && idle && q->idle_at < deadline) return q->idle_at;
++    return deadline;
+ }
+ void qbt_set_service(struct qbt *q, bool enabled) {
+     q->service = enabled && q->info.state == 2;
+     if (!q->service) {
+         if(q->tx_frame.type){q->info.state=3;q->info.error=-ECANCELED;}
+         q->drop = true;
++        memset(q->page_timeouts, 0, sizeof(q->page_timeouts));
++        q->scan_params_pending = q->scan_active = q->classic_inquiry_active = false;
++        q->discoverable_pending = q->discoverable = false;
+         q->tx_head = q->tx_length = 0; q->forward_length = q->forward_offset = 0;
+     }
+ }
+diff --git a/src/qbt_internal.h b/src/qbt_internal.h
+index 79ba8ff586d0452e3e776f4b13e8d1c4c3ddab65..e1c1cf8856c350a5be9b6f4ac781f5c784d80d20 100644
+--- a/src/qbt_internal.h
++++ b/src/qbt_internal.h
+@@ -41,6 +41,13 @@ struct qbt {
+     uint8_t event[258]; unsigned event_length;
+     bool drop;
+     uint8_t forward[QBT_CHUNK]; unsigned forward_length, forward_offset;
++    struct qbt_page_timeout {
++        uint8_t peer[6];
++        uint64_t until;
++    } page_timeouts[8];
++    bool scan_params_pending, scan_pending_active, scan_active;
++    bool classic_inquiry_active;
++    bool discoverable, discoverable_requested, discoverable_pending;
+ };
+ int qbt_command(struct qbt *, uint16_t, const void *, unsigned, uint8_t,
+                 uint8_t *, size_t *);
+diff --git a/src/qbt_linux.c b/src/qbt_linux.c
+index 2f71f32b2fbad6bcc343b71a21db27be44c02741..a40a149ecbfe75cb404e4f9544439ddf68ae1cd4 100644
+--- a/src/qbt_linux.c
++++ b/src/qbt_linux.c
+@@ -95,12 +95,13 @@ int qbt_boot(struct qbt *q,uint32_t speed,const uint8_t address[6]) {
+     struct qbt_platform platform=q->ops;struct qbt_stats stats=q->stats;
+     memset(q,0,sizeof(*q));q->ops=platform;q->stats=stats;q->stats.tlv_sent=q->stats.tlv_acks=0;q->clock_on=true;q->info.baud=115200;q->info.state=1;
+     struct hci_dev h={.q=q,.dev={.q=q}};struct qca_btsoc_version version;
+-    int e=qca_read_soc_version(&h,&version,QCA_WCN7850);
++    enum qca_btsoc_type soc=q->ops.controller_family==QBT_WCN6855?QCA_WCN6855:QCA_WCN7850;
++    int e=qca_read_soc_version(&h,&version,soc);
+     if(!e) {
+         q->info.product=version.product_id;q->info.soc=version.soc_id;q->info.rom=version.rom_ver;q->info.patch=version.patch_ver;
+         if(speed!=115200)e=set_speed(q,speed,baud);
+     }
+-    if(!e)e=qca_uart_setup(&h,baud,QCA_WCN7850,version,NULL,NULL);
++    if(!e)e=qca_uart_setup(&h,baud,soc,version,NULL,NULL);
+     if(!e) {
+         q->ibs=true;q->tx_state=QBT_ASLEEP;q->rx_awake=false;
+         bdaddr_t local;for(unsigned i=0;i<6;i++)local.b[i]=address[5-i];e=qca_set_bdaddr(&h,&local);
+diff --git a/src/qbt_transport.c b/src/qbt_transport.c
+index ca5ab1697451f957b405033a58f259eebbfea75f..c060a003561877906b33e72ed0bf99b087fac4cd 100644
+--- a/src/qbt_transport.c
++++ b/src/qbt_transport.c
+@@ -6,6 +6,7 @@
+ #include <sys/systm.h>
+ #include <kern/locks.h>
+ #include <sys/kern_control.h>
++#include <sys/kauth.h>
+ #include <sys/sysctl.h>
+ #include <sys/mbuf.h>
+ #include <sys/mcache.h>
+@@ -19,7 +20,7 @@
+ #include <kern/task.h>
+ #define BT_SK_FIFO 8192u
+ static struct qbt_transport_ops bt_ops;
+-static uint32_t bt_sk_speed=115200;
++static uint32_t bt_sk_speed;
+ static uint64_t bt_sk_kicks_tx,bt_sk_kicks_rx;
+ static void bt_kick(void)
+ {
+@@ -51,7 +52,8 @@ static struct {
+     int power_result;
+     char firmware[64];
+     uint64_t rx_dropped;
+-} bt_sk={.boot=-1,.spec={2048,16,16}};
++    uint64_t session_generation, uart_generation;
++} bt_sk={.boot=ENETDOWN,.spec={2048,16,16}};
+ 
+ /* Native stack activity: power requests, boot-state reads, control connects, channel requests. */
+ volatile uint32_t qbt_transport_activity[4];
+@@ -95,13 +97,27 @@ static errno_t bt_sk_io_status(void)
+     return bt_sk.boot<0?EAGAIN:bt_sk.boot;
+ }
+ 
+-/* UART owner side. rx_put returns the bytes taken: all of them while no
+- * RX ring exists (discarded), else what fits in the FIFO. */
++/* Both control-socket open and BlueTool can request the same startup. */
++static int bt_sk_request_power_locked(void)
++{
++    if (!bt_ops.power) return ENXIO;
++    if (bt_sk.power_pending) return 0;
++    int error = bt_ops.power(bt_ops.context, true);
++    if (error) return error;
++    bt_sk.power_pending = true;
++    bt_sk.power_result = EINPROGRESS;
++    if (bt_sk.boot) bt_sk.boot = -1;
++    return 0;
++}
++
++/* UART owner side. A control session queues bytes before its RX ring exists.
++ * Outside a live session bytes are discarded; a full FIFO applies backpressure. */
+ uint32_t qbt_transport_receive(const uint8_t *data,uint32_t n)
+ {
+     if(!n) return 0;
+     lck_mtx_lock(&bt_sk_lock);
+-    if(!bt_sk.rxring || bt_sk.closing || bt_sk.boot) {
++    if(!bt_sk.connected || bt_sk.closing || bt_sk.boot ||
++       bt_sk.uart_generation != bt_sk.session_generation) {
+         bt_sk.rx_dropped+=n;lck_mtx_unlock(&bt_sk_lock);return n;
+     }
+     if(n>BT_SK_FIFO-bt_sk.rx_len) n=BT_SK_FIFO-bt_sk.rx_len;
+@@ -120,18 +136,49 @@ uint32_t qbt_transport_tx_pending(void)
+ uint32_t qbt_transport_tx_take(uint8_t *data,uint32_t max)
+ {
+     lck_mtx_lock(&bt_sk_lock);
++    if (bt_sk_io_status() || bt_sk.uart_generation != bt_sk.session_generation) {
++        lck_mtx_unlock(&bt_sk_lock);
++        return 0;
++    }
+     uint32_t n=bt_sk.tx_len<max?bt_sk.tx_len:max;
+     bt_sk_fifo_get(bt_sk.tx,&bt_sk.tx_head,&bt_sk.tx_len,data,n);
+     if(n && bt_sk.txring && !bt_sk.closing) bt_sk_notify(bt_sk.txring);
+     else lck_mtx_unlock(&bt_sk_lock);
+     return n;
+ }
++/* Only the UART worker binds a control session. The generation also changes
++ * when disconnect and reopen both occur between two worker iterations. */
++uint64_t qbt_transport_session(void)
++{
++    lck_mtx_lock(&bt_sk_lock);
++    uint64_t session = bt_sk.connected && !bt_sk.closing ? bt_sk.session_generation : 0;
++    lck_mtx_unlock(&bt_sk_lock);
++    return session;
++}
++
++bool qbt_transport_bind_session(uint64_t session)
++{
++    lck_mtx_lock(&bt_sk_lock);
++    bool current = session && bt_sk.connected && !bt_sk.closing &&
++        session == bt_sk.session_generation;
++    bt_sk.uart_generation = current ? session : 0;
++    lck_mtx_unlock(&bt_sk_lock);
++    return current;
++}
++
+ bool qbt_transport_active(void)
+ {
+     lck_mtx_lock(&bt_sk_lock);
+     bool active=bt_sk.connected && !bt_sk.closing && bt_sk.rxring && bt_sk.txring && !bt_sk.boot;
+     lck_mtx_unlock(&bt_sk_lock);return active;
+ }
++bool qbt_transport_connected(void)
++{
++    lck_mtx_lock(&bt_sk_lock);
++    /* Channel pre-disconnect marks closing before the control socket closes. */
++    bool connected=bt_sk.connected;
++    lck_mtx_unlock(&bt_sk_lock);return connected;
++}
+ 
+ /* Kernel pipe provider. */
+ static errno_t bt_sk_pre_connect(kern_nexus_provider_t prov __unused,proc_t p __unused,kern_nexus_t nexus __unused,
+@@ -141,7 +188,7 @@ static errno_t bt_sk_connected(kern_nexus_provider_t prov __unused,kern_nexus_t
+     lck_mtx_lock(&bt_sk_lock);
+     bool valid=bt_sk.connected && !bt_sk.closing;
+     if(valid) bt_sk.nexus=nexus;
+-    lck_mtx_unlock(&bt_sk_lock);
++    bt_sk_notify(valid && bt_sk.rx_len ? bt_sk.rxring : NULL);
+     bt_kick();return valid?0:ENXIO;
+ }
+ /* bluetoothd closes the control socket before destroying its channel when it turns off, so this
+@@ -149,8 +196,11 @@ static errno_t bt_sk_connected(kern_nexus_provider_t prov __unused,kern_nexus_t
+ static void bt_sk_pre_disconnect(kern_nexus_provider_t prov __unused,kern_nexus_t nexus,kern_channel_t channel __unused)
+ {
+     lck_mtx_lock(&bt_sk_lock);
+-    if(bt_sk.nexus==nexus) bt_sk.closing=true;
+-    while(bt_sk.busy) (void)msleep(&bt_sk.busy,&bt_sk_lock,PZERO,"btsk",NULL);
++    if (bt_sk.nexus == nexus) {
++        bt_sk.nexus = NULL;
++        bt_sk.rxring = bt_sk.txring = NULL;
++        while (bt_sk.busy) (void)msleep(&bt_sk.busy, &bt_sk_lock, PZERO, "btsk", NULL);
++    }
+     lck_mtx_unlock(&bt_sk_lock);
+     bt_kick();
+ }
+@@ -179,8 +229,16 @@ static errno_t bt_sk_sync_tx(kern_nexus_provider_t prov __unused,kern_nexus_t ne
+     kern_channel_slot_t prev=NULL,slot;
+     errno_t error=0;
+     lck_mtx_lock(&bt_sk_lock);
+-    error=bt_sk_io_status();
+-    if(error) {lck_mtx_unlock(&bt_sk_lock);return error;}
++    if (bt_sk.txring != ring || !bt_sk.connected || bt_sk.closing) {
++        lck_mtx_unlock(&bt_sk_lock);
++        return ENOTCONN;
++    }
++    if (bt_sk.boot > 0) {
++        error = bt_sk.boot;
++        lck_mtx_unlock(&bt_sk_lock);
++        return error;
++    }
++    /* Keep initial HCI commands queued across asynchronous controller startup. */
+     for(slot=kern_channel_get_next_slot(ring,NULL,NULL);slot && !bt_sk.closing;slot=kern_channel_get_next_slot(ring,slot,NULL)) {
+         kern_packet_t ph=kern_channel_slot_get_packet(ring,slot);
+         if(ph) {
+@@ -208,7 +266,7 @@ static errno_t bt_sk_sync_rx(kern_nexus_provider_t prov __unused,kern_nexus_t ne
+     kern_channel_slot_t prev=NULL,slot;kern_pbufpool_t pool=NULL;
+     if(kern_nexus_get_pbufpool(nexus,NULL,&pool) || !pool) return 0;
+     lck_mtx_lock(&bt_sk_lock);
+-    errno_t error=bt_sk_io_status();
++    errno_t error = bt_sk.rxring == ring ? bt_sk_io_status() : ENOTCONN;
+     if(error) {lck_mtx_unlock(&bt_sk_lock);return error;}
+     (void)kern_channel_reclaim(ring);
+     for(slot=kern_channel_get_next_slot(ring,NULL,NULL);slot && bt_sk.rx_len && !bt_sk.closing;slot=kern_channel_get_next_slot(ring,slot,NULL)) {
+@@ -287,13 +345,15 @@ static errno_t bt_sk_connect(kern_ctl_ref ref __unused,struct sockaddr_ctl *sac,
+ {
+     lck_mtx_lock(&bt_sk_lock);
+     if(bt_sk.connected) {lck_mtx_unlock(&bt_sk_lock);return EBUSY;}
++    if (++bt_sk.session_generation == 0) ++bt_sk.session_generation;
+     bt_sk.connected=true;bt_sk.closing=false;bt_sk.unit=sac->sc_unit;*unitinfo=&bt_sk;
+     bt_sk_termios_default();
++    /* A client on a stopped controller restarts it. BlueTool shares that request. */
++    if (bt_sk.boot > 0) (void)bt_sk_request_power_locked();
+     lck_mtx_unlock(&bt_sk_lock);
+     bt_sk_count(2);
+     printf("[bluetooth sk] connect unit=%u pid=%d\n",sac->sc_unit,proc_pid(current_proc()));
+-    /* A client on a stopped controller restarts it; failures reach the client through I/O status. */
+-    if(bt_sk.boot>0 && bt_ops.power)(void)bt_ops.power(bt_ops.context,true);
++    bt_kick();
+     return 0;
+ }
+ static errno_t bt_sk_disconnect(kern_ctl_ref ref __unused,u_int32_t unit,void *unitinfo __unused)
+@@ -402,16 +462,12 @@ static int bt_sk_power_on_sysctl SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp,arg1,arg2)
+     int error=0,result=0;
+-    if(req->newptr)return EPERM;
+-    if(!req->oldptr)return SYSCTL_OUT(req,&result,sizeof(result));
++    if (req->newptr) return EPERM;
++    if (!req->oldptr) return SYSCTL_OUT(req, &result, sizeof(result));
++    if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
+     bt_sk_count(0);
+     lck_mtx_lock(&bt_sk_lock);
+-    if(bt_sk.power_pending || !bt_ops.power){lck_mtx_unlock(&bt_sk_lock);return EBUSY;}
+-    bt_sk.power_pending=true;bt_sk.power_result=EINPROGRESS;
+-    lck_mtx_unlock(&bt_sk_lock);
+-    error=bt_ops.power(bt_ops.context,true);
+-    lck_mtx_lock(&bt_sk_lock);
+-    if(error){bt_sk.power_pending=false;bt_sk.power_result=error;}
++    error = bt_sk_request_power_locked();
+     struct timespec timeout={30,0};
+     while(bt_sk.power_pending && !error)error=msleep(&bt_sk.power_pending,&bt_sk_lock,PZERO|PCATCH,"btpower",&timeout);
+     result=bt_sk.power_result;lck_mtx_unlock(&bt_sk_lock);
+@@ -419,42 +475,65 @@ static int bt_sk_power_on_sysctl SYSCTL_HANDLER_ARGS
+ }
+ SYSCTL_PROC(_kern,OID_AUTO,qbt_power_on,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,bt_sk_power_on_sysctl,"I","WCN7850 startup request");
+ 
+-int qbt_transport_init(const struct qbt_transport_ops *ops)
++int qbt_transport_init(const struct qbt_transport_ops *ops, uint32_t speed)
+ {
+-    if(!ops || !ops->wake || !ops->power)return EINVAL;
++    if (!ops || !ops->wake || !ops->power || !speed) return EINVAL;
+     lck_mtx_lock(&bt_sk_lock);
+     if(bt_ops.wake){lck_mtx_unlock(&bt_sk_lock);return EALREADY;}
+-    bt_ops=*ops;lck_mtx_unlock(&bt_sk_lock);return 0;
++    bt_ops = *ops;
++    bt_sk_speed = speed;
++    bt_sk_termios_default();
++    lck_mtx_unlock(&bt_sk_lock);
++
++    struct kern_ctl_reg reg = {
++        .ctl_flags = CTL_FLAG_REG_SOCK_STREAM,
++        .ctl_connect = bt_sk_connect,
++        .ctl_disconnect = bt_sk_disconnect,
++        .ctl_send = bt_sk_send,
++        .ctl_setopt = bt_sk_setopt,
++        .ctl_getopt = bt_sk_getopt,
++    };
++    strlcpy(reg.ctl_name, "com.apple.uart.sk.bluetooth", sizeof(reg.ctl_name));
++    int error = ctl_register(&reg, &bt_sk.ctl);
++    if (error) {
++        lck_mtx_lock(&bt_sk_lock);
++        memset(&bt_ops, 0, sizeof(bt_ops));
++        lck_mtx_unlock(&bt_sk_lock);
++    }
++    return error;
+ }
+ 
+ /* Called once by the UART owner: 0 after a complete bring-up (with the
+  * UART speed it configured), else errno. */
+ void qbt_transport_power_result(bool enabled,int error,const char *firmware,uint32_t speed)
+ {
+-    if(enabled && !error && !bt_sk.ctl) {
+-        bt_sk_speed=speed;
+-        struct kern_ctl_reg reg={.ctl_flags=CTL_FLAG_REG_SOCK_STREAM,
+-            .ctl_connect=bt_sk_connect,.ctl_disconnect=bt_sk_disconnect,.ctl_send=bt_sk_send,
+-            .ctl_setopt=bt_sk_setopt,.ctl_getopt=bt_sk_getopt};
+-        strlcpy(reg.ctl_name,"com.apple.uart.sk.bluetooth",sizeof(reg.ctl_name));
+-        error=ctl_register(&reg,&bt_sk.ctl);
+-        printf("[bluetooth sk] ctl_register com.apple.uart.sk.bluetooth error=%d firmware=%s speed=%u\n",error,firmware,speed);
+-    }
+     lck_mtx_lock(&bt_sk_lock);
+     if(firmware) strlcpy(bt_sk.firmware,firmware,sizeof(bt_sk.firmware));
+-    if(enabled && !error){bt_sk_speed=speed;bt_sk_termios_default();}
+-    bt_sk.boot=error?error:enabled?0:ENETDOWN;
+-    if(!enabled || error)bt_sk.rx_head=bt_sk.rx_len=bt_sk.tx_head=bt_sk.tx_len=0;
+-    bt_sk.power_pending=false;bt_sk.power_result=error;
++    if (enabled && !error) {
++        bt_sk_speed = speed;
++        if (!bt_sk.connected) bt_sk_termios_default();
++    }
++    const bool was_unavailable = bt_sk.boot != 0;
++    const bool awaiting_start = !enabled && bt_sk.power_pending;
++    bt_sk.boot = awaiting_start ? -1 : error ? error : enabled ? 0 : ENETDOWN;
++    if (!enabled || error) {
++        bt_sk.rx_head = bt_sk.rx_len = 0;
++        /* Disconnect already cleared the old session. Preserve new startup bytes. */
++        if (!awaiting_start) bt_sk.tx_head = bt_sk.tx_len = 0;
++    }
++    if (enabled) {
++        bt_sk.power_pending = false;
++        bt_sk.power_result = error;
++    }
+     kern_channel_ring_t rx=NULL,tx=NULL;
+-    if(bt_sk.boot && bt_sk.connected && !bt_sk.closing) {
++    if ((bt_sk.boot || was_unavailable) && bt_sk.connected && !bt_sk.closing) {
+         rx=bt_sk.rxring;tx=bt_sk.txring;
+         if(rx || tx) ++bt_sk.busy;
+     }
+     lck_mtx_unlock(&bt_sk_lock);
+-    wakeup(&bt_sk.boot);
+-    wakeup(&bt_sk.power_pending);
+-    /* Wake blocked channel users so their next sync observes the error. The
++    if (!awaiting_start) wakeup(&bt_sk.boot);
++    if (enabled) wakeup(&bt_sk.power_pending);
++    /* Wake blocked channel users so their next sync observes the transition. The
+      * busy reference keeps both rings alive until notifications finish. */
+     if(rx) (void)kern_channel_notify(rx,0);
+     if(tx && tx!=rx) (void)kern_channel_notify(tx,0);
+diff --git a/src/qbt_tty.c b/src/qbt_tty.c
+index 67c3e70c87637fcfea800a4509fbf7a35a227bf0..9cadb41ea4b0735ce99662286847b2623ae5358e 100644
+--- a/src/qbt_tty.c
++++ b/src/qbt_tty.c
+@@ -149,6 +149,12 @@ bool qbt_transport_active(void)
+     bool active=bt_tty.open && !bt_tty.closing && !bt_tty.boot;
+     lck_mtx_unlock(&bt_tty_lock);return active;
+ }
++bool qbt_transport_connected(void)
++{
++    lck_mtx_lock(&bt_tty_lock);
++    bool connected=bt_tty.open && !bt_tty.closing;
++    lck_mtx_unlock(&bt_tty_lock);return connected;
++}
+ 
+ /* Asks the worker to start the controller and waits for its result (the worker keeps a running controller as it is).
+  * Called without the lock; returns 0 or an errno. */
+@@ -380,8 +386,9 @@ static int bt_tty_power_on_sysctl SYSCTL_HANDLER_ARGS
+ }
+ SYSCTL_PROC(_kern,OID_AUTO,qbt_power_on,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,bt_tty_power_on_sysctl,"I","WCN7850 startup request");
+ 
+-int qbt_transport_init(const struct qbt_transport_ops *ops)
++int qbt_transport_init(const struct qbt_transport_ops *ops, uint32_t baud)
+ {
++    (void)baud;
+     if(!ops || !ops->wake || !ops->power)return EINVAL;
+     lck_mtx_lock(&bt_tty_lock);
+     if(bt_ops.wake){lck_mtx_unlock(&bt_tty_lock);return EALREADY;}
+diff --git a/userland/BlueTool.c b/userland/BlueTool.c
+index 8e82c6a4d5170925877e40696bd242951bd55521..dd76bb0439c5e7e67218925664d68a22be62a757 100644
+--- a/userland/BlueTool.c
++++ b/userland/BlueTool.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+-/* XPC bootstrap adapter. HCI, pairing, keys and profiles stay in bluetoothd. */
++/* Derived from UniXNU/QcaBluetooth userland/BlueTool.c (fa528145).
++ * HCI setup, keys, pairing and profiles belong to the native daemon. */
+ #include <dispatch/dispatch.h>
+ #include <errno.h>
+ #include <os/log.h>
+@@ -7,57 +8,78 @@
+ #include <string.h>
+ #include <sys/sysctl.h>
+ #include <xpc/xpc.h>
+-/* Present in the target's BlueTool imports; the public app SDK hides listeners. */
+-extern xpc_connection_t qbt_xpc_listener(const char *,dispatch_queue_t,uint64_t)
++
++extern xpc_connection_t qbt_xpc_listener(const char *, dispatch_queue_t, uint64_t)
+     __asm__("_xpc_connection_create_mach_service");
+ 
+ static os_log_t logger;
+-static int power_on(void) {
+-    int result=EIO;size_t length=sizeof(result);
+-    /* A denied request is not a controller failure: UART.SK connect also starts it. */
+-    if(sysctlbyname("kern.qbt_power_on",&result,&length,NULL,0))return errno==EPERM?0:errno;
+-    return length==sizeof(result)?result:EIO;
+-}
+-static int state(void) {
+-    int result=EIO;size_t length=sizeof(result);
+-    if(sysctlbyname("kern.qbt_boot",&result,&length,NULL,0))return errno;
+-    return length==sizeof(result)?result:EIO;
++
++static int controller_state(const char *name)
++{
++    int result = EIO;
++    size_t size = sizeof(result);
++    if (sysctlbyname(name, &result, &size, NULL, 0)) return errno;
++    return size == sizeof(result) ? result : EIO;
+ }
+-static void handle(xpc_object_t message) {
+-    if(xpc_get_type(message)!=XPC_TYPE_DICTIONARY)return;
+-    xpc_object_t reply=xpc_dictionary_create_reply(message);if(!reply)return;
+-    const char *id=xpc_dictionary_get_string(message,"kMsgId");
+-    int error=ENOTSUP;
+-    if(id && !strcmp(id,"RunBuiltinScript")) {
+-        xpc_object_t args=xpc_dictionary_get_value(message,"kMsgArgs");
+-        const char *script=args && xpc_get_type(args)==XPC_TYPE_DICTIONARY?xpc_dictionary_get_string(args,"script"):NULL;
+-        if(script && (!strcmp(script,"boot") || !strcmp(script,"init")))error=power_on();
+-        else if(script && !strcmp(script,"deepsleep")){error=state();if(error==ENETDOWN||error==EPERM)error=0;}
+-        else error=EINVAL;
+-        os_log(logger,"script %{public}s result %d",script?script:"missing",error);
++
++static void request(xpc_connection_t peer, xpc_object_t message)
++{
++    if (xpc_get_type(message) != XPC_TYPE_DICTIONARY) return;
++    xpc_object_t reply = xpc_dictionary_create_reply(message);
++    if (!reply) return;
++    const char *operation = xpc_dictionary_get_string(message, "kMsgId");
++    int error = ENOTSUP;
++    if (operation && !strcmp(operation, "RunBuiltinScript")) {
++        xpc_object_t args = xpc_dictionary_get_value(message, "kMsgArgs");
++        const char *script = args && xpc_get_type(args) == XPC_TYPE_DICTIONARY ?
++            xpc_dictionary_get_string(args, "script") : NULL;
++        if (script && (!strcmp(script, "boot") || !strcmp(script, "init")))
++            error = controller_state("kern.qbt_power_on");
++        else if (script && !strcmp(script, "deepsleep")) {
++            /* Socket teardown owns power-off. A live link can use UART in-band sleep. */
++            error = controller_state("kern.qbt_boot");
++            if (error == ENETDOWN) error = 0;
++        } else error = EINVAL;
++        os_log(logger, "script %{public}s status %d", script ? script : "missing", error);
+     }
+-    xpc_dictionary_set_int64(reply,"result",error?1:0);
+-    if(!error) {
+-        char firmware[64]={0};size_t length=sizeof(firmware)-1;
+-        (void)sysctlbyname("kern.qbt_firmware",firmware,&length,NULL,0);
+-        xpc_dictionary_set_int64(reply,"manufacturer",29);
+-        xpc_dictionary_set_string(reply,"firmware",firmware);
++    xpc_dictionary_set_int64(reply, "result", error ? 1 : 0);
++    if (!error) {
++        char firmware[64] = {0};
++        size_t size = sizeof(firmware) - 1;
++        (void)sysctlbyname("kern.qbt_firmware", firmware, &size, NULL, 0);
++        xpc_dictionary_set_int64(reply, "manufacturer", 29);
++        xpc_dictionary_set_string(reply, "firmware", firmware);
++    } else if (operation && !strcmp(operation, "RunCommand")) {
++        xpc_dictionary_set_string(reply, "output", "Unsupported controller command");
+     }
+-    if(id && !strcmp(id,"RunCommand"))xpc_dictionary_set_string(reply,"output","Unsupported controller command");
+-    xpc_connection_t remote=xpc_dictionary_get_remote_connection(message);
+-    if(remote)xpc_connection_send_message(remote,reply);
++    xpc_connection_send_message(peer, reply);
+     xpc_release(reply);
+ }
+-int main(void) {
+-    logger=os_log_create("org.unixnu.bluetooth","BlueTool");
+-    dispatch_queue_t queue=dispatch_queue_create("org.unixnu.bluetooth.bootstrap",DISPATCH_QUEUE_SERIAL);
+-    xpc_connection_t listener=qbt_xpc_listener("com.apple.BlueTool",queue,XPC_CONNECTION_MACH_SERVICE_LISTENER);
+-    if(!listener)return 1;
+-    xpc_connection_set_event_handler(listener,^(xpc_object_t peer){
+-        if(xpc_get_type(peer)!=XPC_TYPE_CONNECTION)return;
+-        xpc_connection_set_target_queue(peer,queue);
+-        xpc_connection_set_event_handler(peer,^(xpc_object_t event){handle(event);});
++
++int main(void)
++{
++    logger = os_log_create("org.unixnu.bluetooth", "BlueTool");
++    dispatch_queue_t queue = dispatch_queue_create("org.unixnu.bluetooth.bootstrap", DISPATCH_QUEUE_SERIAL);
++    xpc_connection_t listener = qbt_xpc_listener("com.apple.BlueTool", queue, XPC_CONNECTION_MACH_SERVICE_LISTENER);
++    if (!listener) return 1;
++    xpc_object_t entitled = xpc_bool_create(true);
++    int error = xpc_connection_set_peer_entitlement_matches_value_requirement(listener,
++        "com.apple.bluetooth.control", entitled);
++    xpc_release(entitled);
++    if (error) return 1;
++    xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
++        if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
++        uid_t uid = xpc_connection_get_euid(peer);
++        if (uid != 0 && uid != 501) {
++            xpc_connection_cancel(peer);
++            return;
++        }
++        xpc_connection_set_target_queue(peer, queue);
++        xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
++            request(peer, event);
++        });
+         xpc_connection_resume(peer);
+     });
+-    xpc_connection_resume(listener);dispatch_main();
++    xpc_connection_resume(listener);
++    dispatch_main();
+ }

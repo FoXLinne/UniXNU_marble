@@ -1,0 +1,138 @@
+{
+  "Adreno740": {
+    "url": "https://github.com/UniXNU/Adreno740.git",
+    "base": "08a32b56e1b9e9d0e9d2ee0644d1c5825e8215fe",
+    "source": "ios18/sources/Adreno740",
+    "files": 112,
+    "index_sha256": "b02a1bda7f7a81124c5219d28fe567f10da0f226a298cbd8c25c179b416c6784",
+    "sha256": "2eb924b92858c7c3b90c2482f3f5ec68756ba4369ba639db07f67477e08245c4"
+  },
+  "AdrenoFirmware": {
+    "url": "https://github.com/UniXNU/AdrenoFirmware.git",
+    "base": "20ad3d7aca14bd46aecab6335c780f5413fa054b",
+    "source": "ios18/sources/AdrenoFirmware",
+    "files": 12,
+    "index_sha256": "36a7d7eacd61da19d57817fb47be9d37880a1afa606762caa19369e273ea9e2d",
+    "sha256": null
+  },
+  "AdrenoMetal": {
+    "url": "https://github.com/UniXNU/AdrenoMetal.git",
+    "base": "da7aedd827dfdb581eac041615c45cc1cd5e71db",
+    "source": "ios18/sources/AdrenoMetal",
+    "files": 3,
+    "index_sha256": "5c12ed5d48bce09a400f26365a907edca859907ca5a1bc60fb4d52ce8b503a26",
+    "sha256": "d1f1926f5c1b569c06547ea7a92afe314865b1feb8e271d122979ae50d44e1bc"
+  },
+  "AdrenoPM4": {
+    "url": "https://github.com/UniXNU/AdrenoPM4.git",
+    "base": "282606b528b2595bc4274ea7490b62b323f35a5f",
+    "source": "ios18/sources/AdrenoPM4",
+    "files": 15,
+    "index_sha256": "585885389f9c1978e2c7a5eec4c4d2eea3ec8669a5332b2871648c59b49aa04a",
+    "sha256": null
+  },
+  "AppleKeyStoreState": {
+    "url": "https://github.com/UniXNU/AppleKeyStoreState.git",
+    "base": "6ff4f11d8fdf853351f8d98e1bbe1373fb8da2e6",
+    "source": "ios18/sources/AppleKeyStoreState",
+    "files": 2,
+    "index_sha256": "6db0974d9b5fd6d276e713ef771859bd7fc672fc713c76bf94d965b1720378a2",
+    "sha256": null
+  },
+  "ArmCpu": {
+    "url": "https://github.com/UniXNU/ArmCpu.git",
+    "base": "16040839b17e55e01ab1ec0c2b0f73f431fd472b",
+    "source": "ios18/sources/ArmCpu",
+    "files": 1,
+    "index_sha256": "a230eb25c998fccd8dfd7cde03c9951a5d3c7c4dbc6a2a07c5b075ea0f7dd00d",
+    "sha256": "80a891e414dfc2e24cec6e85d4d4c503248e4add4f3de140dbd4775cac61c30d"
+  },
+  "ArmDTPlatform": {
+    "url": "https://github.com/UniXNU/ArmDTPlatform.git",
+    "base": "417ff95d6a6e8607ddea9309ec45c3bfd4a67c60",
+    "source": "ios18/sources/ArmDTPlatform",
+    "files": 1,
+    "index_sha256": "ef735c03538877b3fabd1ea1aec4dc2271a3a3f5dc8243083094977b613c994b",
+    "sha256": "0c04b8033a803a1aecc127ac924fe21b6f3f2484e0e0c44cf38d6aff4132fe80"
+  },
+  "ArmSmmu4K": {
+    "url": "https://github.com/UniXNU/ArmSmmu4K.git",
+    "base": "83969cd874503e65997ff7639f7dcf3d0a92cd17",
+    "source": "ios18/sources/ArmSmmu4K",
+    "files": 24,
+    "index_sha256": "03ba745a7259fa8a503c54982333173270f9db3925c5b2ed987ef6c5e5a90460",
+    "sha256": null
+  },
+  "Ath12kWifi": {
+    "url": "https://github.com/UniXNU/Ath12kWifi.git",
+    "base": "52fcbe46279857111af7d2a6470a47ffcab7a97d",
+    "source": "ios18/sources/Ath12kWifi",
+    "files": 264,
+    "index_sha256": "dd208a8df2fa97e28ba0d04b01672c5a05cd263c109cff6d38d36d6ca2774917",
+    "sha256": "12e9e1d840fcca6d958f3eace99589c7e85e5c03e44cad35ac214ea0641f15ba"
+  },
+  "DarwinBoot": {
+    "url": "https://github.com/UniXNU/DarwinBoot.git",
+    "base": "3c75734014cdab0acd9541e88057b7606ee7ae08",
+    "source": "ios18/sources/DarwinBoot",
+    "files": 25,
+    "index_sha256": "e9b1dc451b90b9a869acc1d3ea5920bdef05c57639b50a71f73955b6937bf665",
+    "sha256": "4708aedb06783f40345e700eb8ed5a2a1fea7281f24ed1b101ec3f68dad109e4"
+  },
+  "GopFramebuffer": {
+    "url": "https://github.com/UniXNU/GopFramebuffer.git",
+    "base": "e47c1b8de169cd2bd0b885c7d85e433010e3cdf2",
+    "source": "ios18/sources/GopFramebuffer",
+    "files": 10,
+    "index_sha256": "cf0cef7743e72c6e6f455040cbe0feb8222847ed82c09a5b87190d1a3eb4674d",
+    "sha256": "177d17849cf04457633d6c9434f2defe0d1e3b8edf43445e8f598427e3dab4dd"
+  },
+  "QcaBluetooth": {
+    "url": "https://github.com/UniXNU/QcaBluetooth.git",
+    "base": "fa528145aee3073c47533d74ea260eb2818b6b63",
+    "source": "ios18/sources/QcaBluetooth",
+    "files": 23,
+    "index_sha256": "16289d42cfbfad5680da925231ed86a33b769034022fc6c2c2fd82233a88758c",
+    "sha256": "ef0b7441cc44293c6b8a69fb976512c85e734cec9b6a343bbcd4f4928870a075"
+  },
+  "QcomGeniSpi": {
+    "url": "https://github.com/UniXNU/QcomGeniSpi.git",
+    "base": "eac47baefe6a5d2368a70351e6ad1b6361bedbe2",
+    "source": "ios18/sources/QcomGeniSpi",
+    "files": 4,
+    "index_sha256": "2439a1bb3cc703ef6a3814bcfb855991d620b1f1b11f33bb466c1c629ab7aad9",
+    "sha256": "fefd53640999deba442c3c921d1f3ed779456225a6aa3bb8d07dafdf5a62c85e"
+  },
+  "RamBlock": {
+    "url": "https://github.com/UniXNU/NativeRamBlock.git",
+    "base": "737f6dae119ef11990e77dc06bcead945098865e",
+    "source": "ios18/sources/RamBlock",
+    "files": 13,
+    "index_sha256": "d06fd9907a84af2b0bd51b2edaafe4920378f408348c57a238d362f242494a31",
+    "sha256": "2e7d1451c601b7d0b9d52bd01bd7d5a5478588ab04b1dcac48768ecdf24eef28"
+  },
+  "ShengUfs": {
+    "url": "https://github.com/UniXNU/ShengUfs.git",
+    "base": "57f031c99d7f69ffa611626bebaeab0731e93254",
+    "source": "ios18/sources/ShengUfs",
+    "files": 31,
+    "index_sha256": "4d0c0c15f4570c4acf56a11ab1233375aa1dd6e9842876e938fe79ddef3c4b03",
+    "sha256": "d8f6bcd162531c6e16caf1ce366c2c91e0b869a1ac6ff53f37621b6f00a63557"
+  },
+  "SoftwareAES": {
+    "url": "https://github.com/UniXNU/SoftwareAES.git",
+    "base": "4a45326da5c2cd6fe6813d79ee43db20805628af",
+    "source": "ios18/sources/SoftwareAES",
+    "files": 2,
+    "index_sha256": "523f410ddf616a1f301c6c12615d7b436a69c7624d8d5c3b745a89fc89d76cdc",
+    "sha256": "a01186c4d85278fe3e94041434fd8e2e920c310a30e75d27909e8611c82af0f0"
+  },
+  "XnuPrelink": {
+    "url": "https://github.com/UniXNU/XnuPrelink.git",
+    "base": "8f4f3866545727e2dc3d2c8cb60f8a87a9539c12",
+    "source": "ios18/sources/XnuPrelink",
+    "files": 20,
+    "index_sha256": "5bd6a835e773552a524a57a10fa4e03a5665d46a825752ee2cfb19f057bd8b79",
+    "sha256": "bcd8fc31f6885751278a6cf2367622f45a20ef657dccb379ea1109ec4f6b799d"
+  }
+}
