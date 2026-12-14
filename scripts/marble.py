@@ -305,6 +305,8 @@ def main():
     boot_parser.add_argument('name', nargs='?', default='current')
     boot_parser.add_argument('--wait-for', metavar='SERIAL', help='等待指定序列号进入引导加载器，最长 60 秒')
     sub.add_parser('fastboot', help='从 RootStage 返回引导加载器并检查 Fastboot')
+    suspend = sub.add_parser('sleep', help='核对八核启动会话并请求手机休眠，连接可能中断')
+    suspend.add_argument('--via', choices=('auto', 'usb', 'wifi'), default='auto')
     sub.add_parser('check')
     sub.add_parser('log')
     d = sub.add_parser('debug', help='查看连接、检查进程、接收和归档 Apple 系统日志')
@@ -332,6 +334,13 @@ def main():
             return
         key = 'last-boot' if (ROOT / 'last-boot').is_symlink() else 'current'
         slot = select(key)
+        if args.action == 'sleep':
+            from marble_debug import board_udid, request_sleep
+            report = json.loads((slot / REPORT).read_text())
+            if report.get('usb_owner') != 'kernel':
+                raise SystemExit('休眠请求适用于启用 Apple USB 的八核候选')
+            _, identity = kernel_identity(slot / CONFIG['kernel'])
+            return request_sleep(board_udid(INPUTS), identity, len(report['enabled_cpu_affinities']), args.via)
         if args.action == 'log':
             if (json.loads((slot / REPORT).read_text()).get('usb_owner') == 'kernel'
                     and fastboot_devices() != ['marble']):

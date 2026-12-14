@@ -1,4 +1,4 @@
-"""Read-only Apple USB and Wi-Fi diagnostics for the local marble identity."""
+"""Apple USB and Wi-Fi diagnostics for the local marble identity."""
 from contextlib import contextmanager
 import json
 import os
@@ -81,10 +81,10 @@ def process_names(udid, route):
     return names
 
 
-def check_native(udid, expected_uuid, cores):
+def check_native(udid, expected_uuid, cores, transport='auto'):
     """Gate promotion on live kernel identity, boot continuity and UI processes."""
     message = '等待本机的 Apple USB 或 Wi-Fi 配对连接'
-    for route in routes(udid):
+    for route in routes(udid, transport):
         try:
             before = usb_properties(udid, route)
             if not before.get('NativeKernelUUID') or not before.get('NativeBootSessionUUID'):
@@ -110,6 +110,25 @@ def check_native(udid, expected_uuid, cores):
         except RuntimeError as error:
             message = str(error)
     return message
+
+
+def request_sleep(udid, expected_uuid, cores, transport):
+    # An affirmative response and a lost response can both precede a drop.
+    # Never replay a power operation over the other transport.
+    active = routes(udid, transport)
+    if not active:
+        raise SystemExit('请连接已配对的 marble')
+    route = active[0]
+    message = check_native(udid, expected_uuid, cores, route)
+    if message:
+        raise SystemExit(message)
+    try:
+        response = query('idevicediagnostics', udid, route, 'sleep')
+    except RuntimeError as error:
+        raise SystemExit('休眠请求缺少应答，请查看手机状态') from error
+    if b'Putting device into deep sleep mode.' not in response:
+        raise SystemExit('休眠请求缺少成功应答，请查看手机状态')
+    print(f'{route} 诊断服务已接受休眠请求')
 
 
 def note(message):

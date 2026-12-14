@@ -98,6 +98,25 @@ class AppleDebug(unittest.TestCase):
         self.assertEqual(events, ['usb', 'wifi', 'usb'])
         self.assertTrue(any('中断' in call.args[0] for call in note.call_args_list))
 
+    @patch('marble_debug.query')
+    def test_sleep_never_replays_or_switches_sessions(self, query):
+        discovery = f'{UDID} (USB)\n{UDID} (Network)\n'
+        verified = [plistlib.dumps(PROPS), PIDS, plistlib.dumps(PROPS)]
+        with patch('subprocess.check_output', return_value=discovery), patch('sys.stdout', io.StringIO()):
+            query.side_effect = [*verified, RuntimeError('disconnected')]
+            with self.assertRaisesRegex(SystemExit, '应答'):
+                debug.request_sleep(UDID, KERNEL, 8, 'auto')
+            self.assertEqual(query.call_count, 4)
+            self.assertEqual(query.call_args.args, ('idevicediagnostics', UDID, 'usb', 'sleep'))
+            query.reset_mock()
+            query.side_effect = [*verified[:2], plistlib.dumps(dict(PROPS, NativeBootSessionUUID='changed'))]
+            with self.assertRaisesRegex(SystemExit, '会话'):
+                debug.request_sleep(UDID, KERNEL, 8, 'usb')
+            self.assertEqual(query.call_count, 3)
+            query.side_effect = [*verified, b'Putting device into deep sleep mode.\n']
+            debug.request_sleep(UDID, KERNEL, 8, 'wifi')
+            self.assertEqual(query.call_args.args, ('idevicediagnostics', UDID, 'wifi', 'sleep'))
+
     @patch('marble_debug.note')
     def test_real_pipe_and_bounded_cleanup(self, note):
         tool = self.root / 'idevicesyslog'
