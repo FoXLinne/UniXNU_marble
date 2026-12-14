@@ -93,7 +93,7 @@ def compile_part(part, path, script, version, only):
     stamp.write_text(version + '\n')
 
 
-def build(name, only, usb_owner='firmware'):
+def build(name, only, usb_owner='kernel'):
     from clean_workspace import reserve_slot
     from marble_package import file_digest
     if name in LINKS or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]*', name):
@@ -324,7 +324,7 @@ def main():
     b = sub.add_parser('build')
     b.add_argument('name', nargs='?', default=time.strftime('%Y%m%d-%H%M%S'))
     b.add_argument('--only', choices=('kernel', 'metal', 'pack'), default='all')
-    b.add_argument('--usb-owner', choices=('firmware', 'kernel'), default='firmware',
+    b.add_argument('--usb-owner', choices=('firmware', 'kernel'), default='kernel',
                    help='firmware 运行七核 RootStage，kernel 运行八核 Apple USB')
     verify = sub.add_parser('verify', help='离线核对临时镜像、启动参数、内核和运行插件')
     verify.add_argument('name', nargs='?', default='latest')

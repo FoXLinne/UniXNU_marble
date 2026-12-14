@@ -115,7 +115,7 @@ def main():
                         help='Embed the kernel instead of loading KernelSeed from UFS')
     parser.add_argument('--hold-rootstage', action='store_true',
                         help='Wait for the RootStage continue command before entering XNU')
-    parser.add_argument('--usb-owner', choices=('firmware','kernel'), default='firmware',
+    parser.add_argument('--usb-owner', choices=('firmware','kernel'), default='kernel',
                         help='Controller owner while XNU runs; kernel ownership uses all eight CPUs')
     parser.add_argument('--vsync', type=int, default=120,
                         help='Display presentation cadence')
