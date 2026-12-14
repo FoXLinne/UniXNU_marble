@@ -20,6 +20,8 @@ extern "C" int armcpu_spi_mask(uint32_t,bool);
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" unsigned int real_ncpus;
+extern "C" char kernel_uuid_string[];
+extern "C" char bootsessionuuid_string[];
 extern "C" void marble_usb_static_init(void) __asm__("__GLOBAL__sub_I_MarbleUsb.cpp");
 extern "C" {volatile uint32_t native_usb_stats[54];}
 namespace {
@@ -199,6 +201,10 @@ public:
         self->setProperty("NativeUSBCableResult",native_usb_stats[20],32);
         self->setProperty("NativeUSBCableCalls",native_usb_stats[35],32);
         self->setProperty("NativeCPUCount",real_ncpus,32);
+        // Identity from the running XNU image and IOPMrootDomain. A boot
+        // argument supplied by the packaging host cannot attest either.
+        self->setProperty("NativeKernelUUID",kernel_uuid_string);
+        self->setProperty("NativeBootSessionUUID",bootsessionuuid_string);
         return IOService::serializeProperties(serializer);
     }
     static void route(QcomDwc3Nub *nub) {

@@ -112,7 +112,7 @@ def main():
     parser.add_argument('--storage-profile', type=Path, default=DEVICE / 'profiles/marble-storage-22H384.json',
                         help='Persistent Data geometry and identity for this board')
     parser.add_argument('--temporary', action='store_true',
-                        help='Embed the kernel and retain the RootStage USB service')
+                        help='Embed the kernel instead of loading KernelSeed from UFS')
     parser.add_argument('--hold-rootstage', action='store_true',
                         help='Wait for the RootStage continue command before entering XNU')
     parser.add_argument('--usb-owner', choices=('firmware','kernel'), default='firmware',

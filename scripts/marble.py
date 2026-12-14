@@ -92,7 +92,7 @@ def compile_part(part, path, script, version, only):
     stamp.write_text(version + '\n')
 
 
-def build(name, only):
+def build(name, only, usb_owner='firmware'):
     from clean_workspace import reserve_slot
     if name in LINKS or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]*', name):
         raise SystemExit('请使用独立的候选名')
@@ -123,7 +123,7 @@ def build(name, only):
             '--build-firmware', ROOT / 'uefi', '--kernel', KERNEL / 'kernel.fileset.macho',
             '--gpu-addon', GPU / 'metal.gpuaddon', '--haptics-runtime', ROOT / 'hal',
             '--bluetooth-runtime', ROOT / 'bluetooth',
-            '--video-firmware', ROOT / 'video-firmware', '--usb-owner', 'firmware', '--skip-setup')
+            '--video-firmware', ROOT / 'video-firmware', '--usb-owner', usb_owner, '--skip-setup')
         report = json.loads((out / REPORT).read_text())
         if (device, metal) != (revision(DEVICE), revision(METAL)):
             raise SystemExit('构建期间源码版本变化，请重新构建')
@@ -243,6 +243,8 @@ def main():
     b = sub.add_parser('build')
     b.add_argument('name', nargs='?', default=time.strftime('%Y%m%d-%H%M%S'))
     b.add_argument('--only', choices=('kernel', 'metal', 'pack'), default='all')
+    b.add_argument('--usb-owner', choices=('firmware', 'kernel'), default='firmware',
+                   help='firmware 运行七核 RootStage，kernel 运行八核 Apple USB')
     sub.add_parser('boot').add_argument('name', nargs='?', default='current')
     sub.add_parser('check')
     sub.add_parser('log')
@@ -253,7 +255,7 @@ def main():
     with lock.open('a') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == 'build':
-            return build(args.name, args.only)
+            return build(args.name, args.only, args.usb_owner)
         if args.action == 'boot':
             return boot(select(args.name))
         key = 'last-boot' if (ROOT / 'last-boot').is_symlink() else 'current'
