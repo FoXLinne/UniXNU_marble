@@ -1,6 +1,6 @@
 # marble · iOS 18.7.11 · 22H384
 
-执行 `./marble` 查看实际版本。默认采用七核 XNU、RootStage USB、120 Hz 和双环抢占。八核 Apple USB 候选见[调试与恢复](DEBUG.md)。
+执行 `./marble` 查看实际版本。以 `apple-usb-v1` 为基准，默认采用八核 XNU、Apple USB、120 Hz 和双环抢占。七核 RootStage 调试配置见[调试与恢复](DEBUG.md)。
 
 用户确认 `hwdec-v16-rootstage` 可开机，报告调暗、调亮时闪屏，休眠后点按反复闪烁、唤醒困难。原包带旧 EFI 与蓝牙连接代码，视频固件依赖 Data。重建后真机开机通过。包内同步面板高速亮度命令、USB 恢复与蓝牙会话管理，带入 `vpu20_4v.mbn`，移除触觉诊断任务。
 
@@ -9,7 +9,7 @@
 | 功能 | 已观察到的结果 | 下次验证 |
 | --- | --- | --- |
 | 启动与存储 | UFS 启动，64 GiB Data，RootStage 可读内核日志。`ufs-v3` 真机开机通过：32 槽写合并请求列表、GIC SPI 265 中断、Auto-Hibernate 8（`AHIT=0xc0a`，10 ms）、零拷贝 PRDT、固态介质与 1 MiB 传输声明、16 份并发缓冲池（根卷 256 KiB / Data 512 KiB）与写缓存生效（峰值 25 并发槽、32.1 万次零拷贝、根卷池等待由 12437 降至 214、中断超时由 3234 降至 138、Data 读均耗时 133 us、写均耗时 32 us、零毒化）；SM7475 `apps_smmu` 无硬件 ATOS，默认保持 bypass。`ufs-v4` 优先注册 Data 卷占用 `disk0`（对应 `MobileGestalt` `NANDSize`）并在 `vfs_getattr` 为根卷及 SystemOS 联合挂载镜像 Data 容器总容量与空闲空间、保留根卷自身已用块数，真机实测通过（内核累计 2962 次映射零报错，`data_total=64.00 GiB`、`data_avail=46.89 GiB`，用户确认系统设置显示已用 16 / 69 GB） | 按需验证 SM7475 Stage-1 一致性（`marble-ufs-coherent=1`）与长时待机功耗 |
-| USB 与调试 | 历史八核版本曾在断开 35 秒后重连并读取机型。Apple USB 曾配对并运行 SSH。本轮主机复现快速拔插丢失断开事件，修复后回归通过。八核候选已通过离线解包核验。加入 Apple 有线及无线日志接收、按需归档和启动会话核验 | 临时启动八核候选，核对内核 UUID、八核、界面进程和启动会话。分别测锁屏、拔插、无线接续与无主机待机。独立验证复位和日志保存后决定默认配置 |
+| USB 与调试 | 历史八核版本曾在断开 35 秒后重连并读取机型。Apple USB 曾配对并运行 SSH。本轮主机复现快速拔插丢失断开事件，修复后回归通过。apple-usb-v1 真机记录显示 SpringBoard 与 backboardd 已运行。重建包通过离线解包核验。加入 Apple 有线及无线日志接收、按需归档和启动会话核验 | 临时启动重建包，核对内核 UUID、八核、界面进程和启动会话。分别测锁屏、拔插、无线接续与无主机待机。独立验证复位和日志保存 |
 | NativeMetal 与 GLES | 桌面、Safari、设置可渲染，动态条纹和游戏字体修复。v13 强制 SYSMEM 后出现闪烁和发热，v14 恢复 GMEM、程序复用及 IOSurface 围栏等待 | Arcaea 实际游玩核对丢字、Sky 音符和闪烁，复测 PiliPlus 画面 |
 | 视频 | v7 播放 H.264、HEVC 8 位 1080p60 和 HEVC 10 位 4K30，PiliPlus 729 帧零丢帧 | VP9 实际解码和连续切换视频 |
 | Infuse 8.3.5 | NativeMetal 按本地文件读取 MetalFX 传入的无协议绝对路径，恢复 `MFX_Scale` 和 `MFX_Sharpen`。真机 H.264 1080p 播放 1249 帧，解码零丢帧，用户确认画面和声音正常。手机使用移除 InfusePlus、跳过 CloudKit 初始化的本地测试包 | 在 Infuse 中验证 HEVC 和连续切换视频 |

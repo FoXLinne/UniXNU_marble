@@ -6,7 +6,7 @@
 | --- | --- |
 | `./marble` | 显示可启动版本、最近构建、最近临时启动及文件路径 |
 | `./marble build` | 重编译内核、NativeMetal 与界面插件，生成临时包。可追加名称 |
-| `./marble build NAME --usb-owner kernel` | 构建八核 Apple USB 候选。每次构建默认使用七核与固件 USB |
+| `./marble build NAME --usb-owner kernel` | 构建八核 Apple USB 候选。默认采用此配置。七核 RootStage 使用 `--usb-owner firmware` |
 | `./marble build --only metal` | 复用内核，重编译 NativeMetal 和界面插件 |
 | `./marble build --only kernel` | 复用插件，重编译内核 |
 | `./marble build --only pack` | 复用内核与插件，重建 EFI、HAL 与蓝牙服务 |

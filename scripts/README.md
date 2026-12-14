@@ -1,9 +1,10 @@
 # 脚本入口
 
-命令相对工作区根目录执行，Python 环境为 `tools/marble-build/venv/bin/python`。构建输入见 [BUILDING.md](../docs/BUILDING.md)。
+脚本相对设备仓执行，Python 环境为 `../../tools/marble-build/venv/bin/python`。构建输入见 [BUILDING.md](../docs/BUILDING.md)。
 
 | 范围 | 入口 |
 | --- | --- |
+| 复用与核验 | [组件导出](export_component_patches.py)、[原包核对](check_apple_usb_v1.py)、[Mesa 构建](build_marble_mesa.py) |
 | 上游与来源 | `update_upstream.sh`、`prepare_sources.py`、`snapshot_upstream.py` |
 | 固件与内核 | `prepare_firmware.py`、`build_ios18_arm64e.py` |
 | 系统与镜像 | `build_compact_system.py`、`pack_ios18_ufs.py` |
