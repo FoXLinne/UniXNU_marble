@@ -14,6 +14,8 @@
 
 每次打包都从本仓构建 UEFI 应用、音频与触觉 HAL、蓝牙服务及启动任务，加入 VPU 固件。RootStage 模式下屏幕亮度由 `package/MarblePkg/RootDisplay.c` 控制。改动此文件后请完整构建，让固件和内核面板命令一起更新。
 
+默认 `--usb-owner firmware` 为七核与固件 USB。测试八核时用 `./marble build NAME --usb-owner kernel`，快速构建也需指定该选项。此配置启用内核 USB、面板和时钟服务，固件负责初始引导及异常返回。使用带 `pidlist` 与 `archive` 的 libimobiledevice 检查[原生调试通道](DEBUG.md)。
+
 ## 主机检查
 
 在设备仓按改动选用。主机检查与真机结果分别记录。
@@ -21,8 +23,13 @@
 ```sh
 P=../../tools/marble-build/venv/bin/python
 "$P" scripts/test_marble.py
+"$P" scripts/test_marble_debug.py
+"$P" scripts/test_marble_package.py
+"$P" scripts/test_apple_usb_cable.py
 "$P" scripts/test_root_display_handoff.py
 "$P" scripts/test_root_usb_reconnect.py
+"$P" scripts/test_root_usb_reboot.py
+"$P" scripts/test_root_usb_watchdog.py
 for test in scripts/tests/check_*.py; do "$P" "$test" || break; done
 ARM_SMMU_4K_DIR="$PWD/ios18/sources/ArmSmmu4K" sh ios18/sources/QcomIris/tools/check.sh
 (cd ../upstream/NativeMetal && cargo test --workspace --locked)
