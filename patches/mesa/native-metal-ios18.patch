@@ -1,3 +1,58 @@
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 9a06326e0a60251e98228aa2300aff928b385cdf..d142d58470b6601befccc380f5c372a8ec7e157d 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -673,7 +673,8 @@ ir3_find_end(struct ir3 *ir)
+             return instr;
+       }
+    }
+-   UNREACHABLE("couldn't find end instruction");
++   /* Optimization can discard the exit of a non-terminating AIR loop. */
++   return NULL;
+ }
+ 
+ static struct ir3_instruction *
+diff --git a/src/freedreno/ir3/ir3_alias.c b/src/freedreno/ir3/ir3_alias.c
+index 12d656082158ad807af8db0e4b460e0c685c35f0..e9959cf85345474bd859601e3cba511c7279ea0d 100644
+--- a/src/freedreno/ir3/ir3_alias.c
++++ b/src/freedreno/ir3/ir3_alias.c
+@@ -756,6 +756,8 @@ ir3_create_alias_rt(struct ir3 *ir, struct ir3_shader_variant *v)
+       return false;
+ 
+    struct ir3_instruction *end = ir3_find_end(ir);
++   if (!end)
++      return false;
+    assert(end->opc == OPC_END);
+    return create_output_aliases(v, end);
+ }
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index a06d6f85bbf6a6b818b73ae1be994a85929aeba4..9e08bb95245a4dcd96de0d9a4b8ec3f418780f6a 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -6147,6 +6147,10 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+       so->outputs[i].regid = INVALID_REG;
+ 
+    struct ir3_instruction *end = ir3_find_end(so->ir);
++   if (!end || (end->srcs_count && !end->end.outidxs)) {
++      ret = -1;
++      goto out;
++   }
+ 
+    for (unsigned i = 0; i < end->srcs_count; i++) {
+       unsigned outidx = end->end.outidxs[i];
+@@ -6190,7 +6194,11 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+    IR3_PASS(ir, ir3_legalize, so, &max_bary);
+ 
+    if (ctx->compiler->cs_lock_unlock_quirk && ir3_shader_compute(so)) {
+-      struct ir3_instruction *end = ir3_find_end(so->ir);
++      end = ir3_find_end(so->ir);
++      if (!end) {
++         ret = -1;
++         goto out;
++      }
+       struct ir3_instruction *lock =
+          ir3_build_instr(&ctx->build, OPC_LOCK, 0, 0);
+       /* TODO: This flags should be set by scheduler only when needed */
 diff --git a/src/freedreno/ir3/ir3_disk_cache.c b/src/freedreno/ir3/ir3_disk_cache.c
 index 3b732d3958431fca80a872ee50554c1b194c5597..8946939ef3d70f4ea4de4f0d02a14bb4b3b376d7 100644
 --- a/src/freedreno/ir3/ir3_disk_cache.c
@@ -12,6 +67,85 @@ index 3b732d3958431fca80a872ee50554c1b194c5597..8946939ef3d70f4ea4de4f0d02a14bb4
  
     const uint8_t *id_sha1 = build_id_data(note);
     assert(id_sha1);
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index c7430bdd041b37360e9deaca95e43381472ce24c..75bc63a30752ac041d463f1a4cd2e4b2827ac0aa 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -391,6 +391,7 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
+          OPT(s, nir_opt_dce);
+       }
+       progress |= OPT(s, nir_opt_if, nir_opt_if_optimize_phi_true_false);
++      ir3_nir_cap_icache_loop_unroll(s);
+       progress |= OPT(s, nir_opt_loop_unroll);
+       progress |= OPT(s, nir_opt_remove_phis);
+       progress |= OPT(s, nir_opt_undef);
+@@ -2085,3 +2086,24 @@ ir3_nir_get_global_offset(nir_builder *b, struct ir3_compiler *compiler,
+       .shift = offset_shift,
+    };
+ }
++
++/* A7xx preloads 127 groups of 16 instructions. Keep a margin for
++ * legalization and scheduling, respecting required indirect unrolling. */
++void
++ir3_nir_cap_icache_loop_unroll(nir_shader *s)
++{
++   nir_foreach_function_impl(impl, s) {
++      nir_metadata_require(impl, nir_metadata_loop_analysis,
++                           s->options->force_indirect_unrolling,
++                           (int)s->options->force_indirect_unrolling_sampler);
++      nir_foreach_block(block, impl) {
++         nir_loop *loop = nir_block_get_following_loop(block);
++         if (!loop || loop->control != nir_loop_control_none || !loop->info)
++            continue;
++         const nir_loop_info *li = loop->info;
++         unsigned trips = li->max_trip_count ? li->max_trip_count : li->guessed_trip_count;
++         if (trips > 1 && !li->force_unroll && (uint64_t)li->instr_cost * trips > 1536)
++            loop->control = nir_loop_control_dont_unroll;
++      }
++   }
++}
+diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
+index 95817d5c73cc9685bdd209b91bfd1998a948de0d..6aef3cde864cdf73c3edd03f8aa2c5d08c51c3b5 100644
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -69,6 +69,7 @@ struct ir3_optimize_options {
+ };
+ bool ir3_optimize_loop(struct ir3_compiler *compiler,
+                        struct ir3_optimize_options *options, nir_shader *s);
++void ir3_nir_cap_icache_loop_unroll(nir_shader *s);
+ void ir3_nir_lower_io_vars_to_temporaries(nir_shader *s);
+ void ir3_finalize_nir(struct ir3_compiler *compiler,
+                       const struct ir3_shader_nir_options *options,
+diff --git a/src/freedreno/ir3/ir3_sched.c b/src/freedreno/ir3/ir3_sched.c
+index 1fb88bf1a935dffc40fa2dd6f024875415fd3546..f51114e025098afb216fa0496e0fcf6dd1904135 100644
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -12,6 +12,16 @@
+ #include "ir3.h"
+ #include "ir3_compiler.h"
+ 
++/* Scope occupancy experiments to the calling compilation thread. */
++static _Thread_local int tight_sy_cap = 8;
++void ir3_sched_set_tight_sy_cap(int cap);
++
++void
++ir3_sched_set_tight_sy_cap(int cap)
++{
++   tight_sy_cap = cap > 0 && cap < 8 ? cap : 8;
++}
++
+ #if MESA_DEBUG
+ #define SCHED_DEBUG (ir3_shader_debug & IR3_DBG_SCHEDMSGS)
+ #else
+@@ -632,7 +642,7 @@ should_defer(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+     * and prevents unacceptably large increases in register pressure from too
+     * many outstanding texture instructions.
+     */
+-   if (ctx->sy_index - ctx->first_outstanding_sy_index >= 8 && is_sy_producer(instr))
++   if (ctx->sy_index - ctx->first_outstanding_sy_index >= tight_sy_cap && is_sy_producer(instr))
+       return true;
+ 
+    if (ctx->ss_index - ctx->first_outstanding_ss_index >= 8 && is_ss_producer(instr))
 diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
 index 6b8419bb2783e27d9a99a931e2a73132a4556cb7..cfe684ab0d50359b20f93a4dfc662c2b90853e5f 100644
 --- a/src/freedreno/ir3/ir3_shader.c
