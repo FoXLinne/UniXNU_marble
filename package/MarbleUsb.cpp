@@ -6,6 +6,7 @@
 #include "QcomRpmh.h"
 #include "GeniI2c.h"
 #include "RuntimeUsbRegisters.h"
+#include <libkern/OSKextLib.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>

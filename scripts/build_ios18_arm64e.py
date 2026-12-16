@@ -270,19 +270,8 @@ def build_board(tree, env):
     generate(out)
     generate_usb(out)
     hid_flags = prepare_hid(tree)
-    adsp = out / 'MarbleAdsp.cpp'
-    original = (DEVICE / 'package/MarbleAdsp.cpp').read_text()
-    declaration = 'extern const uint8_t marble_adsp_firmware[];'
-    if original.count(declaration) != 1:
-        raise RuntimeError('ADSP firmware declaration changed')
-    adsp.write_text(original.replace(declaration, 'extern const uint8_t *marble_adsp_firmware;'))
-    resident = out / 'NativeResident.cpp'
-    original_resident = (DEVICE / 'package/NativeResident.cpp').read_text()
-    resident_source = original_resident.replace('  native_root_block_export_data();\n', '')
-    delay_start = resident_source.index('  uint64_t start, now, frequency;')
-    delay_end = resident_source.index('  // The resident firmware resumes', delay_start)
-    resident_source = resident_source[:delay_start] + resident_source[delay_end:]
-    resident.write_text(resident_source)
+    from marble_board_sources import prepare_board_sources
+    adsp, resident = prepare_board_sources(out)
     from marble_panel_commands import generate
     generate(out)
     objects = []

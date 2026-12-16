@@ -28,7 +28,7 @@ def relocate(value):
             .replace(str(TREE/'.cache/xnu-work'), str(ROOT/'xnu-work/158a0b91d6d35e17')))
 
 
-def compile_source(record):
+def compile_source(record, override=None, extra=(), late_init=False):
     recipe = json.loads(record.read_text())
     original = Path(recipe['source'])
     group = original.parent.name
@@ -37,6 +37,7 @@ def compile_source(record):
         source = OUT/original.name
         source.write_text((SHARED/'Adreno740'/original.name).read_text().replace(
             '../AdrenoMetal/OriginalAcceleratorABI.h', 'OriginalAcceleratorABI.h'))
+    source = override or source
     obj = OUT/(source.stem + '.o')
     flags = [relocate(arg) for arg in recipe['arguments']]
     flags[1:1] = ['-I', str(OUT)]
@@ -45,11 +46,12 @@ def compile_source(record):
         flags.append('-UMARBLE_IOS18_GPU')
     flags[flags.index(relocate(str(original)))] = str(source)
     flags[flags.index('-o') + 1] = str(obj)
+    flags.extend(extra)
     with obj.with_suffix('.log').open('w') as log:
         result = subprocess.run(flags, cwd=relocate(recipe['directory']), stdout=log, stderr=log)
     if result.returncode:
         raise RuntimeError(obj.with_suffix('.log').read_text()[:1200])
-    if source.stem in ('MarbleBacklight', 'NativeAdrenoAccelerator', 'NativeLegacyDisplay', 'NativeGOPPresenter'):
+    if late_init or source.stem in ('MarbleBacklight', 'NativeAdrenoAccelerator', 'NativeLegacyDisplay', 'NativeGOPPresenter'):
         late = obj.with_suffix('.late.o')
         subprocess.run(['/opt/homebrew/opt/llvm/bin/llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
                         '--globalize-symbol=__GLOBAL__sub_I_' + source.name, obj, late], check=True)
@@ -69,19 +71,19 @@ def archive(family, name, records):
     subprocess.run(['ar', 'rcs', target, *objects], check=True)
 
 
-def link():
+def link(families=('marble-gpu', 'marble-boot'), core=None):
     def saved(ext):
         return LINK/(NAME + '.' + ext)
     flags = shlex.split(relocate((BASE/'.LDFLAGS').read_text().strip('\0\n')))[1:]
     flags = ['-Wl,-object_path_lto,' + str(OUT/'lto.o') if 'object_path_lto' in s else s for s in flags]
     archives = relocate(saved('linkarchives').read_text())
-    for family in ('marble-gpu', 'marble-boot'):
+    for family in families:
         archives = archives.replace(str(BUILD/family) + '/', str(OUT) + '/')
     # Give ld the arm64e.kernel subtype before it opens the archives.
     subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64e', '-mkernel', '-xc',
                     '-c', '/dev/null', '-o', OUT/'abi.o'], check=True)
     subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', *flags, OUT/'abi.o',
-                    '-Wl,-force_load,' + str(saved('a')),
+                    '-Wl,-force_load,' + str(core or saved('a')),
                     *shlex.split(archives), '-o', OUT/'kernel.unstripped'], cwd=TREE, check=True)
     subprocess.run(['xcrun', 'strip', '-S', OUT/'kernel.unstripped', '-o', OUT/'kernel.native.macho'], check=True)
 

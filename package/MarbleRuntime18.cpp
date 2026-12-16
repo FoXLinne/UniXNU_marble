@@ -165,7 +165,7 @@ extern "C" int native_boot_gpu_addon(const uint8_t **data, uint64_t *bytes)
         if (range && range->getLength() == sizeof(location))
             memcpy(location, range->getBytesNoCopy(), sizeof(location));
         OSSafeReleaseNULL(node);
-        if (!location[0] || !location[1] || location[1] > (UINT64_C(64) << 20)) return 0;
+        if (!location[0] || !location[1] || location[1] > (UINT64_C(128) << 20)) return 0;
         IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(location[0], location[1],
             kIODirectionIn | kIOMemoryMapperNone, nullptr);
         mapping = memory ? memory->map(kIOMapAnywhere | kIOMapCopybackCache) : nullptr;

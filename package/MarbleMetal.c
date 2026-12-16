@@ -500,8 +500,6 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             marble_haptics_overlay_stage[1], marble_haptics_overlay_status[1]);
         if (marble_haptics_overlay_status[1]) return marble_haptics_overlay_status[1];
     }
-#ifndef MARBLE_IOS27
     if (native_marble_video_start) native_marble_video_start();
-#endif
     return native_gpu_addon3_status;
 }
