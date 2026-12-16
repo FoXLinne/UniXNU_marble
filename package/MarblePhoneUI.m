@@ -487,6 +487,7 @@ static void install(void *context)
     installed = true;
 }
 
+#ifndef MARBLE_IOS27
 // QuartzCore iOS 18.7.11 (22H384): disable AGX hardware tile-store rotation
 // (MTLTextureDescriptor setRotation:3 + transposed projection matrix) in
 // backboardd so landscape apps render full-screen via standard GPU shader rotation.
@@ -526,9 +527,16 @@ static void installDisableHardwareSurfaceRotation(const struct mach_header *head
     if (note) note("qc_no_hw_rot=1");
 }
 
+#endif
+
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
+#ifdef MARBLE_IOS27
+    (void)header;
+    (void)slide;
+#else
     installDisableHardwareSurfaceRotation(header, slide);
+#endif
     installLegacySliderTelemetry();
     installNativeScreen();
     installSegmentationSave();

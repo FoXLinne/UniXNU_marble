@@ -14,7 +14,7 @@ RETIRED = {bytes.fromhex(h) for h in ('c81fb9e77d4749e841bf06d21287f0434eac102d'
 PREFIX = 'addons/NativeAdrenoMetal.bundle/'
 
 
-def replace_driver(cache, cdhash):
+def replace_driver(cache, cdhash, ui_hash=None):
     version, _, count = struct.unpack_from('<I16sI', cache)
     if version != 2 or len(cache) != 24 + count * 24:
         raise ValueError('Expected v2 owner module')
@@ -23,11 +23,13 @@ def replace_driver(cache, cdhash):
         raise ValueError('Missing v49 driver identities')
     entries = [e for e in entries if e[:20] not in RETIRED]
     entries.append(bytes.fromhex(cdhash) + bytes([2, 0, 0, 0]))
-    body = b''.join(sorted(entries))
-    return struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(entries)) + body
+    if ui_hash:
+        entries.append(bytes.fromhex(ui_hash) + bytes([2, 0, 0, 0]))
+    body = b''.join(sorted(set(entries)))
+    return struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(body)//24) + body
 
 
-def assemble(source, output, bundle, seed=None, abi="task-map-abi"):
+def assemble(source, output, bundle, seed=None, abi="task-map-abi", board=False):
     if digest(source/'runtime.gpuaddon') != BASE or digest(source/'owner.trustcache') != OWNER:
         raise ValueError('Expected wallpaper-compatible 24B119 v49 runtime')
     output.mkdir(parents=True, exist_ok=True)
@@ -48,6 +50,16 @@ def assemble(source, output, bundle, seed=None, abi="task-map-abi"):
     if seed:
         shutil.copyfile(seed, bundle/'air-cache.nmpack')
         info['seed_sha256'] = digest(seed)
+    ui_hash = None
+    if board:
+        from build_ios18_native_metal import build_phone_ui_dylib
+        sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+        ui = build_phone_ui_dylib(output, bundle, sdk, 'ios27')
+        subprocess.run(['xcrun', 'install_name_tool', '-change',
+                        '/System/Library/Frameworks/Foundation.framework/Foundation',
+                        '@loader_path/MarblePhoneUI.dylib', bundle/'NativeAdrenoMetal'], check=True)
+        ui_hash = sign_4k(ui, 'org.unixnu.marble.phone-ui')
+        info['phone_ui_cdhash'] = ui_hash
     save(bundle/'gpu-build.json', info)
     cdhash = sign_4k(bundle, 'org.blu-sharky.NativeAdrenoMetal')
     for path in sorted(bundle.rglob('*')):
@@ -57,17 +69,17 @@ def assemble(source, output, bundle, seed=None, abi="task-map-abi"):
             entries.append((PREFIX + rel, mode, path.read_bytes()))
     addon, owner = output/'runtime.gpuaddon', output/'owner.trustcache'
     pack_addon(sorted(entries), addon)
-    owner.write_bytes(replace_driver((source/owner.name).read_bytes(), cdhash))
+    owner.write_bytes(replace_driver((source/owner.name).read_bytes(), cdhash, ui_hash))
     save(output/'report.json', dict(info, cdhash=cdhash, files=len(entries), addon_sha256=digest(addon),
                                     trust_cache_sha256=digest(owner), base_sha256=BASE))
 
 
-def build(root=DEFAULT_OUTPUT/'os27', optimized=True, aligned=False):
+def build(root=DEFAULT_OUTPUT/'os27', optimized=True, aligned=False, board=False):
     from prepare_ios27_shaders import prepare
     seed = prepare(root, full=aligned) if optimized else None
     if aligned:
-        bundle = build_plugin(root/'nm-aligned')
-        assemble(root/'runtime-compat', root/'runtime-aligned', bundle, seed, 'submit-manifest')
+        bundle = build_plugin(root/('nm-board' if board else 'nm-aligned'))
+        assemble(root/'runtime-compat', root/('runtime-board-ui' if board else 'runtime-aligned'), bundle, seed, 'submit-manifest', board)
         return
     display = DEVICE/'package/ios27-display'
     work = root/'nm-build'

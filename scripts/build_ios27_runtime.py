@@ -80,3 +80,17 @@ def adapt_wallpaper(source, output):
     shutil.copyfile(source/'owner.trustcache',output/'owner.trustcache')
     save(output/'report.json',dict(build='24B119', base_sha256=ADDON, addon_sha256=digest(addon),
                                    trust_cache_sha256=OWNER, files=len(entries)))
+
+
+def board_runtime(source, output):
+    from marble_native_metal import OUT_ROOT
+    entries = unpack_addon(source/'runtime.gpuaddon')
+    info = json.loads((source/'report.json').read_text())
+    firmware = OUT_ROOT/'video-firmware/vpu20_4v.mbn'
+    entries['firmware/qcom/sm7475/marble/vpu20_4v.mbn'] = (0o644, firmware.read_bytes())
+    output.mkdir(exist_ok=True, parents=True)
+    addon = output/'runtime.gpuaddon'
+    pack_addon([(k,*v) for k,v in sorted(entries.items())],addon)
+    shutil.copyfile(source/'owner.trustcache',output/'owner.trustcache')
+    save(output/'report.json',dict(info,addon_sha256=digest(addon),files=len(entries),
+                                   video_firmware_sha256=digest(firmware)))
