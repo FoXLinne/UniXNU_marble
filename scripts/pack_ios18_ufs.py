@@ -113,6 +113,7 @@ def main():
                         help='Persistent Data geometry and identity for this board')
     parser.add_argument('--temporary', action='store_true',
                         help='Embed the kernel instead of loading KernelSeed from UFS')
+    parser.add_argument('--slpi-firmware', type=Path, help='Joined signed marble slpi2.mbn')
     parser.add_argument('--hold-rootstage', action='store_true',
                         help='Wait for the RootStage continue command before entering XNU')
     parser.add_argument('--usb-owner', choices=('firmware','kernel'), default='kernel',
@@ -313,6 +314,13 @@ def main():
     struct.pack_into('<Q', mailbox, 56, metadata['logical_bytes'])
     mailbox[64:101] = metadata['volume_uuid'].upper().encode() + b'\0'
     struct.pack_into('<QQQ', mailbox, 104, offset, len(firmware), ADSP_FIRMWARE.stat().st_size)
+    if args.slpi_firmware:
+        raw = args.slpi_firmware.read_bytes()
+        if raw[:6] != b'\x7fELF\x01\x01' or len(raw) > 0x1900000:
+            parser.error('Expected an ELF32 SLPI image for marble')
+        packed = zlib.compress(raw, 9)
+        struct.pack_into('<8sQQQ', mailbox, 1152, b'SLPI2MBN', len(data), len(packed), len(raw))
+        data += packed + bytes(-len(packed) % 4096)
     boot_args = ('offline-legacy-phase=4 offline-legacy-register=1 offline-legacy-gop=1 '
                  'offline-legacy-pm=1 offline-legacy-transfer=1 offline-legacy-retire=1 '
                  'offline-legacy-cpu-present=1 offline-legacy-validate=1 '

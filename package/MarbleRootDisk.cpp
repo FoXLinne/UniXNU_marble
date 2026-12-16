@@ -43,6 +43,8 @@ extern "C" {
 char marble_data_uuid[37];
 RamSparseDisk *marble_data_sparse;
 const uint8_t *marble_adsp_firmware;
+const uint8_t *marble_slpi_firmware;
+uint64_t marble_slpi_firmware_size;
 extern const uint64_t marble_adsp_firmware_size;
 uint64_t marble_data_bytes;
 volatile uint64_t marble_ufs_reads, marble_ufs_writes;
@@ -450,7 +452,8 @@ static uint64_t prepareDataHandoff(const ROOT_STAGE_DISK &kernel)
     constexpr uint64_t mailboxBytes = 1024 * 1024;
     if (kernel.Count != 1 || kernel.Bytes < mailboxBytes || kernel.Bytes > kernel.Extents[0].Bytes)
         panic("MarbleStorage: kernel handoff invalid");
-    uint8_t header[128 + BOOT_LINE_LENGTH];
+    uint8_t header[1184];
+    static_assert(BOOT_LINE_LENGTH == 1024, "RootStage boot argument layout");
     uint64_t mailbox = kernel.Extents[0].Address + kernel.Bytes - mailboxBytes;
     if (copypv(mailbox, reinterpret_cast<addr64_t>(header), sizeof(header), cppvPsrc | cppvKmap | cppvNoRefSrc) != KERN_SUCCESS)
         panic("MarbleStorage: Data handoff copy failed");
@@ -476,6 +479,13 @@ static uint64_t prepareDataHandoff(const ROOT_STAGE_DISK &kernel)
         if (firmwareRawBytes != marble_adsp_firmware_size || firmwareBytes > firmwareRawBytes)
             panic("MarbleStorage: ADSP firmware range invalid");
         marble_adsp_firmware = inflateHandoff(kernel, firmwareOffset, firmwareBytes, firmwareRawBytes);
+    }
+    if (!memcmp(header + 1152, "SLPI2MBN", 8)) {
+        uint64_t at = ramU64(header + 1160), packed = ramU64(header + 1168), raw = ramU64(header + 1176);
+        if (!raw || raw > 0x1900000 || packed > raw || (at & 4095) || at < firmwareOffset + firmwareBytes)
+            panic("MarbleStorage: invalid SLPI image");
+        marble_slpi_firmware = inflateHandoff(kernel, at, packed, raw);
+        marble_slpi_firmware_size = raw;
     }
     uint64_t logical = ramU64(header + 56);
     memcpy(marble_data_uuid, header + 64, sizeof(marble_data_uuid));

@@ -7,8 +7,11 @@
 #include <kern/thread.h>
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
+#include "MarbleSsc.h"
+#include "MarbleAppsSmmu.h"
 extern "C" {
 #include "QcomGlink.h"
+#include "QcomQrtr.h"
 #include "QcomMdt.h"
 #include "QcomQmp.h"
 #include "QcomRpmh.h"
@@ -19,6 +22,10 @@ extern "C" {
 extern const uint8_t marble_adsp_firmware[];
 extern const uint64_t marble_adsp_firmware_size;
 void marble_qrtr_start(void);
+extern const uint8_t *marble_slpi_firmware;
+extern uint64_t marble_slpi_firmware_size;
+uint32_t marble_slpi_stats[128];
+char marble_slpi_channels[96];
 }
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
@@ -112,6 +119,7 @@ void ipccIrq(void *) {
             bits |= kEvSmp2p;
         }
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
+        else if (id == qcom_ipcc_id(4,0) || id == qcom_ipcc_id(4,2)) bits |= 32;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
     }
     native_adsp_stats[2] = native_adsp_stats[2] + 1;
@@ -281,13 +289,16 @@ void cleanToPoc(const void *start, size_t length) {
 
 // ---- a firmware image: parsed from its file, metadata handed over, segments written into the carveout ----
 struct Image {  // plain data, zero at start: the two live in static storage (a few KiB of header table each, kept off the stack)
+    const uint8_t *data;
+    uint64_t size;
     QcomMdtImage mdt;
     IOBufferMemoryDescriptor *meta;
 };
 Image gAdspImage;
-int fileRead(void *, uint64_t offset, void *to, size_t length) {
-    if (offset > marble_adsp_firmware_size || length > marble_adsp_firmware_size - offset) return EINVAL;
-    memcpy(to, marble_adsp_firmware + offset, length);
+int fileRead(void *context, uint64_t offset, void *to, size_t length) {
+    auto *source=static_cast<Image *>(context);
+    if (offset > source->size || length > source->size - offset) return EINVAL;
+    memcpy(to, source->data + offset, length);
     return 0;
 }
 void release(Image &image) {
@@ -295,7 +306,8 @@ void release(Image &image) {
     image.meta = nullptr;
 }
 int openImage(Image &image) {
-    return qcom_mdt_parse(&image.mdt, marble_adsp_firmware_size, fileRead, nullptr);
+    image.data=marble_adsp_firmware;image.size=marble_adsp_firmware_size;
+    return qcom_mdt_parse(&image.mdt, image.size, fileRead, &image);
 }
 // init_image with the metadata in physically contiguous memory, then the memory setup of a relocatable image.
 int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
@@ -304,7 +316,7 @@ int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
                                                                  0xfffffffffffff000ull);
     if (!image.meta || image.meta->prepare() != kIOReturnSuccess) return -12;
     uint8_t *va = static_cast<uint8_t *>(image.meta->getBytesNoCopy());
-    if (qcom_mdt_metadata(&image.mdt, fileRead, nullptr, va, bytes)) return -5;
+    if (qcom_mdt_metadata(&image.mdt, fileRead, &image, va, bytes)) return -5;
     cleanToPoc(va, bytes);
     const uint64_t phys = image.meta->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
     if (!scmOk(scm(QCOM_SCM_PAS_INIT_IMAGE, qcom_scm_args(2, QCOM_SCM_VAL, QCOM_SCM_RW, 0), pas, phys, 0))) return -1;
@@ -327,7 +339,7 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
         uint8_t *to = const_cast<uint8_t *>(region.va) + at;
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
-            if (fileRead(nullptr, s.file_offset + done, bounce, n)) {rc = -5; break;}
+            if (fileRead(&image, s.file_offset + done, bounce, n)) {rc = -5; break;}
             memcpy(to + done, bounce, n);
             done += n;
         }
@@ -571,6 +583,8 @@ bool startGlink(bool reconnect) {
     return true;
 }
 
+#include "MarbleSlpi.inc"
+
 void adspThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "marble-adsp");
     if (!mapWindow(gSmemW, kSmem, kSmemSize) || !mapWindow(gMutex, kMutex, 0x1000) || !mapWindow(gIpcc, kIpcc, 0x1000) ||
@@ -603,12 +617,14 @@ void adspThread(void *, wait_result_t) {
         IOLog("MarbleADSP previous instance stopped\n");
     }
     if (!start()) return;
+    if (marble_slpi_firmware) marble_slpi_stats[1]=slpi::start();
     // From here on the thread only answers doorbells and client sends; with nothing pending it sleeps without a deadline, except while
     // a send waits for an intent or FIFO room (then it looks again every second).
     for (;;) {
         bool pending = false;
         for (unsigned i = 0; i < gClientCount; ++i) pending |= gClients[i].count != 0;
-        service(waitEvents(pending ? 1000 : 3600u * 1000u) | (pending ? kEvSend : 0));
+        service(waitEvents(slpi::running ? 200 : pending ? 1000 : 3600u * 1000u) | (pending ? kEvSend : 0));
+        slpi::poll();
     }
 }
 }  // namespace

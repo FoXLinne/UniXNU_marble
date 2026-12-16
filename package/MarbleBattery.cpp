@@ -223,6 +223,8 @@ public:
 };
 OSDefineMetaClassAndStructors(AppleHDQGasGaugeControlUserClient, IOUserClient)
 
+extern "C" uint32_t marble_slpi_stats[128];
+extern "C" char marble_slpi_channels[96];
 class MarbleBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(MarbleBattery)
     IOWorkLoop *loop = nullptr;
@@ -509,6 +511,8 @@ class MarbleBattery : public IOPMPowerSource {
 public:
     bool serializeProperties(OSSerialize *serializer) const override {
         auto *self = const_cast<MarbleBattery *>(this);
+        self->setProperty("MarbleSLPI",marble_slpi_stats,sizeof(marble_slpi_stats));
+        self->setProperty("MarbleSlpiChannels",marble_slpi_channels);
         self->setProperty("GasGaugeDeviceReady", gaugeNode != nullptr);
         self->setProperty("GasGaugeSampleCount", gaugeProducer, 32);
         self->setProperty("GasGaugeLoggingClients",
