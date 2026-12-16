@@ -261,16 +261,29 @@ def sign_4k(target: Path, identifier: str) -> str:
     return re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)[1]
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        '--seed-pack', type=Path, default=OUT_ROOT / 'air-cache.nmpack',
+    seed = parser.add_mutually_exclusive_group()
+    seed.add_argument(
+        '--seed-pack', type=Path,
         help='Optional NMAIRPK1 precompiled shader seed pack to bundle into NativeAdrenoMetal.bundle/air-cache.nmpack',
     )
-    parser.add_argument('--no-seed-pack', action='store_true', help='Omit air-cache.nmpack from bundle')
+    seed.add_argument('--no-seed-pack', action='store_true', help='Omit air-cache.nmpack from bundle')
     parser.add_argument('--output', type=Path, default=OUT_ROOT / 'userspace',
                         help='Directory for this signed userspace candidate')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.seed_pack is not None:
+        if not args.seed_pack.is_file():
+            parser.error(f'--seed-pack must name an existing file: {args.seed_pack}')
+    elif not args.no_seed_pack:
+        default_pack = OUT_ROOT / 'air-cache.nmpack'
+        if default_pack.is_file():
+            args.seed_pack = default_pack
+    return args
+
+
+def main():
+    args = parse_args()
 
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     out_dir = args.output.resolve()
@@ -356,7 +369,7 @@ def main():
     ), fmt=plistlib.FMT_XML))
 
     seed_pack_info = None
-    if not args.no_seed_pack and args.seed_pack and args.seed_pack.is_file():
+    if args.seed_pack is not None:
         seed_dest = bundle / 'air-cache.nmpack'
         shutil.copyfile(args.seed_pack, seed_dest)
         seed_dest.chmod(0o644)
