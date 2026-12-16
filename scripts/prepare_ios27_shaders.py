@@ -1,0 +1,50 @@
+"""Precompile the installed 24B119 system Metal libraries for marble's A725."""
+import concurrent.futures
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from ios27_target import DEFAULT_OUTPUT, digest, save
+from marble_native_metal import NM_REPO, OUT_ROOT
+
+TOOLS = NM_REPO/'cpp/air-to-nir/tools'
+
+
+def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS')):
+    compiler = OUT_ROOT/'nm_air_precompile_pr74'
+    output = root/'air-cache.nmpack'
+    report = root/'air-cache.json'
+    if output.exists() and report.exists():
+        prior = json.loads(report.read_text())
+        if prior['build'] == '24B119' and prior['sha256'] == digest(output) and prior['compiler'] == digest(compiler):
+            return output
+    # Keep the boot pack focused on the compositor and UI. Large offline
+    # photo/video processing libraries consume the temporary image budget.
+    folders = ('Frameworks/QuartzCore.framework', 'Frameworks/CoreImage.framework',
+               'PrivateFrameworks/CoreUI.framework', 'PrivateFrameworks/RenderBox.framework',
+               'PrivateFrameworks/WeatherUI.framework', 'PrivateFrameworks/SiriUICore.framework',
+               'CoreImage')
+    libraries = sorted(path for folder in folders
+                       for path in (system/'System/Library'/folder).rglob('*.metallib') if path.is_file())
+    if system/'System/Library/Frameworks/QuartzCore.framework/default.metallib' not in libraries:
+        raise ValueError('Mount the 24B119 OS image before generating the shader cache')
+    with tempfile.TemporaryDirectory(dir=root) as staging:
+        def compile_one(path):
+            result = subprocess.run([compiler, path, '--cache-dir', staging, '--chip', 'a725', '--fs-desc-set-1'],
+                                    capture_output=True, text=True, errors='replace', timeout=120)
+            lines = [line for line in result.stdout.splitlines() if line.startswith('{')]
+            return str(path.relative_to(system)), json.loads(lines[-1]) if lines else dict(exit=result.returncode)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = dict(pool.map(compile_one, libraries))
+        quartz = results['System/Library/Frameworks/QuartzCore.framework/default.metallib']
+        if not quartz.get('cache_stores'):
+            raise ValueError('QuartzCore produced no cached shaders')
+        subprocess.run([sys.executable, TOOLS/'pack_air_cache.py', '--stage-dir', staging, '--out', output], check=True)
+    save(report, dict(build='24B119', compiler=digest(compiler), sha256=digest(output), libraries=results))
+    return output
+
+
+if __name__ == '__main__':
+    prepare()

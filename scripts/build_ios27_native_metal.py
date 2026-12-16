@@ -1,5 +1,6 @@
 """Build the 24B119 NativeMetal runtime with the original phone resources."""
 import hashlib
+import shutil
 import struct
 import subprocess
 
@@ -26,7 +27,7 @@ def replace_driver(cache, cdhash):
     return struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(entries)) + body
 
 
-def assemble(source, output, bundle):
+def assemble(source, output, bundle, seed=None):
     if digest(source/'runtime.gpuaddon') != BASE or digest(source/'owner.trustcache') != OWNER:
         raise ValueError('Expected wallpaper-compatible 24B119 v49 runtime')
     output.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,9 @@ def assemble(source, output, bundle):
     revision = subprocess.check_output(['git', '-C', NM_REPO, 'rev-parse', 'HEAD'], text=True).strip()
     info = dict(build='24B119', driver='NativeAdrenoMetalV2', native_metal_commit=revision,
                 abi='task-map-abi', zero_vulkan=True)
+    if seed:
+        shutil.copyfile(seed, bundle/'air-cache.nmpack')
+        info['seed_sha256'] = digest(seed)
     save(bundle/'gpu-build.json', info)
     cdhash = sign_4k(bundle, 'org.blu-sharky.NativeAdrenoMetal')
     for path in sorted(bundle.rglob('*')):
@@ -58,7 +62,9 @@ def assemble(source, output, bundle):
                                     trust_cache_sha256=digest(owner), base_sha256=BASE))
 
 
-def build(root=DEFAULT_OUTPUT/'os27'):
+def build(root=DEFAULT_OUTPUT/'os27', optimized=True):
+    from prepare_ios27_shaders import prepare
+    seed = prepare(root) if optimized else None
     display = DEVICE/'package/ios27-display'
     work = root/'nm-build'
     work.mkdir(exist_ok=True, parents=True)
@@ -68,7 +74,7 @@ def build(root=DEFAULT_OUTPUT/'os27'):
     data = ','.join(map(str, library.read_bytes()))
     (work/'ScanoutLibrary.h').write_text('static const unsigned char scanoutLibrary[] = {' + data + '};\n')
     bundle = build_plugin(work, ['task-map-abi'], display/'Scanout.mm')
-    assemble(root/'runtime-compat', root/'runtime-native', bundle)
+    assemble(root/'runtime-compat', root/('runtime-fast' if optimized else 'runtime-native'), bundle, seed)
 
 
 if __name__ == '__main__':
