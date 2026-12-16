@@ -12,9 +12,9 @@ CASES = {
     'smmu_memory': ['NativeAdrenoMemory', 'NativeAdrenoSmmuMemory'],
     'vm': ['NativeAdrenoMemory', 'NativeAdrenoSmmuMemory', 'NativeAdrenoVm'],
     'submit': ['NativeAdrenoMemory', 'NativeAdrenoSmmuMemory', 'NativeAdrenoVm',
-               'NativeAdrenoRing', 'NativeAdrenoSubmit'],
+               'NativeAdrenoRing', 'NativeAdrenoPreempt', 'NativeAdrenoSubmit'],
     'userclient': ['NativeAdrenoMemory', 'NativeAdrenoSmmuMemory', 'NativeAdrenoVm',
-                   'NativeAdrenoRing', 'NativeAdrenoSubmit', 'NativeAdrenoUserClient',
+                   'NativeAdrenoRing', 'NativeAdrenoPreempt', 'NativeAdrenoSubmit', 'NativeAdrenoUserClient',
                    'NativeAdrenoTimer'],
 }
 
@@ -34,6 +34,19 @@ def main():
         path = include / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('#include "XnuMemoryFixture.h"\n')
+    # The iOS 18 client queries task policy. The host tests expose the GPU role instead.
+    (include / 'mach').mkdir(exist_ok=True)
+    (include / 'mach/task_policy.h').write_text(
+        '#pragma once\nenum { TASK_FOREGROUND_APPLICATION = 1, TASK_BACKGROUND_APPLICATION = 2 };\n')
+    (include / 'kern/policy_internal.h').write_text("""#pragma once
+#include <mach/task_policy.h>
+enum { TASK_POLICY_DARWIN_BG, TASK_POLICY_ROLE };
+static inline int proc_get_effective_task_policy(task_t task, int policy) {
+    const int role = task_get_gpu_role(task);
+    if (policy == TASK_POLICY_DARWIN_BG) return role == 3;
+    return role == 4 ? TASK_BACKGROUND_APPLICATION : TASK_FOREGROUND_APPLICATION;
+}
+""")
     driver = ROOT / 'drivers/NativeAdreno'
     smmu = ROOT / 'kits/ArmSmmu4K'
     objects = []
@@ -55,6 +68,7 @@ def main():
         if name in ('submit', 'userclient'):
             linked = [*linked, pm4]
         command = ['xcrun', 'clang++', '-std=c++23', *FLAGS, *includes,
+                   driver / 'tests/HostKernelHooks.cpp',
                    *[driver / (stem + '.cpp') for stem in CASES[name]],
                    driver / 'tests' / ('test_' + name + '.cpp'), *linked, '-o', binary]
         result = subprocess.run(command, capture_output=True, text=True, timeout=90)
