@@ -705,26 +705,7 @@
      mWatchdogArmed=FALSE;
    }
  }
-@@ -238,6 +256,18 @@
-   __asm__ volatile("dsb sy\n\tisb" ::: "memory");
- }
- 
-+// Passive handoff record in the loader-owned tail of the boot_args page.
-+// One cache line stays readable through the resident USB memory export.
-+STATIC VOID RecordHandoff(UINT64 Args, UINT64 Event, UINT64 Address)
-+{
-+  volatile UINT64 *Record=(VOID *)(UINTN)(Args+0x840);
-+  UINT64 Counter;
-+  __asm__ volatile("mrs %0, cntpct_el0" : "=r"(Counter));
-+  Record[0]=0x31474F4C444E4148ULL; Record[1]=Event;
-+  Record[2]=Address; Record[3]=Counter;
-+  __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"((UINTN)Record) : "memory");
-+}
-+
- EFI_STATUS DarwinResidentRun(ROOT_STAGE_TABLE *Stage, UINT64 Args, UINT64 Entry,
-     UINT64 Base, UINT64 Size, UINT64 Video, UINT64 VideoBytes,
-     EFI_MEMORY_DESCRIPTOR *Map, UINTN MapSize, UINTN Stride)
-@@ -254,7 +284,7 @@
+@@ -254,7 +272,7 @@
    }
    EFI_STATUS Status=EFI_SUCCESS;
    if (Service) {
@@ -733,7 +714,7 @@
      mWatchdogArmed=FALSE;
    } else {
      Status=ArmVmWatchdog();
-@@ -270,7 +300,15 @@
+@@ -270,6 +288,12 @@
        (VOID *)(UINTN)&DarwinResidentSave, (VOID *)(UINTN)&DarwinResidentReturn);
    ZeroMem(DarwinResidentFaultInfo,sizeof(DarwinResidentFaultInfo));
    mInterruptsSaved=FALSE;
@@ -743,50 +724,46 @@
 +    Status=((EFI_STATUS (*)(VOID))(UINTN)Service->Enter)();
 +    if (EFI_ERROR(Status)) { DisarmVmWatchdog(); return Status; }
 +  }
-+  RecordHandoff(Args,1,(UINTN)&DarwinResidentSave);
    if (DarwinResidentSave()==0) {
-+    RecordHandoff(Args,2,(UINTN)&SaveInterrupts);
      __asm__ volatile("msr daifset, #15" ::: "memory");
      // Preserve the return frame before accessing interrupt-controller registers.
-     UINT64 Stack;
-@@ -280,15 +318,34 @@
-     for (UINT64 P=(UINTN)DarwinResidentContext;P<(UINTN)(DarwinResidentContext+48);P+=64)
-       __asm__ volatile("dc cvac, %0" :: "r"(P) : "memory");
+@@ -282,26 +306,36 @@
      __asm__ volatile("dsb sy\n\tmsr vbar_el1, %0\n\tisb" :: "r"((UINTN)&DarwinResidentVectors) : "memory");
-+    RecordHandoff(Args,3,DIST);
      SaveInterrupts();
-+    RecordHandoff(Args,4,MapSize);
      mInterruptsSaved=TRUE;
-     // The kernel owns only its allocated window. Retained firmware must reach RAM.
+-    // The kernel owns only its allocated window. Retained firmware must reach RAM.
++    // Resolve ownership once per range. Only retained firmware needs cleaning.
++    CONST ROOT_STAGE_DRAM_TABLE *Owned=NULL;
++    EFI_GUID DramGuid=ROOT_STAGE_DRAM_GUID;
++    for (UINTN Index=0;Index<gST->NumberOfTableEntries;Index++) {
++      if (!CompareGuid(&DramGuid,&gST->ConfigurationTable[Index].VendorGuid)) continue;
++      CONST ROOT_STAGE_DRAM_TABLE *Table=gST->ConfigurationTable[Index].VendorTable;
++      if (Table && Table->Magic==ROOT_STAGE_DRAM_MAGIC && Table->Version==1 &&
++          Table->Count<=ROOT_STAGE_DRAM_RANGES) Owned=Table;
++      break;
++    }
      for (UINTN i=0;i<MapSize;i+=Stride) {
        EFI_MEMORY_DESCRIPTOR *D=(VOID *)((UINT8 *)Map+i);
-+      RecordHandoff(Args,5,D->PhysicalStart);
        if ((D->Type>=EfiLoaderCode && D->Type<=EfiRuntimeServicesData) || D->Type==EfiACPIReclaimMemory || D->Type==EfiACPIMemoryNVS) {
-         for (UINT64 P=D->PhysicalStart;P<D->PhysicalStart+EFI_PAGES_TO_SIZE(D->NumberOfPages);P+=64) {
+-        for (UINT64 P=D->PhysicalStart;P<D->PhysicalStart+EFI_PAGES_TO_SIZE(D->NumberOfPages);P+=64) {
 -          if (P>=Base && P<Base+Size) {
 -            P=Base+Size-64;
-+          UINT64 OwnedEnd=0;
-+          if (P>=Base && P<Base+Size) OwnedEnd=Base+Size;
-+          else {
-+            EFI_GUID Guid=ROOT_STAGE_DRAM_GUID;
-+            for (UINTN Index=0;Index<gST->NumberOfTableEntries;Index++) {
-+              if (!CompareGuid(&Guid,&gST->ConfigurationTable[Index].VendorGuid)) continue;
-+              CONST ROOT_STAGE_DRAM_TABLE *Owned=gST->ConfigurationTable[Index].VendorTable;
-+              if (Owned->Magic!=ROOT_STAGE_DRAM_MAGIC || Owned->Version!=1 || Owned->Count>ROOT_STAGE_DRAM_RANGES) break;
-+              for (UINTN R=0;R<Owned->Count;R++) {
-+                UINT64 From=Owned->Range[R].Base,Length=Owned->Range[R].Bytes;
-+                if (P>=From && P-From<Length) { OwnedEnd=From+Length; break; }
-+              }
-+              break;
-+            }
-+          }
-+          if (OwnedEnd>P) {
-+            UINT64 End=D->PhysicalStart+EFI_PAGES_TO_SIZE(D->NumberOfPages);
-+            P=MIN(OwnedEnd,End)-64;
-             continue;
+-            continue;
++        UINT64 P=D->PhysicalStart, End=P+EFI_PAGES_TO_SIZE(D->NumberOfPages);
++        while (P<End) {
++          UINT64 CleanEnd=End, Skip=P;
++          for (UINTN R=0;R<=(Owned ? Owned->Count : 0);R++) {
++            UINT64 From=R ? Owned->Range[R-1].Base : Base;
++            UINT64 Length=R ? Owned->Range[R-1].Bytes : Size;
++            if (P>=From && P-From<Length) Skip=MAX(Skip,From+Length);
++            if (P<From) CleanEnd=MIN(CleanEnd,From);
            }
-           __asm__ volatile("dc cvac, %0" :: "r"(P) : "memory");
-@@ -298,10 +355,7 @@
+-          __asm__ volatile("dc cvac, %0" :: "r"(P) : "memory");
++          if (Skip>P) { P=Skip; continue; }
++          for (;P<CleanEnd;P+=64) __asm__ volatile("dc cvac, %0" :: "r"(P) : "memory");
+         }
+         VmWatchdogCall(VM_WDT_PET,0,0,NULL);
+       }
      }
      __asm__ volatile("dsb sy" ::: "memory");
      VmWatchdogCall(VM_WDT_PET,0,0,NULL);
@@ -794,7 +771,6 @@
 -      Status=((EFI_STATUS (*)(VOID))(UINTN)Service->Enter)();
 -      if (EFI_ERROR(Status)) { DisarmVmWatchdog(); return Status; }
 -    }
-+    RecordHandoff(Args,6,Entry);
      DarwinEnter(Args,Stage->ReturnTest ? Stage->ReturnStub : Entry,Base,LoadedEnd-Base,Video,VideoBytes);
    }
    if (Service) ((VOID (*)(VOID))(UINTN)Service->Resume)();
