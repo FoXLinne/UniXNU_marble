@@ -12,7 +12,7 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
-SLOT = OUT / 'native-metal'
+SLOT = OUT / 'daily-metal'
 
 
 def candidate(folder=None):
@@ -24,11 +24,17 @@ def policy(report, blobs, cpus, args):
     spec = storage()
     expected = [0, 512, 768, 1024, 1280, 1536, 1792]
     require(report['target'] == 'ios-27.2-24B119' and report['usb_owner'] == 'firmware-resident'
-            and report['resident_usb_affinity'] == 256 and report['hold_rootstage']
+            and report['resident_usb_affinity'] == 256 and report['hold_rootstage'] == ('root.stage' in blobs)
             and cpus == report['enabled_cpu_affinities'] == expected, '24B119 CPU 分配冲突')
-    require(all(blobs.get(k) == b'1' for k in ('root.stage','root.gicawake','root.usb','root.storage'))
+    require(not report['hold_rootstage'] or blobs.get('root.stage') == b'1', 'RootStage 等待标记冲突')
+    require(all(blobs.get(k) == b'1' for k in ('root.gicawake','root.usb','root.storage'))
             and 'root.nativeusb' not in blobs and 'rootstage-runtime-usb=3' in args.split(),
             'RootStage USB 配置冲突')
+    if 'panel_hz' in report:
+        hz = report['panel_hz']
+        require(hz in (60, 90, 120) and blobs.get('root.panelhz') == struct.pack('<I', hz)
+                and f'vsync={hz}' in args.split() and 'vsync-fixed=1' in args.split(),
+                '面板与显示服务刷新率冲突')
     require(report['data_logical_bytes'] == spec['data_logical_bytes']
             and report['data_uuid'] == spec['data_volume_uuid'], 'Data 配置冲突')
 
@@ -57,6 +63,9 @@ def boot(bootloader):
     limit = re.search(r'max-download-size:\s*(0x[\da-fA-F]+|\d+)', info.stdout+info.stderr)
     require(limit and Path(report['image']).stat().st_size <= int(limit[1], 0), 'Fastboot 容量不足')
     subprocess.run([*command, 'boot', report['image']], check=True, timeout=90)
+    started = time.monotonic()
+    if not report['hold_rootstage']:
+        return started
     from root_control import RootUsb
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
@@ -69,7 +78,7 @@ def boot(bootloader):
             require(usb.command('getvar:phase') == 'firmware', '固件未进入等待状态')
             usb.command('continue')
             print('RootStage 已交给 XNU 启动', flush=True)
-            return
+            return started
     raise RuntimeError('等待 RootStage 超时')
 
 
@@ -78,10 +87,31 @@ def display_ready(status, runtime):
         raise SystemExit('运行组件数与候选冲突')
     if status['gpu_failures'] or status['ui_exits']:
         raise SystemExit('显示或界面进程异常 ' + str(status))
-    return all(status[k] > 0 for k in ('presented', 'retirements', 'submissions'))
+    return (status['presented'] + status.get('direct', 0) > 0
+            and status['retirements'] > 0 and status['submissions'] > 0)
 
 
-def check(kernel_identity, timeout=300):
+def panel_rate(first, last):
+    # Both counters wrap at 32 bits. The DPU counts vertical periods even on a static screen.
+    ticks = (last[0] - first[0]) & 0xffffffff
+    frames = (last[4] - first[4]) & 0xffffffff
+    if not ticks or not first[1] or first[1:4] != last[1:4]:
+        raise ValueError('面板时钟采样异常')
+    return round(frames * first[1] / ticks, 2)
+
+
+def measure_panel(usb):
+    def sample():
+        values = [int(word, 16) for word in usb.command('getvar:display-clock').split(':')]
+        if len(values) != 8:
+            raise ValueError('等待面板时钟')
+        return values
+    first = sample()
+    time.sleep(0.6)
+    return panel_rate(first, sample())
+
+
+def check(kernel_identity, timeout=300, started=None):
     from root_control import RootUsb
     from capture_ios18_resident import RetainedKernel, capture_processes, kernel_symbols, read_message_buffer
     report = candidate()
@@ -94,6 +124,7 @@ def check(kernel_identity, timeout=300):
     proc = json.loads((DEFAULT_OUTPUT/'kernel.layout.json').read_text())['proc']
     deadline = time.monotonic() + timeout
     previous = None
+    first_frame = None
     while True:
         try:
             with closing(RootUsb(timeout_ms=5000)) as usb:
@@ -120,6 +151,16 @@ def check(kernel_identity, timeout=300):
                               if (raw := memory.read(symbols[key],512).split(b'\0')[0])), b'')
                 if panic:
                     raise SystemExit(panic.decode(errors='replace'))
+                if report.get('panel_hz'):
+                    if f"Marble panel {report['panel_hz']} Hz applied=1" not in log:
+                        raise SystemExit('固件面板切换失败或镜像与当前设备不匹配')
+                    # Avoid traversing hundreds of processes while launchd is still populating the list.
+                    if not any(int.from_bytes(memory.read(symbols[key],4),'little')
+                               for key in ('_native_gop_gpu_completions','_native_legacy_direct')):
+                        raise RuntimeError('等待首帧')
+                    if started is not None and first_frame is None:
+                        first_frame = round(time.monotonic() - started, 2)
+                        print(f'Fastboot 启动后 {first_frame} 秒检测到首帧', flush=True)
                 procs = capture_processes(memory, symbols, proc)
                 names = {p['name']:p['pid'] for p in procs if p['state'] != 5}
                 save(SLOT/'processes.json', procs)
@@ -130,6 +171,7 @@ def check(kernel_identity, timeout=300):
                 if all(status.values()) and status['data_bytes'] == report['data_logical_bytes'] and phase == 'kernel':
                     status['image_sha256'] = report['image_sha256']
                     for field, symbol in [('presented','_native_gop_gpu_completions'),
+                                          ('direct','_native_legacy_direct'),
                                           ('gpu_failures','_native_gop_gpu_failures'),
                                           ('ui_exits','_marble_primary_ui_exit_count'),
                                           ('addon_files','_native_gpu_addon_files'),
@@ -137,6 +179,13 @@ def check(kernel_identity, timeout=300):
                                           ('retirements','_marble_display_retirements')]:
                         status[field] = int.from_bytes(memory.read(symbols[symbol],4),'little')
                     if display_ready(status, runtime):
+                        if report.get('panel_hz'):
+                            status['panel_hz'] = measure_panel(usb)
+                            if abs(status['panel_hz'] - report['panel_hz']) > 3:
+                                raise SystemExit('面板实测刷新率异常 ' + str(status['panel_hz']))
+                        if first_frame is not None:
+                            save(SLOT/'boot-time.json', dict(image_sha256=report['image_sha256'],
+                                                            first_frame_detected_seconds=first_frame))
                         status['driver'] = runtime.get('driver', 'AdrenoMetal')
                         save(SLOT/'acceptance.json', status)
                         print(json.dumps(status),flush=True)
@@ -171,7 +220,7 @@ def build():
         raise ValueError('Expected the recorded November 17 release object')
     fileset = OUT/'kernel.fileset.macho'
     run('ios27_prelink.py','--native',native,'--work',OUT/'prelink','--out',fileset)
-    use_metal = SLOT.name == 'native-metal'
+    use_metal = SLOT.name != 'resident'
     kernel = OUT/('kernel.release.macho' if use_metal else 'kernel.panic.macho')
     trace = ['--shared-region-trace', '--shared-region-trace-level', '1'] if use_metal else []
     run('prepare_ios27_debug.py','--kernel',fileset,'--output',kernel,*trace)
@@ -185,11 +234,13 @@ def build():
     runtime = OUT/'runtime-compat'
     if use_metal:
         from build_ios27_native_metal import build as build_metal
-        build_metal(OUT)
-        runtime = OUT/'runtime-native'
+        optimized = SLOT.name == 'daily-metal'
+        build_metal(OUT, optimized)
+        runtime = OUT/('runtime-fast' if optimized else 'runtime-native')
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
     binaries = firmware(OUT/'efi')
-    run('pack_ios27.py','--output',SLOT,'--resident-usb','--hold-rootstage','--retained-sleep',
+    run('pack_ios27.py','--output',SLOT,'--resident-usb','--retained-sleep',
+        *([] if SLOT.name == 'daily-metal' else ['--hold-rootstage']),
         '--boot-arg','bluetooth=0','--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
         '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',
         INPUTS/'stage/EFI/UniXNU/Payloads/kernel.macho.adt','--ram-boot-limit','536870912')

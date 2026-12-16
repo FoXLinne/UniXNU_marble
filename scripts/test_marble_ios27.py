@@ -3,11 +3,13 @@ import hashlib
 from pathlib import Path
 import struct
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
 from install_ios27 import Recovery, manifest, MIB
-from marble_ios27 import display_ready, policy
+from marble_ios27 import display_ready, panel_rate, policy
+from ios27_target import PROFILE
 from build_ios27_native_metal import replace_driver, RETIRED
 from pack_ios27 import storage_manifest
 
@@ -47,11 +49,38 @@ class TestMarble27(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy(report, {**blobs, 'root.nativeusb':b'1'}, cpus, args)
 
+        auto = dict(report, hold_rootstage=False, panel_hz=120)
+        free = dict(blobs)
+        del free['root.stage']
+        free['root.panelhz'] = struct.pack('<I', 120)
+        policy(auto, free, cpus, args + ' vsync=120 vsync-fixed=1')
+        with self.assertRaises(ValueError):
+            policy(auto, free, cpus, args + ' vsync=60 vsync-fixed=1')
+        with self.assertRaises(ValueError):
+            policy(auto, blobs, cpus, args + ' vsync=120 vsync-fixed=1')
+
+    def test_panel_counter_wrap(self):
+        self.assertEqual(panel_rate([0xffff0000, 19200000, 2, 1, 0xfffffffe],
+                                    [19200000-65536, 19200000, 2, 1, 118]), 120)
+        with self.assertRaises(ValueError):
+            panel_rate([0, 1, 2, 1, 3], [0, 1, 2, 1, 4])
+
+    def test_daily_boot_profile(self):
+        tokens = tomllib.loads((PROFILE/'board.toml').read_text())['payload']['kernel_args']
+        args = {token.partition('=')[0]: token.partition('=')[2] for token in tokens}
+        self.assertEqual(len(tokens), len(args))
+        self.assertFalse({'-v','serial','early_console','diag','debug','gpu-preempt'} & args.keys())
+        for key, value in [('vsync', '120'), ('vsync-fixed', '1'), ('dpu-scanout', '3'),
+                           ('sheng-gpu-preempt', '2'), ('gpu-trace', '0'), ('armcpu-edge', '1')]:
+            self.assertEqual(args[key], value)
+        self.assertLess(len(' '.join(tokens) + ' marble-sleep=1'), 1000)
+
     def test_native_metal_requires_completed_frames(self):
         runtime = dict(files=720)
         counters = dict(presented=4, submissions=12, retirements=3, gpu_failures=0,
                         ui_exits=0, addon_files=720)
         self.assertTrue(display_ready(counters, runtime))
+        self.assertTrue(display_ready(dict(counters, presented=0, direct=4), runtime))
         for key in ('presented', 'submissions', 'retirements'):
             self.assertFalse(display_ready(dict(counters, **{key: 0}), runtime))
         for key in ('gpu_failures', 'ui_exits', 'addon_files'):

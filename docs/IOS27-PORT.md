@@ -6,14 +6,14 @@
 | --- | --- |
 | `./marble os27 build` | 构建 NativeMetal、预链接内核、固件和运行包 |
 | `./marble os27 verify` | 离线核对启动包、CPU 分配、Data 布局、运行包与信任缓存 |
-| `./marble os27 boot` | 从引导加载器 Fastboot 临时启动，放行 RootStage，检查界面进程与 GPU 呈现 |
+| `./marble os27 boot` | 从引导加载器 Fastboot 临时启动，自动进入 XNU，检查界面与面板频率 |
 | `./marble os27 check` | 核对内核、Data、运行组件、界面进程、GPU 提交和面板送帧 |
 
 ## 构建材料
 
 本机输入目录为 `outputs/UniXNU_marble/ios27_24B119`。保留 `ipsw/24B119`、`tree/build/xnu`、`kernel.layout.json`、v49 各组件及 `os27/runtime`。重组运行包时以只读方式挂载 `141-08279-215.dmg` 到 `/Volumes/RaveB24B119.N104OS`。构建脚本逐个检查 v49 的 720 个文件。
 
-公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 使用 11 月 17 日的编译产物，内核驱动随该对象提供。默认候选为 `native-metal`。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
+公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 使用 11 月 17 日的编译产物，内核驱动随该对象提供。默认候选为 `daily-metal`。移植初版可用 `./marble os27 boot --slot native-metal` 临时启动。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
 
 ## NativeMetal
 
@@ -36,3 +36,14 @@ OrangeFox 写入 24B119，Data 起点为 17180897280 字节，系统末端距 Da
 ## NativeMetal 真机验收
 
 NativeMetal 分支 `os27` 使用 `0ba1335`。首版能够提交 GPU 工作，但显示客户端缺失，面板停在黑画面。接入 GPU 显示客户端后，临时启动镜像 `547580f0` 在七核、240 GiB Data 上显示主屏、搜索界面与键盘。观察到 7,873 次 GPU 提交、3,721 次呈现，GPU 失败与界面进程退出均为零。主屏背景呈黑色，运行包的 104 个墙纸文件与基线逐一相同，壁纸显示待核对。该版本沿用发布内核的显示接口，蓝牙沿用基线配置。
+
+
+## 日常启动与 120 Hz
+
+[三份镜像的完整启动参数对照](IOS27-BOOT-ARGS.md)列出 KernelSeed 中的所有参数。日常包使用 `profiles/os/ios-27.2-24B119/board.toml`，按 24B119 驱动的参数名配置固定刷新率、抢占、调度和诊断。固件在启动 XNU 前完成面板时序切换。七核 RootStage 继续提供 USB，保留 240 GiB Data。
+
+`scripts/prepare_ios27_shaders.py` 使用共用构建目录的 `nm_air_precompile_pr74` 和挂载的 24B119 系统卷，生成 A725 专用 `os27/air-cache.nmpack`。该轮从 33 个界面库生成 388 条缓存，121 项预编译失败，由运行时按需处理。报告见 `os27/air-cache.json`。
+
+临时包 `75e04ee0` 的固件将每帧总行数从 4832 切换到 2432。验收时 DPU 计数器实测 119.46 Hz。一次 2046 个有效帧间隔的采样中，中位数 8.35 毫秒，九十分位 11.4 毫秒。原版中位数 16.64 毫秒。界面走 GPU 缩放，DPU 直出计数为零。GPU 呈现失败和界面进程退出均为零。
+
+从 Fastboot 返回成功计时，约 29 秒进入内核检查，124 秒内检测到呈现，134 秒通过进程和硬件时钟验收。对照包约 125 秒通过验收。启动仍需排查界面进程创建到首批 GPU 提交之间的等待。后续 `./marble os27 boot` 将首帧检测耗时记录在候选目录的 `boot-time.json`，采样周期约三秒。

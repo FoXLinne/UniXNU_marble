@@ -344,7 +344,7 @@ def main():
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status')
     os27 = sub.add_parser('os27', help='iOS 27.2 构建、临时启动及真机验收')
-    os27.add_argument('--slot', choices=('resident', 'native-metal'))
+    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal'))
     os27.add_argument('task', nargs='?', default='status',
                        choices=('status', 'build', 'verify', 'boot', 'check'))
     b = sub.add_parser('build')
@@ -399,8 +399,8 @@ def main():
             if getattr(args, "slot", None):
                 target.SLOT = target.OUT / args.slot
             if args.task == 'boot':
-                target.boot(bootloader)
-                return target.check(kernel_identity)
+                started = target.boot(bootloader)
+                return target.check(kernel_identity, started=started)
             if args.task == 'check':
                 return target.check(kernel_identity)
             if args.task == 'verify':

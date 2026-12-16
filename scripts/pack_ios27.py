@@ -305,6 +305,10 @@ def main():
              ('root.gicawake', b'1'),
              ('root.usb', b'1'),
              ('root.storage', b'1'), ('volume.img', volume.read_bytes())]
+    hz = int(next(token.split('=')[1] for token in arguments.split() if token.startswith('vsync=')))
+    if hz not in (60, 90, 120):
+        raise ValueError('Unsupported marble panel rate')
+    blobs.insert(1, ('root.panelhz', struct.pack('<I', hz)))
     if trace_offset is not None:
         blobs.insert(1, ('root.trace', struct.pack('<Q', trace_offset)))
     if not args.resident_usb:
@@ -327,7 +331,7 @@ def main():
               'usb_owner': 'firmware-resident' if args.resident_usb else 'kernel',
               'enabled_cpu_affinities': affinities,
               'resident_usb_affinity': 0x100 if args.resident_usb else None,
-              'hold_rootstage': args.hold_rootstage,
+              'hold_rootstage': args.hold_rootstage, 'panel_hz': hz,
               'system_source': 'ufs', 'kernel_source': 'boot-image', 'storage_bytes': total,
               'kernel_seed_source': 'boot-image',
               'boot_log_offset': trace_offset,
