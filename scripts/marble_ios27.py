@@ -12,7 +12,7 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
-SLOT = OUT / 'daily-metal'
+SLOT = OUT / 'aligned-metal'
 
 
 def candidate(folder=None):
@@ -32,8 +32,13 @@ def policy(report, blobs, cpus, args):
             'RootStage USB 配置冲突')
     if 'panel_hz' in report:
         hz = report['panel_hz']
+        prefix = 'sheng-' if report.get('gpu_abi') == 'submit-manifest' else ''
+        if prefix:
+            require({'sheng-dpu-scanout=3', 'sheng-fb-gpu=1', 'sheng-early-retire=0',
+                     'sheng-gpu-preempt=2', 'gpu-ttbr=2'} <= set(args.split()),
+                    'Adreno 或 DPU 启动配置冲突')
         require(hz in (60, 90, 120) and blobs.get('root.panelhz') == struct.pack('<I', hz)
-                and f'vsync={hz}' in args.split() and 'vsync-fixed=1' in args.split(),
+                and f'{prefix}vsync={hz}' in args.split() and f'{prefix}vsync-fixed=1' in args.split(),
                 '面板与显示服务刷新率冲突')
     require(report['data_logical_bytes'] == spec['data_logical_bytes']
             and report['data_uuid'] == spec['data_volume_uuid'], 'Data 配置冲突')
@@ -87,6 +92,12 @@ def display_ready(status, runtime):
         raise SystemExit('运行组件数与候选冲突')
     if status['gpu_failures'] or status['ui_exits']:
         raise SystemExit('显示或界面进程异常 ' + str(status))
+    if runtime.get('abi') == 'submit-manifest':
+        if status['manifest_errors']:
+            raise SystemExit('GPU 提交清单错误 ' + str(status))
+        if not all(status.get(key) for key in ('direct', 'scaled_latches', 'scaler_active',
+                                               'manifest_submissions', 'io_coherent', 'owned_coherent')):
+            return False
     return (status['presented'] + status.get('direct', 0) > 0
             and status['retirements'] > 0 and status['submissions'] > 0)
 
@@ -178,6 +189,25 @@ def check(kernel_identity, timeout=300, started=None):
                                           ('submissions','_native_adreno_submit_ibs'),
                                           ('retirements','_marble_display_retirements')]:
                         status[field] = int.from_bytes(memory.read(symbols[symbol],4),'little')
+                    if runtime.get('abi') == 'submit-manifest':
+                        for key, symbol, size in (
+                                ('scaled_latches', '_native_legacy_scaled_latches', 8),
+                                ('io_coherent', '_native_adreno_io_coherent', 4),
+                                ('owned_coherent', '_native_adreno_owned_coherent', 4),
+                                ('context_switches', '_native_adreno_switch_count', 4),
+                                ('addon_written', '_native_gpu_addon_written', 4),
+                                ('addon_same', '_native_gpu_addon_same', 4)):
+                            status[key] = int.from_bytes(memory.read(symbols[symbol], size), 'little')
+                        # Methods 19 and 21 submit fixed and variable length manifests.
+                        methods = struct.unpack('<12I', memory.read(symbols['_native_adreno_method_stats'] + 19*16, 48))
+                        status['manifest_submissions'] = methods[0] + methods[8]
+                        status['manifest_errors'] = methods[1] + methods[9]
+                        version, src, dst, sets, resets = struct.unpack('<5I', memory.read(symbols['_marble_scanout_scaler'],20))
+                        status['source'] = [src & 65535, src >> 16]
+                        status['destination'] = [dst & 65535, dst >> 16]
+                        status['scaler_active'] = (version in (0x3001, 0x30010000) and sets > resets
+                                                   and status['source'] in ([1125,2436], [960,2079])
+                                                   and status['destination'] == [1080,2400])
                     if display_ready(status, runtime):
                         if report.get('panel_hz'):
                             status['panel_hz'] = measure_panel(usb)
@@ -214,14 +244,20 @@ def build():
         subprocess.run([sys.executable, DEVICE/'scripts'/name, *args], check=True)
 
     OUT.mkdir(parents=True, exist_ok=True)
-    native = OUT/'kernel.native.macho'
-    subprocess.run(['xcrun','strip','-S','-o',native,DEFAULT_NATIVE],check=True)
-    if digest(native) != '11f65365057376d9aab6ea06f71824b809e795fef2494a4d7064498175889867':
-        raise ValueError('Expected the recorded November 17 release object')
-    fileset = OUT/'kernel.fileset.macho'
-    run('ios27_prelink.py','--native',native,'--work',OUT/'prelink','--out',fileset)
+    aligned = SLOT.name == 'aligned-metal'
+    kernel_dir = OUT/'aligned-build' if aligned else OUT
+    native = kernel_dir/'kernel.native.macho'
+    if aligned:
+        from build_ios27_gpu_kernel import build as build_kernel
+        build_kernel()
+    else:
+        subprocess.run(['xcrun','strip','-S','-o',native,DEFAULT_NATIVE],check=True)
+        if digest(native) != '11f65365057376d9aab6ea06f71824b809e795fef2494a4d7064498175889867':
+            raise ValueError('Expected the recorded November 17 release object')
+    fileset = kernel_dir/'kernel.fileset.macho'
+    run('ios27_prelink.py','--native',native,'--work',kernel_dir/'prelink','--out',fileset)
     use_metal = SLOT.name != 'resident'
-    kernel = OUT/('kernel.release.macho' if use_metal else 'kernel.panic.macho')
+    kernel = kernel_dir/('kernel.release.macho' if use_metal else 'kernel.panic.macho')
     trace = ['--shared-region-trace', '--shared-region-trace-level', '1'] if use_metal else []
     run('prepare_ios27_debug.py','--kernel',fileset,'--output',kernel,*trace)
     runtime = OUT/'runtime'
@@ -234,13 +270,13 @@ def build():
     runtime = OUT/'runtime-compat'
     if use_metal:
         from build_ios27_native_metal import build as build_metal
-        optimized = SLOT.name == 'daily-metal'
-        build_metal(OUT, optimized)
-        runtime = OUT/('runtime-fast' if optimized else 'runtime-native')
+        optimized = aligned or SLOT.name == 'daily-metal'
+        build_metal(OUT, optimized, aligned)
+        runtime = OUT/('runtime-aligned' if aligned else 'runtime-fast' if optimized else 'runtime-native')
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
     binaries = firmware(OUT/'efi')
     run('pack_ios27.py','--output',SLOT,'--resident-usb','--retained-sleep',
-        *([] if SLOT.name == 'daily-metal' else ['--hold-rootstage']),
+        *([] if aligned or SLOT.name == 'daily-metal' else ['--hold-rootstage']),
         '--boot-arg','bluetooth=0','--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
         '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',
         INPUTS/'stage/EFI/UniXNU/Payloads/kernel.macho.adt','--ram-boot-limit','536870912')

@@ -19,6 +19,14 @@ from ios27_target import DEVICE, DEFAULT_OUTPUT, PROFILE, STORAGE, digest, save,
 from marble_display_geometry import display_geometry, display_layout
 
 
+def graphics_args(tokens, aligned):
+    if not aligned:
+        return tokens
+    keys = {'fb-gpu', 'fb-bgra', 'dpu-scanout', 'vsync', 'vsync-fixed', 'early-retire'}
+    return [('sheng-' if token.partition('=')[0] in keys else '') + token for token in tokens
+            if not token.startswith('gpu-addon=')]
+
+
 def original_apple_adt(root, profile):
     sys.path.insert(0, str(DEVICE / 'ios18/source/scripts'))
     from unixnu.ipsw import im4p_payload
@@ -110,16 +118,16 @@ def main():
                   tomllib.loads((PROFILE/'board.toml').read_text()))
     profile = tomllib.loads((DEVICE / 'profiles/os/ios-27.2-24B119/profile.toml').read_text())
     kernel = (args.kernel or root / 'os27/kernel.fileset.macho').resolve()
-    prelink = json.loads((root / 'os27/kernel.fileset.json').read_text())
+    prelink = json.loads((kernel.parent / 'kernel.fileset.json').read_text())
     if (not prelink.get('mapping_complete') or not prelink.get('candidate_written')
             or prelink.get('missing') or prelink.get('stubbed') or prelink.get('allow_missing')):
         raise ValueError('Candidate requires the complete 24B119 prelink closure')
     if prelink.get('inputs', {}).get('kernelcache_sha256') != profile['kernel']['prelink']['kernelcache_sha256']:
         raise ValueError('Candidate original kernel collection differs from 24B119')
-    native = root / 'os27/kernel.native.macho'
+    native = kernel.parent / 'kernel.native.macho'
     if prelink.get('inputs', {}).get('native_sha256') != digest(native):
         raise ValueError('Candidate native kernel differs from this board build')
-    source_kernel = root / 'os27/kernel.fileset.macho'
+    source_kernel = kernel.parent / 'kernel.fileset.macho'
     if prelink.get('candidate_sha256') != digest(source_kernel):
         raise ValueError('Fileset kernel differs from its prelink report')
     if kernel != source_kernel.resolve():
@@ -137,7 +145,16 @@ def main():
         raise ValueError('Runtime addon exceeds the selected loader capacity')
     data_profile = storage()
     metadata = dict(logical_bytes=data_profile['data_logical_bytes'], volume_uuid=data_profile['data_volume_uuid'])
-    arguments = ' '.join(board['payload']['kernel_args'])
+    aligned = runtime.get('abi') == 'submit-manifest'
+    sys.path.insert(0, str(DEVICE / 'ios18/sources/XnuPrelink'))
+    from kc_image import Image
+    collection = Image(kernel.read_bytes())
+    member = Image(collection.data, collection.entries['com.apple.kernel'][1])
+    symbols = {name: address for address, names in member.symbols().items() for name in names}
+    manifest = any(name.startswith('__ZN22NativeAdrenoUserClient18submitManifestFlexE') for name in symbols)
+    if aligned != manifest or aligned != ('_native_legacy_scaled_latches' in symbols):
+        raise ValueError('GPU submission ABI differs between kernel and runtime')
+    arguments = ' '.join(graphics_args(board['payload']['kernel_args'], aligned))
     for value in args.boot_arg:
         if not re.fullmatch(r'[A-Za-z0-9_.-]+=[A-Za-z0-9_,.:-]+', value):
             raise ValueError('Boot argument override requires a key=value token')
@@ -291,11 +308,6 @@ def main():
         stream.truncate(volume_bytes)
     subprocess.run(['mformat', '-i', str(volume), '-v', 'MARBLEESP', '::'], check=True)
     subprocess.run(['mcopy', '-i', str(volume), '-s', '-Q', str(stage.parent), '::/'], check=True)
-    sys.path.insert(0, str(DEVICE / 'ios18/sources/XnuPrelink'))
-    from kc_image import Image
-    collection = Image(kernel.read_bytes())
-    member = Image(collection.data, collection.entries['com.apple.kernel'][1])
-    symbols = {name: address for address, names in member.symbols().items() for name in names}
     trace = symbols.get('_native_marble_boot_events')
     trust_bytes = (payloads / 'kernel.macho.trustcache').stat().st_size
     prefix = (trust_bytes + 0x1fffff) & ~0x1fffff
@@ -305,7 +317,7 @@ def main():
              ('root.gicawake', b'1'),
              ('root.usb', b'1'),
              ('root.storage', b'1'), ('volume.img', volume.read_bytes())]
-    hz = int(next(token.split('=')[1] for token in arguments.split() if token.startswith('vsync=')))
+    hz = int(next(token.split('=')[1] for token in arguments.split() if token.startswith('sheng-vsync=' if aligned else 'vsync=')))
     if hz not in (60, 90, 120):
         raise ValueError('Unsupported marble panel rate')
     blobs.insert(1, ('root.panelhz', struct.pack('<I', hz)))
@@ -331,7 +343,7 @@ def main():
               'usb_owner': 'firmware-resident' if args.resident_usb else 'kernel',
               'enabled_cpu_affinities': affinities,
               'resident_usb_affinity': 0x100 if args.resident_usb else None,
-              'hold_rootstage': args.hold_rootstage, 'panel_hz': hz,
+              'hold_rootstage': args.hold_rootstage, 'panel_hz': hz, 'gpu_abi': runtime.get('abi'),
               'system_source': 'ufs', 'kernel_source': 'boot-image', 'storage_bytes': total,
               'kernel_seed_source': 'boot-image',
               'boot_log_offset': trace_offset,

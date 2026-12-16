@@ -1,6 +1,6 @@
 # marble · iOS 18.7.11 · 22H384
 
-执行 `./marble` 查看实际版本。27.2 的 NativeMetal 构建和验收见 [iOS 27.2 移植记录](IOS27-PORT.md)。以 `apple-usb-v1` 为基准，默认采用八核 XNU、Apple USB、120 Hz 和双环抢占。七核 RootStage 调试配置见[调试与恢复](DEBUG.md)。
+执行 `./marble` 查看实际版本。27.2 默认使用共用 Adreno 驱动、NativeMetal 清单提交和 DPU 缩放直出，构建和验收见 [iOS 27.2 移植记录](IOS27-PORT.md)。以 `apple-usb-v1` 为基准，默认采用八核 XNU、Apple USB、120 Hz 和双环抢占。七核 RootStage 调试配置见[调试与恢复](DEBUG.md)。
 
 用户确认 `hwdec-v16-rootstage` 可开机，报告调暗、调亮时闪屏，休眠后点按反复闪烁、唤醒困难。原包带旧 EFI 与蓝牙连接代码，视频固件依赖 Data。重建后真机开机通过。包内同步面板高速亮度命令、USB 恢复与蓝牙会话管理，带入 `vpu20_4v.mbn`，移除触觉诊断任务。
 

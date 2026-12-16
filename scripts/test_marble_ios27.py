@@ -11,7 +11,7 @@ from install_ios27 import Recovery, manifest, MIB
 from marble_ios27 import display_ready, panel_rate, policy
 from ios27_target import PROFILE
 from build_ios27_native_metal import replace_driver, RETIRED
-from pack_ios27 import storage_manifest
+from pack_ios27 import graphics_args, storage_manifest
 
 
 class TestMarble27(unittest.TestCase):
@@ -74,6 +74,30 @@ class TestMarble27(unittest.TestCase):
                            ('sheng-gpu-preempt', '2'), ('gpu-trace', '0'), ('armcpu-edge', '1')]:
             self.assertEqual(args[key], value)
         self.assertLess(len(' '.join(tokens) + ' marble-sleep=1'), 1000)
+
+    def test_shared_graphics_arguments(self):
+        tokens = tomllib.loads((PROFILE/'board.toml').read_text())['payload']['kernel_args']
+        args = graphics_args(tokens, True)
+        for token in ('sheng-fb-gpu=1', 'sheng-vsync=120', 'sheng-vsync-fixed=1',
+                      'sheng-dpu-scanout=3', 'sheng-early-retire=0', 'sheng-gpu-preempt=2',
+                      'gpu-ttbr=2', 'gpu-trace=0', 'sheng-gpu-addon=1'):
+            self.assertIn(token, args)
+        self.assertNotIn('vsync=120', args)
+        self.assertLess(len(' '.join(args) + ' marble-sleep=1'), 1024)
+        self.assertEqual(graphics_args(tokens, False), tokens)
+
+    def test_shared_graphics_requires_scaled_direct_frames(self):
+        runtime = dict(files=721, abi='submit-manifest')
+        counters = dict(presented=0, direct=4, scaler_active=True, submissions=12,
+                        retirements=3, gpu_failures=0, ui_exits=0, addon_files=721,
+                        manifest_submissions=9, manifest_errors=0, scaled_latches=3,
+                        io_coherent=1, owned_coherent=1)
+        self.assertTrue(display_ready(counters, runtime))
+        for key in ('manifest_submissions', 'scaled_latches', 'scaler_active', 'io_coherent', 'owned_coherent'):
+            self.assertFalse(display_ready(dict(counters, **{key: 0}), runtime))
+        with self.assertRaises(SystemExit):
+            display_ready(dict(counters, manifest_errors=1), runtime)
+        self.assertFalse(display_ready(dict(counters, presented=10, direct=0), runtime))
 
     def test_native_metal_requires_completed_frames(self):
         runtime = dict(files=720)

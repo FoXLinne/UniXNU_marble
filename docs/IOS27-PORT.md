@@ -13,13 +13,29 @@
 
 本机输入目录为 `outputs/UniXNU_marble/ios27_24B119`。保留 `ipsw/24B119`、`tree/build/xnu`、`kernel.layout.json`、v49 各组件及 `os27/runtime`。重组运行包时以只读方式挂载 `141-08279-215.dmg` 到 `/Volumes/RaveB24B119.N104OS`。构建脚本逐个检查 v49 的 720 个文件。
 
-公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 使用 11 月 17 日的编译产物，内核驱动随该对象提供。默认候选为 `daily-metal`。移植初版可用 `./marble os27 boot --slot native-metal` 临时启动。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
+公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 复用 24B119 的 RELEASE 核心归档。构建时保留 `marble-boot`、`marble-gpu` 的编译记录和生成头、`board-release.exports`、`xnu-work` 及 `tree/build` 下的链接输入。默认候选为 `aligned-metal`。旧版 GPU 缩放包可用 `./marble os27 boot --slot daily-metal` 启动。移植初版可用 `./marble os27 boot --slot native-metal` 临时启动。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
 
-## NativeMetal
+## 共用 GPU 驱动
+
+`scripts/marble_gpu_sources.py` 为两个系统选择同一组板级、Adreno、SMMU 和 GOP 文件。`scripts/build_ios27_gpu_kernel.py` 使用 24B119 的头文件与编译记录重建驱动，保留该版本的原始类绑定、IOSurface 和 IOAV 适配。显示设备的第二段内存用于 PurpleGfxMem。面板命令由 `scripts/marble_panel_commands.py` 从共用固件生成。
+
+NativeMetal 使用默认提交接口。方法 19 和 21 提交固定长度与可变长度清单，方法 20 查询缓冲区代次。DPU 从合成缓冲区读取画面，QSEED 负责缩放。验收检查实际锁存、缩放尺寸、提交清单、内存一致性、画面回收和面板时钟，GOP 拷贝数独立记录。
+
+`os27/air-cache-system.nmpack` 收录 24B119 系统卷 300 个 Metal 库中生成的 9,017 条 A725 缓存，共 35.06 MiB。5 个库触及编译时限，已返回统计的库共报告 2,551 项预编译失败。明细见 `os27/air-cache-system.json`。共用安装程序核对运行包摘要和插件路径，匹配时跳过逐文件解压。可通过 `marble-addon-sync=1` 强制同步。
+
+## 24B119 共用驱动验收
+
+临时镜像 `d328ee17` 在七核、240 GiB Data 上启动，内核 UUID 为 `b946310d-d695-3068-9ef3-f7b04f347a0e`。SpringBoard 与 backboardd 运行，搜索页和键盘可见。验收记录 1,119 次清单提交，691 次缩放锁存，GPU 错误、清单错误、GOP 拷贝和界面进程退出均为零。双环发生切换，设备与自有缓冲区一致性均启用。
+
+DPU 从 1125×2436 缩放到 1080×2400。面板实测 119.91 Hz，另一次 6.88 秒采样记录 571 次缩放锁存，平均每秒 82.98 次。分项计数依次采集，读取期间画面持续更新。
+
+首次安装系统缓存时更新 4 个文件，随后因旧 HAL 目录名在挂载阶段中止。修正到 `haptics-hal` 后，721 个文件全部复用，写入数为零。Fastboot 返回成功至检测到首帧为 121.91 秒。小缓存直出版为 119.73 秒，采样周期约三秒。启动耗时仍需按阶段分析。
+
+## 历史 NativeMetal 兼容包
 
 设备仓和相邻 NativeMetal 仓都使用 `os27`。Mesa、Rust 工具链与 iOS 18 共用，见[构建说明](BUILDING.md)。`scripts/marble_native_metal.py` 负责 arm64e 编译、链接、签名与打包。27.2 专用脚本 `scripts/build_ios27_native_metal.py` 编译显示着色器，保留 v49 手机组件与兼容墙纸，替换插件及其签名记录，移除 Turnip。
 
-11 月 17 日内核使用 Adreno ABI v2 的任务映射版本。位掩码 8 对应任务映射，方法 19 至 21 分别用于映射、解除映射和同步。NativeMetal 通过 `task-map-abi` 使用方法 5 的 128 缓冲区提交格式。此选项随内核接口选择。后续切换支持提交清单的内核时需同步调整。
+11 月 17 日内核使用 Adreno ABI v2 的任务映射版本。位掩码 8 对应任务映射，方法 19 至 21 分别用于映射、解除映射和同步。NativeMetal 通过 `task-map-abi` 使用方法 5 的 128 缓冲区提交格式。此选项随内核接口选择。此模式用于 `native-metal` 和 `daily-metal`。
 
 `package/ios27-display` 在 backboardd 创建设备后接入 GOP 三缓冲接口。显示客户端复用仓库内的 GpuScanoutClient 和 GpuScanoutPresenter。显示着色器处理 BGRA、线性与编码半浮点画面，按面板尺寸缩放。真机验收要求 GPU 提交、呈现和显示回收计数均大于零，GPU 失败与界面进程退出计数均为零。
 
@@ -38,9 +54,9 @@ OrangeFox 写入 24B119，Data 起点为 17180897280 字节，系统末端距 Da
 NativeMetal 分支 `os27` 使用 `0ba1335`。首版能够提交 GPU 工作，但显示客户端缺失，面板停在黑画面。接入 GPU 显示客户端后，临时启动镜像 `547580f0` 在七核、240 GiB Data 上显示主屏、搜索界面与键盘。观察到 7,873 次 GPU 提交、3,721 次呈现，GPU 失败与界面进程退出均为零。主屏背景呈黑色，运行包的 104 个墙纸文件与基线逐一相同，壁纸显示待核对。该版本沿用发布内核的显示接口，蓝牙沿用基线配置。
 
 
-## 日常启动与 120 Hz
+## 历史面板优化包
 
-[三份镜像的完整启动参数对照](IOS27-BOOT-ARGS.md)列出 KernelSeed 中的所有参数。日常包使用 `profiles/os/ios-27.2-24B119/board.toml`，按 24B119 驱动的参数名配置固定刷新率、抢占、调度和诊断。固件在启动 XNU 前完成面板时序切换。七核 RootStage 继续提供 USB，保留 240 GiB Data。
+[四份镜像的完整启动参数对照](IOS27-BOOT-ARGS.md)列出 KernelSeed 中的所有参数。日常包使用 `profiles/os/ios-27.2-24B119/board.toml`，按 24B119 驱动的参数名配置固定刷新率、抢占、调度和诊断。固件在启动 XNU 前完成面板时序切换。七核 RootStage 继续提供 USB，保留 240 GiB Data。
 
 `scripts/prepare_ios27_shaders.py` 使用共用构建目录的 `nm_air_precompile_pr74` 和挂载的 24B119 系统卷，生成 A725 专用 `os27/air-cache.nmpack`。该轮从 33 个界面库生成 388 条缓存，121 项预编译失败，由运行时按需处理。报告见 `os27/air-cache.json`。
 
