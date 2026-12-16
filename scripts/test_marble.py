@@ -1,4 +1,6 @@
 """Exercise the package lifecycle in a temporary directory, without USB."""
+import hashlib
+import json
 import subprocess
 import tempfile
 import unittest
@@ -16,7 +18,12 @@ class Packages(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.final = self.root / 'final'
         self.final.mkdir()
-        paths = patch.multiple(marble, ROOT=self.root, FINAL=self.final)
+        profile = marble.DEVICE / 'profiles/marble-storage-22H384.json'
+        info = json.loads(profile.read_text())
+        self.board = dict(data_uuid=info['data_volume_uuid'], data_logical_bytes=info['data_logical_bytes'],
+                          storage_profile_sha256=hashlib.sha256(profile.read_bytes()).hexdigest())
+        (self.root / 'board.json').write_text(json.dumps(self.board))
+        paths = patch.multiple(marble, ROOT=self.root, FINAL=self.final, INPUTS=self.root)
         paths.start()
         self.addCleanup(paths.stop)
 
@@ -25,8 +32,21 @@ class Packages(unittest.TestCase):
         slot.mkdir()
         for f in [marble.IMAGE, marble.REPORT, 'kernel.macho', 'kernel.layout.json']:
             (slot / f).touch()
-        (slot / marble.REPORT).write_text('{}')
+        (slot / marble.REPORT).write_text(json.dumps(self.board))
         return slot
+
+    @patch('marble.bootloader', side_effect=AssertionError('must not reboot'))
+    def test_data_migration(self, _):
+        old = self.slot('old')
+        profile = marble.DEVICE / 'profiles/marble-storage-22H384-240g.json'
+        board = dict(self.board, data_logical_bytes=240 << 30)
+        with self.assertRaises(SystemExit):
+            marble.storage_profile(board)
+        board['storage_profile_sha256'] = hashlib.sha256(profile.read_bytes()).hexdigest()
+        self.assertEqual(marble.storage_profile(board), profile)
+        (self.root / 'board.json').write_text(json.dumps(board))
+        with self.assertRaisesRegex(SystemExit, 'Data 配置冲突'):
+            marble.boot(old)
 
     def test_rotation(self):
         slots = [self.slot(str(i)) for i in range(8)]

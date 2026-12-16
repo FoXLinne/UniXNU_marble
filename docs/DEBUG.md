@@ -89,7 +89,7 @@ session=$(mktemp -d outputs/UniXNU_marble/debug.XXXXXXXX)
 
 **Android 内存布局与独立串口。** 实际装包的 [marble_live.dtb 对应源文件](../firmware/inputs/marble_live.dts)把 `0xA7000000` 开始的 4 MiB 分配给 ramoops。[BootShim](../scripts/build_pac_uefi.py) 在同一起点执行重定位，[UEFI 固件](../firmware/source/Resources/Configs/marble.toml)从 `0xA7100000` 占用 3 MiB。这段区域会在引导中被覆盖。Android 恢复现场应在进入这套固件之前读取。另一方面，设备树的标准输出指向 GENI UART `0x99C000`，速率 115200，8N1。若有可用的外露引脚，可验证一条独立于 USB 的早期单向日志通道，限制每次发送的等待时间。实机引脚、电平与时钟状态待查。
 
-**持久化写入放在系统健康时。** [MarbleUfs.cpp](../package/MarbleUfs.cpp) 查找 `unixnu`，现有写窗口用于首块 RTC 校准，分区末尾预留 1 MiB，之前是 64 GiB Data。照搬 sheng 末尾 32 MiB 的写法会与 Data 重叠 31 MiB。建议显式分配位于系统镜像末端与 Data 起点之间、经布局清单验证的独立日志区。升级固件与内核的三项窗口解析器并做越界、重叠和断电测试。保留两份交替记录，正文落盘后同步，再写带序号和校验和的提交头。启动时读取上一份有效记录。默认记录关键阶段和异常，密集采样按需开启。panic 路径跳过常规文件系统和 UFS 队列。
+**持久化写入放在系统健康时。** [MarbleUfs.cpp](../package/MarbleUfs.cpp) 查找 `unixnu`，现有写窗口用于首块 RTC 校准，分区末尾预留 1 MiB，之前是按启动包容量定位的 Data 容器，当前为 240 GiB。照搬 sheng 末尾 32 MiB 的写法会与 Data 重叠 31 MiB。建议显式分配位于系统镜像末端与 Data 起点之间、经布局清单验证的独立日志区。升级固件与内核的三项窗口解析器并做越界、重叠和断电测试。保留两份交替记录，正文落盘后同步，再写带序号和校验和的提交头。启动时读取上一份有效记录。默认记录关键阶段和异常，密集采样按需开启。panic 路径跳过常规文件系统和 UFS 队列。
 
 **看门狗必须单独验收。** [固件](../package/MarblePkg/RootUsb.c) 对驻留模式启用 32 秒恢复看门狗，原生模式跳过该分支。[内核线程](../package/MarbleBootWatchdog.cpp) 每秒调用一次喂狗操作。拟在原生开发镜像也设置启动超时，按启动阶段和实际调度进展喂狗，区分健康待机与卡死。休眠跨越超时值之前验证暂停、唤醒恢复和复位目标。USB 断开、Mac 休眠、日志静默都属于正常情况。
 

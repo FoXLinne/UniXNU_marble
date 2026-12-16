@@ -11,7 +11,7 @@
 | `./marble build --only kernel` | 复用插件，重编译内核 |
 | `./marble build --only pack` | 复用内核与插件，重建 EFI、HAL 与蓝牙服务 |
 | `./marble verify latest --against current` | 离线解包并核对候选、内核、设备树、Data 配置、插件和信任缓存。省略 `--against current` 时跳过两份运行插件的文件比较 |
-| `./marble boot latest` | 从引导加载器 Fastboot 或 RootStage 临时启动新包。省略名称使用 `current`，指定名称可回退 |
+| `./marble boot latest` | 从引导加载器 Fastboot 或 RootStage 临时启动新包。省略名称使用 `current`，可回退到 Data 布局匹配的候选 |
 | `./marble boot NAME --wait-for SERIAL` | 被动等待指定硬件序列号进入引导加载器，最长 60 秒。核对机型和引导阶段后交付一次 |
 | `./marble fastboot` | 从 RootStage 请求复位并检查引导加载器，设备已在引导加载器时核对状态 |
 | `./marble check` | 发送后 75 秒内等待启动。七核经 RootStage 查看内核，八核经已配对的 Apple USB 或 Wi-Fi 核对核心数和启动会话。两者均要求内核 UUID 匹配且 SpringBoard 和 backboardd 运行，验收通过后才更新 `current` |
@@ -38,3 +38,10 @@
 - `final/` 上限八份。打包前按镜像时间淘汰最旧的空闲候选，保护三个指针和含额外文件的目录。临时打包目录用完即删。构建日志按步骤覆盖。
 - `kernel/`、`userspace/` 复用编译结果。`inputs/` 保存固定模板及共享输入。故障排查从 `./marble log` 和一条相关的进程或驱动记录开始，复现结束后清理临时转储。
 - 工作区 `cache/` 存设备备份和分区资料。`outputs/UniXNU_marble/history/` 与 `records/` 是历史资料。Git 记录功能改动，[功能进度](IOS18-PORT.md) 记录验证结论和待办。
+
+
+## Data 卷与临时启动包
+
+`unixnu` 分区开头存放系统镜像，尾部预留 1 MiB。Data 起点为分区字节数减去 1 MiB 和 Data 容量。扩容时须离线备份原卷、在副本上扩展 APFS 容器、验证卷 UUID 和文件系统，将扩展后的内容迁至新起点并回读校验。系统镜像末端到新起点至少留 4 MiB。迁移完成后同步本机 `inputs/board.json` 并重新打包。
+
+**旧包会按旧容量定位卷起点，可能在新容器内写入。** `./marble boot` 在请求重启前核对本地配置与候选清单。手动使用 Fastboot 会绕过此检查。若需回退内核，使用迁移后的存储配置打包旧内核。原卷的离线备份用于恢复，保留在设备上的旧数据会被新容器逐步复用。

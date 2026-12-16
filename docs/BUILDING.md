@@ -4,8 +4,9 @@
 
 ## 输入
 
-- 系统与存储由 `profiles/ios-18.7.11-22H384.toml` 和 `profiles/marble-storage-22H384.json` 指定。挂载 22H384 的 N841OS，默认路径 `/Volumes/CrystalUpdate22H384.N841OS`，可用 `MARBLE_OS` 覆盖。原盘位于工作区 `outputs/UniXNU_marble/ios18_arm64e/ipsw/22H384/094-31934-044.dmg`。
+- 系统与存储由 `profiles/ios-18.7.11-22H384.toml` 和 `profiles/marble-storage-22H384*.json` 指定。挂载 22H384 的 N841OS，默认路径 `/Volumes/CrystalUpdate22H384.N841OS`，可用 `MARBLE_OS` 覆盖。原盘位于工作区 `outputs/UniXNU_marble/ios18_arm64e/ipsw/22H384/094-31934-044.dmg`。
 - 板级代码来自本仓 `package/`、`hal/`、`ios18/source/` 和 `ios18/sources/`。固件使用 `firmware/source/` 与 `firmware/inputs/`。NativeMetal 取自 `work/upstream/NativeMetal` 的本地检出，A725 固件及 ADSP 输入位于 `work/UniXNU/.cache/firmware/marble/`。Mesa 独立构建，见下文。
+- `./marble build` 按本地 `inputs/board.json` 的 `storage_profile_sha256` 选择存储配置，核对 `data_logical_bytes` 与 `data_uuid`。64 GiB 配置为 `marble-storage-22H384.json`，240 GiB 配置为 `marble-storage-22H384-240g.json`。这两份配置对应同一台机器在迁移前后的布局。其他设备请按实际卷 UUID、容量及配置文件摘要填写。
 - 以 `outputs/UniXNU_marble/ios18-port/` 为基准，`power-v62-ios18/build/` 是 XNU 工作树与 SDK 缓存。日常输出在 `native-metal/`。`inputs/board.json` 固定启动参数与卷信息，同目录保存设备树、信任缓存、USB 参考内核和共享资源。保留 `video-firmware/`、Mesa 编译库及 `air-cache.nmpack`。
 
 ## Mesa 与参考源码

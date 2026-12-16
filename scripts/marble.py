@@ -56,7 +56,10 @@ def status():
     for slot, keys in slots.items():
         report = json.loads((slot / REPORT).read_text())
         print('/'.join(keys), slot.name, report.get('build', ''), report.get('result', '待验证'))
-    others = sorted(p.name for p in FINAL.iterdir() if p not in slots and (p / IMAGE).is_file())
+    board = json.loads((INPUTS / 'board.json').read_text())
+    print('本机 Data 配置', board['data_logical_bytes'] // (1 << 30), 'GiB')
+    others = sorted(p.name for p in FINAL.iterdir() if p not in slots and (p / IMAGE).is_file()
+                    and (p / REPORT).is_file() and matches_storage(json.loads((p / REPORT).read_text()), board))
     if others:
         print('其他候选', *others)
     print('镜像', (ROOT / 'current' / IMAGE).relative_to(WORKSPACE))
@@ -93,6 +96,23 @@ def compile_part(part, path, script, version, only):
     stamp.write_text(version + '\n')
 
 
+def matches_storage(report, board):
+    return all(report.get(key) == board[key] for key in
+               ('data_logical_bytes', 'data_uuid', 'storage_profile_sha256'))
+
+
+def storage_profile(board):
+    from marble_package import file_digest
+    for path in (DEVICE / 'profiles').glob('marble-storage-22H384*.json'):
+        if file_digest(path) != board.get('storage_profile_sha256'):
+            continue
+        profile = json.loads(path.read_text())
+        if (profile['data_logical_bytes'] == board.get('data_logical_bytes')
+                and profile['data_volume_uuid'].upper() == board.get('data_uuid', '').upper()):
+            return path
+    raise SystemExit('请核对 inputs/board.json 中的 Data 容量、卷 UUID 和存储配置摘要')
+
+
 def build(name, only, usb_owner='kernel'):
     from clean_workspace import reserve_slot
     from marble_package import file_digest
@@ -101,6 +121,7 @@ def build(name, only, usb_owner='kernel'):
     slot = FINAL / name
     if slot.exists() or slot.is_symlink():
         raise SystemExit(f'候选已存在 {slot}')
+    profile = storage_profile(json.loads((INPUTS / 'board.json').read_text()))
     if not (OS_ROOT / 'usr/sbin/BlueTool').is_file():
         raise SystemExit(f'请挂载 22H384 N841OS 至 {OS_ROOT} 或设置 MARBLE_OS')
     os.environ['PATH'] = os.pathsep.join([str(PYTHON.parent), str(PYTHON.parents[2] / 'bin'),
@@ -122,6 +143,7 @@ def build(name, only, usb_owner='kernel'):
         out = Path(tmp)
         run('pack_ios18_ufs', '--temporary', '--root', KERNEL, '--assets', out,
             '--images', INPUTS / 'storage_images.json', '--baseline', INPUTS,
+            '--storage-profile', profile,
             '--build-firmware', ROOT / 'uefi', '--kernel', KERNEL / 'kernel.fileset.macho',
             '--gpu-addon', GPU / 'metal.gpuaddon', '--haptics-runtime', ROOT / 'hal',
             '--bluetooth-runtime', ROOT / 'bluetooth',
@@ -215,6 +237,10 @@ def boot(slot, wait_for=None):
         from marble_package import file_digest
         if file_digest(slot / IMAGE) != report['boot_sha256']:
             raise SystemExit('镜像摘要与清单冲突，已取消启动')
+    board = json.loads((INPUTS / 'board.json').read_text())
+    storage_profile(board)
+    if not matches_storage(report, board):
+        raise SystemExit('候选与本机 Data 配置冲突，已取消启动。请用当前存储配置重新打包')
     serial = bootloader(wait_for)
     cmd = ['fastboot', '-s', serial]
     subprocess.run([*cmd, 'boot', slot / IMAGE], check=True, timeout=60)

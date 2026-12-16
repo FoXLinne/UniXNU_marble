@@ -494,7 +494,7 @@ static void publishData(uint64_t logical, IOService *provider)
     data->setName("Data");
     data->registerService(kIOServiceSynchronous);
     // Wait until IOMediaBSDClient assigns the whole-disk BSD name (disk0) so
-    // MobileGestalt NANDSize/TotalDiskCapacity reads the 64 GiB Data device
+    // MobileGestalt NANDSize/TotalDiskCapacity reads the configured Data device
     // deterministically before OS and SystemOS register.
     char bsdName[32] = "pending";
     for (unsigned attempt = 0; attempt < 200; ++attempt) {

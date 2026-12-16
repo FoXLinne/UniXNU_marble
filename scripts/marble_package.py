@@ -128,7 +128,7 @@ def verify(slot, image_name, report):
                 '运行插件包与清单冲突')
         check_trust_cache(read('Payloads/kernel.macho.trustcache'), report['owner_trust_cache_sha256'])
     return {'name': slot.name, 'usb_owner': report['usb_owner'], 'cpus': len(cpus),
-            'boot_bytes': len(image), 'boot_sha256': image_hash}
+            'data_logical_bytes': report['data_logical_bytes'], 'boot_bytes': len(image), 'boot_sha256': image_hash}
 
 
 def inventory(path):
