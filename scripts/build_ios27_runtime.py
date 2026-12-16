@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from build_ios18_native_metal import pack_addon
+from marble_native_metal import pack_addon
 from ios27_target import DEFAULT_OUTPUT, DEVICE, digest, save
 from prepare_ios18_wallpaper import prepare_wallpaper
 from prepare_phone_resources import pack_addon as pack_resources, unpack_addon

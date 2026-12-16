@@ -26,7 +26,7 @@ DEFAULT_DISABLED_JOBS = 'com.apple.CommCenter,com.apple.locationd'
 
 def runtime_hashes(addon):
     """Identify deployed artifacts even when local builds share the same Git commit."""
-    from build_ios18_native_metal import unpack_addon
+    from marble_native_metal import unpack_addon
     names = {
         'addons/NativeAdrenoMetal.bundle/NativeAdrenoMetal',
         'addons/NativeAdrenoMetal.bundle/MarblePhoneUI.dylib',

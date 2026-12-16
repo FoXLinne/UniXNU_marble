@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import marble
 import marble_package as pkg
-from build_ios18_native_metal import pack_addon
+from marble_native_metal import pack_addon
 
 
 def image(blobs):

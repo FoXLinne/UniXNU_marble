@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from build_ios18_native_metal import DEVICE, MESA_BLD, MESA_LIBS, MESA_SRC
+from marble_native_metal import DEVICE, MESA_BLD, MESA_LIBS, MESA_SRC
 
 REV = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 URL = 'https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa'

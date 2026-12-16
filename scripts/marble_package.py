@@ -8,7 +8,7 @@ import tomllib
 import zlib
 
 from build_ios18_arm64e import read_adt
-from build_ios18_native_metal import unpack_addon
+from marble_native_metal import unpack_addon
 from pack_ios18_ufs import USB_AFFINITY, XNU_AFFINITIES
 
 

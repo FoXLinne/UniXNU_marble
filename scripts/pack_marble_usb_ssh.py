@@ -13,7 +13,7 @@ import struct
 import subprocess
 import sys
 
-from build_ios18_native_metal import pack_addon, sha, unpack_addon
+from marble_native_metal import pack_addon, sha, unpack_addon
 
 DEVICE = Path(__file__).resolve().parents[1]
 AUTHORIZED_KEYS_DIR = "/usr/libexec/marble-ssh-keys"
