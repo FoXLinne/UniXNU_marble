@@ -27,7 +27,7 @@ def replace_driver(cache, cdhash):
     return struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(entries)) + body
 
 
-def assemble(source, output, bundle, seed=None):
+def assemble(source, output, bundle, seed=None, abi="task-map-abi"):
     if digest(source/'runtime.gpuaddon') != BASE or digest(source/'owner.trustcache') != OWNER:
         raise ValueError('Expected wallpaper-compatible 24B119 v49 runtime')
     output.mkdir(parents=True, exist_ok=True)
@@ -44,7 +44,7 @@ def assemble(source, output, bundle, seed=None):
             (bundle/rel).chmod(mode)
     revision = subprocess.check_output(['git', '-C', NM_REPO, 'rev-parse', 'HEAD'], text=True).strip()
     info = dict(build='24B119', driver='NativeAdrenoMetalV2', native_metal_commit=revision,
-                abi='task-map-abi', zero_vulkan=True)
+                abi=abi, zero_vulkan=True)
     if seed:
         shutil.copyfile(seed, bundle/'air-cache.nmpack')
         info['seed_sha256'] = digest(seed)
@@ -62,9 +62,13 @@ def assemble(source, output, bundle, seed=None):
                                     trust_cache_sha256=digest(owner), base_sha256=BASE))
 
 
-def build(root=DEFAULT_OUTPUT/'os27', optimized=True):
+def build(root=DEFAULT_OUTPUT/'os27', optimized=True, aligned=False):
     from prepare_ios27_shaders import prepare
-    seed = prepare(root) if optimized else None
+    seed = prepare(root, full=aligned) if optimized else None
+    if aligned:
+        bundle = build_plugin(root/'nm-aligned')
+        assemble(root/'runtime-compat', root/'runtime-aligned', bundle, seed, 'submit-manifest')
+        return
     display = DEVICE/'package/ios27-display'
     work = root/'nm-build'
     work.mkdir(exist_ok=True, parents=True)

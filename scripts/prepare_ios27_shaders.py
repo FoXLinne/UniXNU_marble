@@ -12,28 +12,32 @@ from marble_native_metal import NM_REPO, OUT_ROOT
 TOOLS = NM_REPO/'cpp/air-to-nir/tools'
 
 
-def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS')):
+def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS'), full=False):
     compiler = OUT_ROOT/'nm_air_precompile_pr74'
-    output = root/'air-cache.nmpack'
-    report = root/'air-cache.json'
+    name = 'air-cache-system' if full else 'air-cache'
+    output = root/(name + '.nmpack')
+    report = root/(name + '.json')
     if output.exists() and report.exists():
         prior = json.loads(report.read_text())
         if prior['build'] == '24B119' and prior['sha256'] == digest(output) and prior['compiler'] == digest(compiler):
             return output
-    # Keep the boot pack focused on the compositor and UI. Large offline
-    # photo/video processing libraries consume the temporary image budget.
+    # Historical GOP packages keep their smaller UI cache.
     folders = ('Frameworks/QuartzCore.framework', 'Frameworks/CoreImage.framework',
                'PrivateFrameworks/CoreUI.framework', 'PrivateFrameworks/RenderBox.framework',
                'PrivateFrameworks/WeatherUI.framework', 'PrivateFrameworks/SiriUICore.framework',
                'CoreImage')
-    libraries = sorted(path for folder in folders
-                       for path in (system/'System/Library'/folder).rglob('*.metallib') if path.is_file())
+    roots = [system] if full else [system/'System/Library'/folder for folder in folders]
+    libraries = sorted(path for folder in roots for path in folder.rglob('*.metallib') if path.is_file())
     if system/'System/Library/Frameworks/QuartzCore.framework/default.metallib' not in libraries:
         raise ValueError('Mount the 24B119 OS image before generating the shader cache')
     with tempfile.TemporaryDirectory(dir=root) as staging:
         def compile_one(path):
-            result = subprocess.run([compiler, path, '--cache-dir', staging, '--chip', 'a725', '--fs-desc-set-1'],
-                                    capture_output=True, text=True, errors='replace', timeout=120)
+            try:
+                result = subprocess.run([compiler, path, '--cache-dir', staging, '--chip', 'a725', '--fs-desc-set-1'],
+                                        capture_output=True, text=True, errors='replace', timeout=45 if full else 120)
+            except subprocess.TimeoutExpired:
+                # The compiler publishes complete entries atomically. Keep those for large libraries.
+                return str(path.relative_to(system)), dict(timeout=True)
             lines = [line for line in result.stdout.splitlines() if line.startswith('{')]
             return str(path.relative_to(system)), json.loads(lines[-1]) if lines else dict(exit=result.returncode)
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
