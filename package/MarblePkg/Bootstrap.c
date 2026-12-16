@@ -22,6 +22,8 @@ typedef struct { CHAR8 Name[16]; UINT32 Size, Reserved; } PAYLOAD_BLOB;
 STATIC UINT8 *mVolume;
 STATIC UINTN mVolumeSize;
 STATIC BOOLEAN mRootStage, mRootStorage;
+STATIC UINT32 mBootPanelHz;
+BOOLEAN MarbleDisplaySetBootRate(UINT32 Hz);
 STATIC BOOLEAN mResidentUsb;
 STATIC BOOLEAN mNativeUsb;
 STATIC BOOLEAN mGicAwake;
@@ -227,6 +229,11 @@ FindVolume(VOID)
   while (Cursor + sizeof(PAYLOAD_BLOB) <= End) {
     PAYLOAD_BLOB *Blob = (VOID *)Cursor;
     if (!Blob->Name[0] || Blob->Size > (UINTN)(End - Cursor - sizeof(*Blob))) break;
+    if (CompareMem(Blob->Name, "root.panelhz", sizeof("root.panelhz")) == 0) {
+      if (Blob->Size != sizeof(mBootPanelHz)) return FALSE;
+      CopyMem(&mBootPanelHz, Blob + 1, sizeof(mBootPanelHz));
+      if (mBootPanelHz != 60 && mBootPanelHz != 90 && mBootPanelHz != 120) return FALSE;
+    }
     if (CompareMem(Blob->Name, "root.gicawake", sizeof("root.gicawake")) == 0) mGicAwake = TRUE;
     if (CompareMem(Blob->Name, "root.storage", sizeof("root.storage")) == 0) mRootStorage = TRUE;
     if (CompareMem(Blob->Name, "root.usb", sizeof("root.usb")) == 0) mResidentUsb = TRUE;
@@ -284,6 +291,10 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     if (EFI_ERROR(Status)) Print(L"RootStage USB: %r\r\n",Status);
     Status=MarbleRootStorage(mTemporaryKernel,mTemporaryKernelBytes);
     if (EFI_ERROR(Status)) { Print(L"UFS boot: %r\r\n",Status); return Status; }
+    if (mBootPanelHz) {
+      BOOLEAN Applied = MarbleDisplaySetBootRate(mBootPanelHz);
+      Print(L"Marble panel %u Hz applied=%u\r\n", mBootPanelHz, (UINT32)Applied);
+    }
     if (mRootStage) {
       // Service the preboot session on the boot CPU before starting its AP owner.
       Status=MarbleRootUsbContinue();

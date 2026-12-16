@@ -394,6 +394,17 @@ Done:
   for (UINTN At=0;At<sizeof(*mDisplay);At+=64) __asm__ volatile("dc cvac,%0"::"r"((UINTN)mDisplay+At):"memory");
   __asm__ volatile("dsb sy":::"memory");
 }
+// Older display drivers publish the cadence but leave firmware timing at 60 Hz.
+BOOLEAN MarbleDisplaySetBootRate(UINT32 Hz) {
+  if (!mDisplay || !mDisplay->ready || mDisplay->reserved[3]!=MARBLE_PANEL_REFRESH_CAP) return FALSE;
+  if (Hz!=mPanelHz && !PanelRefresh(Hz)) return FALSE;
+  PanelPublishState();
+  for (UINTN At=0;At<sizeof(*mDisplay);At+=64)
+    __asm__ volatile("dc cvac,%0"::"r"((UINTN)mDisplay+At):"memory");
+  __asm__ volatile("dsb sy":::"memory");
+  return TRUE;
+}
+
 VOID MarbleDisplayService(VOID) {
   if (!mDisplay || !mDisplay->ready) return;
   __asm__ volatile("dc ivac,%0\n\tdsb sy"::"r"((UINTN)mDisplay+64):"memory");

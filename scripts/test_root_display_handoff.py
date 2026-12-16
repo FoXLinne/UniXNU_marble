@@ -64,6 +64,7 @@ static UINT64 TestCounter(void) {
     lastDma=dsi[0x3c/4];lastPayload=dsi[0x17c/4];packets++;
     dsi[0x90/4]=0;dsi[0x1d4/4]=1U<<16;
   }
+  (*(volatile UINT32 *)(uintptr_t)0xae360ac)++;
   ticks+=19200;
   return ticks;
 }
@@ -125,6 +126,15 @@ int main(void) {
   assert(PanelBrightness(512)&&packets==before);
   assert(PanelPower(TRUE)&&!mPanelAsleep&&packets==before+3);
   assert(PanelBrightness(128)&&!(lastDma&lp));
+  assert(!MarbleDisplaySetBootRate(120));
+  mDisplay->reserved[3]=MARBLE_PANEL_REFRESH_CAP;
+  mdp[0x36000/4]=1;mdp[0x36008/4]=1200U<<16;
+  mdp[0x3600c/4]=1200U*4832;mdp[0x360b0/4]=512;
+  dsi[0x2c/4]=4831U<<16;
+  assert(MarbleDisplaySetBootRate(120));
+  assert((dsi[0x2c/4]>>16)==2431 && mdp[0x3600c/4]==1200U*2432);
+  assert(((mDisplay->panel_status[2]>>48)&255)==120);
+  assert(!MarbleDisplaySetBootRate(75));
   free(first);free(second);return 0;
 }
 '''
