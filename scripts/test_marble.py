@@ -48,6 +48,23 @@ class Packages(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'Data 配置冲突'):
             marble.boot(old)
 
+    @patch('marble.point')
+    @patch('marble.subprocess.run')
+    @patch('marble.bootloader', return_value='target')
+    def test_boot_existing_image_without_build_profile(self, loader, run, point):
+        slot = self.slot('existing')
+        path = self.root / 'board.json'
+        path.write_text(json.dumps(dict(self.board, storage_profile_sha256='changed',
+                                        data_uuid=self.board['data_uuid'].lower())))
+        marble.boot(slot)
+        path.unlink()
+        marble.boot(slot)
+        self.assertEqual(run.call_count, 2)
+        path.write_text(json.dumps(dict(self.board, data_uuid='other')))
+        with self.assertRaisesRegex(SystemExit, 'Data 配置冲突'):
+            marble.boot(slot)
+        self.assertEqual(loader.call_count, 2)
+
     def test_rotation(self):
         slots = [self.slot(str(i)) for i in range(8)]
         for key, slot in zip(marble.LINKS, slots):

@@ -56,10 +56,9 @@ def status():
     for slot, keys in slots.items():
         report = json.loads((slot / REPORT).read_text())
         print('/'.join(keys), slot.name, report.get('build', ''), report.get('result', '待验证'))
-    board = json.loads((INPUTS / 'board.json').read_text())
-    print('本机 Data 配置', board['data_logical_bytes'] // (1 << 30), 'GiB')
-    others = sorted(p.name for p in FINAL.iterdir() if p not in slots and (p / IMAGE).is_file()
-                    and (p / REPORT).is_file() and matches_storage(json.loads((p / REPORT).read_text()), board))
+        if 'data_logical_bytes' in report:
+            print('Data', report['data_logical_bytes'] // (1 << 30), 'GiB')
+    others = sorted(p.name for p in FINAL.iterdir() if p not in slots and (p / IMAGE).is_file())
     if others:
         print('其他候选', *others)
     print('镜像', (ROOT / 'current' / IMAGE).relative_to(WORKSPACE))
@@ -94,11 +93,6 @@ def compile_part(part, path, script, version, only):
     stamp.unlink(missing_ok=True)
     run(script)
     stamp.write_text(version + '\n')
-
-
-def matches_storage(report, board):
-    return all(report.get(key) == board[key] for key in
-               ('data_logical_bytes', 'data_uuid', 'storage_profile_sha256'))
 
 
 def storage_profile(board):
@@ -237,10 +231,12 @@ def boot(slot, wait_for=None):
         from marble_package import file_digest
         if file_digest(slot / IMAGE) != report['boot_sha256']:
             raise SystemExit('镜像摘要与清单冲突，已取消启动')
-    board = json.loads((INPUTS / 'board.json').read_text())
-    storage_profile(board)
-    if not matches_storage(report, board):
-        raise SystemExit('候选与本机 Data 配置冲突，已取消启动。请用当前存储配置重新打包')
+    settings = INPUTS / 'board.json'
+    if settings.is_file():
+        board = json.loads(settings.read_text())
+        if (report.get('data_logical_bytes') != board['data_logical_bytes']
+                or report.get('data_uuid', '').upper() != board['data_uuid'].upper()):
+            raise SystemExit('候选与本机 Data 配置冲突，请核对容量和卷 UUID')
     serial = bootloader(wait_for)
     cmd = ['fastboot', '-s', serial]
     subprocess.run([*cmd, 'boot', slot / IMAGE], check=True, timeout=60)
