@@ -4,6 +4,12 @@ Redmi Note 12 Turbo / POCO F5，SM7475、Adreno 725，iOS 18.7.11（22H384）。
 
 主线以 **apple-usb-v1** 为基准。八核 XNU 接管 Apple USB，显示刷新率 120 Hz，图形栈采用 NativeMetal。原包真机记录中 SpringBoard 与 backboardd 均已运行。各功能验证范围见[功能进度](docs/IOS18-PORT.md)。
 
+## UFS 与 Data 容量
+
+真机验证版本 `data240-usb-v1` 沿用 `apple-usb-rebuild-v1` 的八核内核和运行插件。在约 256 GiB 的 `unixnu` 分区内，APFS Data 容器从 64 GiB 扩至 **240 GiB**，原卷 UUID 保持一致。系统镜像和更新空间约占 16 GiB。启动后 iOS 报告总容量 240 GiB，当时用户可用约 218.2 GiB。
+
+构建脚本根据本机 `inputs/board.json` 选择 [64 GiB 配置](profiles/marble-storage-22H384.json)或 [240 GiB 配置](profiles/marble-storage-22H384-240g.json)。容量决定 Data 的起始位置。**修改配置不会扩展 APFS 容器**，已有设备须按[卷迁移说明](docs/WORKSPACE.md#data-卷与临时启动包)完成迁移后再使用新配置。仓库提供打包配置和验证记录，真机迁移使用的临时维护镜像及设备数据留在仓库之外。
+
 ## 复用修改
 
 | 目标 | 入口 |
