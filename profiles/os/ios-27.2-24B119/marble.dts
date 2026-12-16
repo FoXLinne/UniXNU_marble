@@ -1,0 +1,10 @@
+/include/ "../../../dts/marble.dts"
+&cpu1 { status = "okay"; };
+&cpu2 { status = "okay"; };
+&cpu3 { status = "okay"; };
+&cpu4 { status = "okay"; };
+&cpu5 { status = "okay"; };
+&cpu6 { status = "okay"; };
+&cpu7 { status = "okay"; };
+&gic { unixnu,adt-name = "intc"; redistributor-stride = /bits/ 64 <0x40000>; };
+/ { cpus { timebase-frequency = <19200000>; }; };

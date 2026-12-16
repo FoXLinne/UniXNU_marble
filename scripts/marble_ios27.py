@@ -1,0 +1,184 @@
+"""Build, verify, boot and inspect marble iOS 27.2 from the local release artifacts."""
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import time
+from contextlib import closing
+
+from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
+from marble_package import require, verify
+
+OUT = DEFAULT_OUTPUT / 'os27'
+SLOT = OUT / 'resident'
+
+
+def candidate(folder=SLOT):
+    return json.loads((folder / 'candidate.json').read_text())
+
+
+def policy(report, blobs, cpus, args):
+    spec = storage()
+    expected = [0, 512, 768, 1024, 1280, 1536, 1792]
+    require(report['target'] == 'ios-27.2-24B119' and report['usb_owner'] == 'firmware-resident'
+            and report['resident_usb_affinity'] == 256 and report['hold_rootstage']
+            and cpus == report['enabled_cpu_affinities'] == expected, '24B119 CPU 分配冲突')
+    require(all(blobs.get(k) == b'1' for k in ('root.stage','root.gicawake','root.usb','root.storage'))
+            and 'root.nativeusb' not in blobs and 'rootstage-runtime-usb=3' in args.split(),
+            'RootStage USB 配置冲突')
+    require(report['data_logical_bytes'] == spec['data_logical_bytes']
+            and report['data_uuid'] == spec['data_volume_uuid'], 'Data 配置冲突')
+
+
+def validate(folder=SLOT):
+    report = candidate(folder)
+    image = Path(report['image'])
+    require(image.parent == folder and digest(image) == report['image_sha256'], '启动包摘要冲突')
+    result = verify(folder, image.name, dict(report, boot_sha256=report['image_sha256'],
+                    gpu_addon_sha256=report['addon_sha256']), policy=policy,
+                    kernel=Path(report['kernel']), runtime=Path(report['runtime_report']).parent/'runtime.gpuaddon')
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return report
+
+
+def boot(bootloader):
+    report = validate()
+    installed = json.loads((OUT/'boot/installation.json').read_text())
+    images = json.loads((SLOT/'storage_images.json').read_text())
+    require(installed['target'] == '24B119' and installed['data_logical_bytes'] == report['data_logical_bytes']
+            and installed['system_sha256'][:2] == [x['sha256'] for x in images[:2]], '系统卷与候选冲突')
+    serial = bootloader()
+    command = ['fastboot', '-s', serial]
+    info = subprocess.run([*command, 'getvar', 'max-download-size'], capture_output=True, text=True, check=True)
+    limit = re.search(r'max-download-size:\s*(0x[\da-fA-F]+|\d+)', info.stdout+info.stderr)
+    require(limit and Path(report['image']).stat().st_size <= int(limit[1], 0), 'Fastboot 容量不足')
+    subprocess.run([*command, 'boot', report['image']], check=True, timeout=90)
+    from root_control import RootUsb
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            usb = RootUsb(timeout_ms=4000)
+        except (RuntimeError, OSError):
+            time.sleep(1)
+            continue
+        with closing(usb):
+            require(usb.command('getvar:phase') == 'firmware', '固件未进入等待状态')
+            usb.command('continue')
+            print('RootStage 已交给 XNU 启动', flush=True)
+            return
+    raise RuntimeError('等待 RootStage 超时')
+
+
+def check(kernel_identity, timeout=300):
+    from root_control import RootUsb
+    from capture_ios18_resident import RetainedKernel, capture_processes, kernel_symbols, read_message_buffer
+    report = candidate()
+    kernel = Path(report['kernel'])
+    require(digest(kernel) == report['kernel_sha256'], '内核文件与候选冲突')
+    address, identity = kernel_identity(kernel)
+    symbols = kernel_symbols(kernel)
+    proc = json.loads((DEFAULT_OUTPUT/'kernel.layout.json').read_text())['proc']
+    deadline = time.monotonic() + timeout
+    previous = None
+    while True:
+        try:
+            with closing(RootUsb(timeout_ms=5000)) as usb:
+                phase = usb.command('getvar:phase')
+                usb.command('oem firmware-log')
+                log = usb.read_back().decode('utf-16-le', errors='replace').split('\0')[0]
+                (SLOT/'firmware.log').write_text(log)
+                matches = re.findall(r'args=0x([0-9A-Fa-f]+)', log)
+                if not matches:
+                    raise RuntimeError('等待固件传递内核参数 ' + phase)
+                class LiveMemory(RetainedKernel):
+                    def __init__(self):
+                        self.channel = usb
+                        self.base, self.size = (int(v,16) for v in usb.command('getvar:kernel-memory').split(':'))
+                        virtual, physical = struct.unpack('<QQ', self.physical(int(matches[-1],16)+8,16))
+                        self.ttbr1 = int.from_bytes(self.physical(symbols['_cpu_ttep']-virtual+physical,8),'little')
+                        self.bits, self.tcr, self.tables = 38, (26 << 16) | 17, {}
+                memory = LiveMemory()
+                if not memory.ttbr1:
+                    raise RuntimeError('等待 XNU 页表')
+                if memory.read(address,16) != identity.bytes:
+                    raise SystemExit('内核 UUID 与候选冲突')
+                panic = next((raw for key in ('_native_root_block_panic_text', '_native_resident_panic_message')
+                              if (raw := memory.read(symbols[key],512).split(b'\0')[0])), b'')
+                if panic:
+                    raise SystemExit(panic.decode(errors='replace'))
+                procs = capture_processes(memory, symbols, proc)
+                names = {p['name']:p['pid'] for p in procs if p['state'] != 5}
+                save(SLOT/'processes.json', procs)
+                status = {k:names.get(k) for k in ('launchd','backboardd','SpringBoard')}
+                status['cpus'] = int.from_bytes(memory.read(symbols['_real_ncpus'],4),'little')
+                status['kernel_uuid'] = str(identity)
+                status['data_bytes'] = int.from_bytes(memory.read(symbols['_marble_data_bytes'],8),'little')
+                if all(status.values()) and status['data_bytes'] == report['data_logical_bytes'] and phase == 'kernel':
+                    status['image_sha256'] = report['image_sha256']
+                    for field, symbol in [('presented','_native_gop_gpu_completions'),
+                                          ('gpu_failures','_native_gop_gpu_failures'),
+                                          ('ui_exits','_marble_primary_ui_exit_count')]:
+                        status[field] = int.from_bytes(memory.read(symbols[symbol],4),'little')
+                    save(SLOT/'acceptance.json', status)
+                    print(json.dumps(status),flush=True)
+                    return
+                message = str(status)
+                if previous != message or not (SLOT/'kernel.log').exists() or time.time() - (SLOT/'kernel.log').stat().st_mtime > 15:
+                    (SLOT/'kernel.log').write_bytes(read_message_buffer(memory, symbols, 65536)[0])
+        except (ValueError, RuntimeError, OSError) as error:
+            message = str(error)
+        if message != previous:
+            print(message, flush=True)
+            previous = message
+        if time.monotonic() >= deadline:
+            raise SystemExit('启动检查超时')
+        time.sleep(3)
+
+
+def build():
+    """Rebuild the retained-USB package from the local 12377 release object."""
+    from build_ios18_arm64e import ADSP_FIRMWARE
+    from build_ios27_firmware import build as firmware
+    from build_ios27_runtime import ADDON, OWNER, assemble
+    from ios27_prelink import DEFAULT_NATIVE
+
+    def run(name, *args):
+        subprocess.run([sys.executable, DEVICE/'scripts'/name, *args], check=True)
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    native = OUT/'kernel.native.macho'
+    subprocess.run(['xcrun','strip','-S','-o',native,DEFAULT_NATIVE],check=True)
+    if digest(native) != '11f65365057376d9aab6ea06f71824b809e795fef2494a4d7064498175889867':
+        raise ValueError('Expected the recorded November 17 release object')
+    fileset = OUT/'kernel.fileset.macho'
+    run('ios27_prelink.py','--native',native,'--work',OUT/'prelink','--out',fileset)
+    panic = OUT/'kernel.panic.macho'
+    run('prepare_ios27_debug.py','--kernel',fileset,'--output',panic)
+    runtime = OUT/'runtime'
+    addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
+    if not (addon.is_file() and owner.is_file() and (runtime/'report.json').is_file()
+            and digest(addon) == ADDON and digest(owner) == OWNER):
+        assemble(Path('/Volumes/RaveB24B119.N104OS'),runtime)
+    from build_ios27_runtime import adapt_wallpaper
+    adapt_wallpaper(runtime, OUT/'runtime-compat')
+    runtime = OUT/'runtime-compat'
+    addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
+    binaries = firmware(OUT/'efi')
+    run('pack_ios27.py','--output',SLOT,'--resident-usb','--hold-rootstage','--retained-sleep',
+        '--boot-arg','bluetooth=0','--kernel',panic,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
+        '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',
+        INPUTS/'stage/EFI/UniXNU/Payloads/kernel.macho.adt','--ram-boot-limit','536870912')
+    validate()
+
+
+def status():
+    report = candidate()
+    print('marble iOS 27.2 / 24B119', report['data_logical_bytes'] >> 30, 'GiB Data')
+    print('临时启动镜像', report['image'])
+    receipt = SLOT/'acceptance.json'
+    if receipt.exists() and json.loads(receipt.read_text())['image_sha256'] == report['image_sha256']:
+        print(receipt.read_text().strip())
+    else:
+        print('等待真机验收')

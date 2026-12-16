@@ -89,14 +89,15 @@ def check_policy(report, blobs, affinities, args):
                 f'启动参数 {key} 冲突或缺失')
 
 
-def verify(slot, image_name, report):
+def verify(slot, image_name, report, *, policy=check_policy, kernel=None, runtime=None):
     image = (slot / image_name).read_bytes()
     image_hash = digest(image)
     if 'boot_sha256' in report:
         require(image_hash == report['boot_sha256'], '镜像摘要与清单冲突')
     blobs = payload(image)
     seed = blobs.get('kernel.seed')
-    kernel = slot / 'kernel.macho'
+    kernel = kernel or slot / 'kernel.macho'
+    runtime = runtime or slot / 'runtime.gpuaddon'
     size = kernel.stat().st_size
     require(seed and size + 1048576 <= len(seed) and
             digest(seed[:size]) == file_digest(kernel) == report['kernel_sha256'], '内核与符号文件或清单冲突')
@@ -122,9 +123,9 @@ def verify(slot, image_name, report):
         adt, _ = read_adt(read('Payloads/kernel.macho.adt'))
         cpus = [int.from_bytes(cpu[0]['reg'], 'little')
                 for group in adt[1] if group[0]['name'] == b'cpus\0' for cpu in group[1]]
-        check_policy(report, blobs, cpus, args)
+        policy(report, blobs, cpus, args)
         addon = digest(read('Payloads/kernel.macho.gpuaddon'))
-        require(addon == file_digest(slot / 'runtime.gpuaddon') == report['gpu_addon_sha256'],
+        require(addon == file_digest(runtime) == report['gpu_addon_sha256'],
                 '运行插件包与清单冲突')
         check_trust_cache(read('Payloads/kernel.macho.trustcache'), report['owner_trust_cache_sha256'])
     return {'name': slot.name, 'usb_owner': report['usb_owner'], 'cpus': len(cpus),

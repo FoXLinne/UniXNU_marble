@@ -343,6 +343,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status')
+    os27 = sub.add_parser('os27', help='iOS 27.2 构建、临时启动及真机验收')
+    os27.add_argument('task', nargs='?', default='status',
+                       choices=('status', 'build', 'verify', 'boot', 'check'))
     b = sub.add_parser('build')
     b.add_argument('name', nargs='?', default=time.strftime('%Y%m%d-%H%M%S'))
     b.add_argument('--only', choices=('kernel', 'metal', 'pack'), default='all')
@@ -366,6 +369,12 @@ def main():
     d.add_argument('--seconds', type=int, default=0, help='跟踪时长或归档回溯秒数，默认持续跟踪或回溯 120 秒')
     d.add_argument('--output', type=Path, help='接收日志归档的新文件路径')
     args = parser.parse_args()
+    installed = WORKSPACE / 'outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json'
+    if installed.is_file() and args.action in (None, 'status', 'boot', 'check'):
+        if args.action == 'boot' and (args.name != 'current' or args.wait_for):
+            raise SystemExit('本机系统卷为 24B119，请使用 ./marble os27 boot')
+        args.task = args.action or 'status'
+        args.action = 'os27'
     if args.action in (None, 'status'):
         return status()
     if args.action == 'debug':
@@ -384,6 +393,16 @@ def main():
     lock = Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock'
     with lock.open('a') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == 'os27':
+            import marble_ios27 as target
+            if args.task == 'boot':
+                target.boot(bootloader)
+                return target.check(kernel_identity)
+            if args.task == 'check':
+                return target.check(kernel_identity)
+            if args.task == 'verify':
+                return target.validate()
+            return target.build() if args.task == 'build' else target.status()
         if args.action == 'build':
             return build(args.name, args.only, args.usb_owner)
         if args.action == 'verify':

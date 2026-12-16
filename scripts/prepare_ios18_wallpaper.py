@@ -96,7 +96,7 @@ def prepare_wallpaper(addon, ios_root, identity, cache):
     timing_source = ios_root / 'System/Library/EventTimingProfiles'
     timing = {}
     for kind in ('Default', 'Touch'):
-        original = timing_source / f'N841.{kind}.plist'
+        original = timing_source / f"{identity.get('event_timing_source_product', 'N841')}.{kind}.plist"
         name = f'event-timing/{identity["target_type"]}.{kind}.plist'
         payload = original.read_bytes()
         entries[name] = (0o644, payload)

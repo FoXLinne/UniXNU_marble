@@ -24,6 +24,7 @@ STATIC UINTN mVolumeSize;
 STATIC BOOLEAN mRootStage, mRootStorage;
 STATIC BOOLEAN mResidentUsb;
 STATIC BOOLEAN mNativeUsb;
+STATIC BOOLEAN mGicAwake;
 STATIC VOID *mTemporaryKernel;
 STATIC UINTN mTemporaryKernelBytes;
 EFI_STATUS MarbleRootUsbEnableResident(VOID);
@@ -226,6 +227,7 @@ FindVolume(VOID)
   while (Cursor + sizeof(PAYLOAD_BLOB) <= End) {
     PAYLOAD_BLOB *Blob = (VOID *)Cursor;
     if (!Blob->Name[0] || Blob->Size > (UINTN)(End - Cursor - sizeof(*Blob))) break;
+    if (CompareMem(Blob->Name, "root.gicawake", sizeof("root.gicawake")) == 0) mGicAwake = TRUE;
     if (CompareMem(Blob->Name, "root.storage", sizeof("root.storage")) == 0) mRootStorage = TRUE;
     if (CompareMem(Blob->Name, "root.usb", sizeof("root.usb")) == 0) mResidentUsb = TRUE;
     if (CompareMem(Blob->Name, "root.nativeusb", sizeof("root.nativeusb")) == 0) mNativeUsb = TRUE;
@@ -268,6 +270,15 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     if (mResidentUsb) {
       Status=mNativeUsb?MarbleRootUsbEnableNative():MarbleRootUsbEnableResident();
       if (EFI_ERROR(Status)) return BootReturn(Status,9);
+    }
+    if (mGicAwake) {
+      // Snapshot actual firmware handoff state for all eight redistributors.
+      UINT32 Awake=1;
+      for (UINTN Core=0;Core<8;Core++)
+        if (*(volatile UINT32 *)(UINTN)(0x17180014+Core*0x40000)&6U) Awake=0;
+      volatile UINT32 *State=(VOID *)(UINTN)0xB7002000;
+      State[0]=0x31434947;State[1]=Awake;
+      __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"((UINTN)State) : "memory");
     }
     Status=MarbleRootUsbPrepare(NULL);
     if (EFI_ERROR(Status)) Print(L"RootStage USB: %r\r\n",Status);
