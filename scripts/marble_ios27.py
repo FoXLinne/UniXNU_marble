@@ -12,10 +12,11 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
-SLOT = OUT / 'resident'
+SLOT = OUT / 'native-metal'
 
 
-def candidate(folder=SLOT):
+def candidate(folder=None):
+    folder = folder or SLOT
     return json.loads((folder / 'candidate.json').read_text())
 
 
@@ -32,7 +33,8 @@ def policy(report, blobs, cpus, args):
             and report['data_uuid'] == spec['data_volume_uuid'], 'Data 配置冲突')
 
 
-def validate(folder=SLOT):
+def validate(folder=None):
+    folder = folder or SLOT
     report = candidate(folder)
     image = Path(report['image'])
     require(image.parent == folder and digest(image) == report['image_sha256'], '启动包摘要冲突')
@@ -71,12 +73,22 @@ def boot(bootloader):
     raise RuntimeError('等待 RootStage 超时')
 
 
+def display_ready(status, runtime):
+    if status['addon_files'] != runtime['files']:
+        raise SystemExit('运行组件数与候选冲突')
+    if status['gpu_failures'] or status['ui_exits']:
+        raise SystemExit('显示或界面进程异常 ' + str(status))
+    return all(status[k] > 0 for k in ('presented', 'retirements', 'submissions'))
+
+
 def check(kernel_identity, timeout=300):
     from root_control import RootUsb
     from capture_ios18_resident import RetainedKernel, capture_processes, kernel_symbols, read_message_buffer
     report = candidate()
     kernel = Path(report['kernel'])
     require(digest(kernel) == report['kernel_sha256'], '内核文件与候选冲突')
+    runtime = json.loads(Path(report['runtime_report']).read_text())
+    require(runtime['addon_sha256'] == report['addon_sha256'], '运行包与候选冲突')
     address, identity = kernel_identity(kernel)
     symbols = kernel_symbols(kernel)
     proc = json.loads((DEFAULT_OUTPUT/'kernel.layout.json').read_text())['proc']
@@ -119,11 +131,16 @@ def check(kernel_identity, timeout=300):
                     status['image_sha256'] = report['image_sha256']
                     for field, symbol in [('presented','_native_gop_gpu_completions'),
                                           ('gpu_failures','_native_gop_gpu_failures'),
-                                          ('ui_exits','_marble_primary_ui_exit_count')]:
+                                          ('ui_exits','_marble_primary_ui_exit_count'),
+                                          ('addon_files','_native_gpu_addon_files'),
+                                          ('submissions','_native_adreno_submit_ibs'),
+                                          ('retirements','_marble_display_retirements')]:
                         status[field] = int.from_bytes(memory.read(symbols[symbol],4),'little')
-                    save(SLOT/'acceptance.json', status)
-                    print(json.dumps(status),flush=True)
-                    return
+                    if display_ready(status, runtime):
+                        status['driver'] = runtime.get('driver', 'AdrenoMetal')
+                        save(SLOT/'acceptance.json', status)
+                        print(json.dumps(status),flush=True)
+                        return
                 message = str(status)
                 if previous != message or not (SLOT/'kernel.log').exists() or time.time() - (SLOT/'kernel.log').stat().st_mtime > 15:
                     (SLOT/'kernel.log').write_bytes(read_message_buffer(memory, symbols, 65536)[0])
@@ -154,8 +171,10 @@ def build():
         raise ValueError('Expected the recorded November 17 release object')
     fileset = OUT/'kernel.fileset.macho'
     run('ios27_prelink.py','--native',native,'--work',OUT/'prelink','--out',fileset)
-    panic = OUT/'kernel.panic.macho'
-    run('prepare_ios27_debug.py','--kernel',fileset,'--output',panic)
+    use_metal = SLOT.name == 'native-metal'
+    kernel = OUT/('kernel.release.macho' if use_metal else 'kernel.panic.macho')
+    trace = ['--shared-region-trace', '--shared-region-trace-level', '1'] if use_metal else []
+    run('prepare_ios27_debug.py','--kernel',fileset,'--output',kernel,*trace)
     runtime = OUT/'runtime'
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
     if not (addon.is_file() and owner.is_file() and (runtime/'report.json').is_file()
@@ -164,10 +183,14 @@ def build():
     from build_ios27_runtime import adapt_wallpaper
     adapt_wallpaper(runtime, OUT/'runtime-compat')
     runtime = OUT/'runtime-compat'
+    if use_metal:
+        from build_ios27_native_metal import build as build_metal
+        build_metal(OUT)
+        runtime = OUT/'runtime-native'
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
     binaries = firmware(OUT/'efi')
     run('pack_ios27.py','--output',SLOT,'--resident-usb','--hold-rootstage','--retained-sleep',
-        '--boot-arg','bluetooth=0','--kernel',panic,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
+        '--boot-arg','bluetooth=0','--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
         '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',
         INPUTS/'stage/EFI/UniXNU/Payloads/kernel.macho.adt','--ram-boot-limit','536870912')
     validate()

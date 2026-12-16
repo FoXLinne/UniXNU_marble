@@ -1,19 +1,27 @@
 # marble iOS 27.2 24B119
 
-工作分支为 `os27`。设备仓基线为 `90232fb1`。工作区命令使用 `./marble os27`，本机安装记录位于 `outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json`。系统卷切换后，默认状态、启动和验收入口也读取该记录。
+工作分支为 `os27`。27.2 启动基线为 `2ec5e50e`。工作区命令使用 `./marble os27`，本机安装记录位于 `outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json`。系统卷切换后，默认状态、启动和验收入口也读取该记录。
 
 | 命令 | 用途 |
 | --- | --- |
-| `./marble os27 build` | 从本地 XNU 发布对象重新生成预链接内核、诊断内核、固件和运行包 |
+| `./marble os27 build` | 构建 NativeMetal、预链接内核、固件和运行包 |
 | `./marble os27 verify` | 离线核对启动包、CPU 分配、Data 布局、运行包与信任缓存 |
-| `./marble os27 boot` | 从引导加载器 Fastboot 临时启动，放行 RootStage，检查界面进程 |
-| `./marble os27 check` | 读取本次启动的内核 UUID、核心数、Data 容量和界面进程 |
+| `./marble os27 boot` | 从引导加载器 Fastboot 临时启动，放行 RootStage，检查界面进程与 GPU 呈现 |
+| `./marble os27 check` | 核对内核、Data、运行组件、界面进程、GPU 提交和面板送帧 |
 
 ## 构建材料
 
 本机输入目录为 `outputs/UniXNU_marble/ios27_24B119`。保留 `ipsw/24B119`、`tree/build/xnu`、`kernel.layout.json`、v49 各组件及 `os27/runtime`。重组运行包时以只读方式挂载 `141-08279-215.dmg` 到 `/Volumes/RaveB24B119.N104OS`。构建脚本逐个检查 v49 的 720 个文件。
 
-公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 使用 11 月 17 日的编译产物，内核驱动随该对象提供。运行包使用 v49 的 AdrenoMetal 与 Turnip。新版 NativeMetal 和当前分支的内核显示驱动另行移植。
+公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 使用 11 月 17 日的编译产物，内核驱动随该对象提供。默认候选为 `native-metal`。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
+
+## NativeMetal
+
+设备仓和相邻 NativeMetal 仓都使用 `os27`。Mesa、Rust 工具链与 iOS 18 共用，见[构建说明](BUILDING.md)。`scripts/marble_native_metal.py` 负责 arm64e 编译、链接、签名与打包。27.2 专用脚本 `scripts/build_ios27_native_metal.py` 编译显示着色器，保留 v49 手机组件与兼容墙纸，替换插件及其签名记录，移除 Turnip。
+
+11 月 17 日内核使用 Adreno ABI v2 的任务映射版本。位掩码 8 对应任务映射，方法 19 至 21 分别用于映射、解除映射和同步。NativeMetal 通过 `task-map-abi` 使用方法 5 的 128 缓冲区提交格式。此选项随内核接口选择。后续切换支持提交清单的内核时需同步调整。
+
+`package/ios27-display` 在 backboardd 创建设备后接入 GOP 三缓冲接口。显示客户端复用仓库内的 GpuScanoutClient 和 GpuScanoutPresenter。显示着色器处理 BGRA、线性与编码半浮点画面，按面板尺寸缩放。真机验收要求 GPU 提交、呈现和显示回收计数均大于零，GPU 失败与界面进程退出计数均为零。
 
 ## 存储与启动
 
@@ -24,3 +32,7 @@ OrangeFox 下运行 `scripts/install_ios27.py --serial SERIAL` 检查布局，�
 OrangeFox 写入 24B119，Data 起点为 17180897280 字节，系统末端距 Data 1651793920 字节。原有卷 UUID 保持一致，APFS 挂载完成，容量 257698037760 字节。首轮内核检查 360w-800h 墙纸目录时报错 2，兼容包在 375w-812h 资源外补充相同的 Wallpaper.plist。v49 缺少新版蓝牙运行文件，本次启动参数使用 `bluetooth=0`。
 
 临时镜像 `68edd4d0` 真机启动通过。内核 UUID 为 `e9f023cb-ebdb-3abf-be6b-52bfc21a86b6`，七核，launchd PID 1、SpringBoard PID 30、backboardd PID 68。观察到 993 次 GPU 呈现完成，失败计数为零，界面进程退出计数为零。Wi-Fi 已有网络流量。单个应用的数据完整性和后续版本驱动适配另行验证。
+
+## NativeMetal 真机验收
+
+NativeMetal 分支 `os27` 使用 `0ba1335`。首版能够提交 GPU 工作，但显示客户端缺失，面板停在黑画面。接入 GPU 显示客户端后，临时启动镜像 `547580f0` 在七核、240 GiB Data 上显示主屏、搜索界面与键盘。观察到 7,873 次 GPU 提交、3,721 次呈现，GPU 失败与界面进程退出均为零。主屏背景呈黑色，运行包的 104 个墙纸文件与基线逐一相同，壁纸显示待核对。该版本沿用发布内核的显示接口，蓝牙沿用基线配置。
