@@ -3,6 +3,9 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceMemory.h>
+#if MARBLE_IOS27
+#include "ios27-display/SurfaceRegion.h"
+#endif
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSMetaClass.h>
@@ -277,7 +280,8 @@ bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t
     if (!offered) native_gop_scanout_restore();
     return offered;
 }
-void native_legacy_gpu_fallback_observed(int status) { native_legacy_direct[0] = status; }
+volatile int marble_display_fallback_status;
+void native_legacy_gpu_fallback_observed(int status) { marble_display_fallback_status = status; }
 bool native_legacy_gpu_offer_token(void *display, uint64_t tag, IOMemoryDescriptor *memory, uint64_t stride,
                                   uint32_t width, uint32_t height, uint32_t format)
 {
@@ -316,15 +320,22 @@ void native_marble_display_start(void)
     IOPlatformDevice *nub = new IOPlatformDevice;
     IOService *parent = IOService::getPlatform();
     IODeviceMemory *memory = IODeviceMemory::withRange(video.v_baseAddr, video.v_rowBytes * video.v_height);
-    OSArray *ranges = OSArray::withCapacity(1);
+    OSArray *ranges = OSArray::withCapacity(2);
     if (!nub || !parent || !memory || !ranges || !nub->init()) panic("MarbleDisplay: provider allocation");
-    ranges->setObject(memory); nub->setDeviceMemory(ranges); nub->setName("NativeGOPFramebuffer");
+    ranges->setObject(memory);
+#if MARBLE_IOS27
+    marble_add_surface_region(ranges);
+#endif
+    nub->setDeviceMemory(ranges); nub->setName("NativeGOPFramebuffer");
     ranges->release(); memory->release();
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
     OSData *pitch = chosen ? OSDynamicCast(OSData, chosen->getProperty("dot-pitch")) : nullptr;
     if (pitch && pitch->getLength() == sizeof(uint32_t)) nub->setProperty("dot-pitch", pitch);
     OSSafeReleaseNULL(chosen);
     if (!nub->attach(parent) || !nub->start(parent)) panic("MarbleDisplay: provider start");
+#if MARBLE_IOS27
+    nub->registerService(kIOServiceSynchronous);
+#endif
     IORegistryEntry *armio = IORegistryEntry::fromPath("/arm-io", gIODTPlane);
     const char type[] = "display-subsystem";
     OSData *data = OSData::withBytes(type, sizeof(type));

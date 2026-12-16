@@ -120,16 +120,8 @@ def kernel(root, source):
     accelerator = out / 'NativeAdrenoAccelerator.cpp'
     accelerator.write_text((driver / accelerator.name).read_text().replace(
         '#include "../AdrenoMetal/OriginalAcceleratorABI.h"', '#include "OriginalAcceleratorABI.h"'))
-    sources = [DEVICE / 'package' / name for name in
-               ('MarbleGpu.cpp', 'MarbleGmu.cpp', 'MarbleAdreno.cpp', 'MarbleZap.cpp')]
-    sources += [driver / ('NativeAdreno' + name + '.cpp') for name in
-                ('Memory', 'Pool', 'Cpu', 'SmmuMemory', 'SmmuContext', 'Vm', 'GpuContext', 'Ring', 'CpInit',
-                 'Pwrup', 'Preempt', 'Submit', 'UserClient', 'Publish', 'Timer', 'KernelTime')]
-    sources += sorted((source / 'kits/ArmSmmu4K').glob('ArmSmmu4K*.c'))
-    sources += [source / 'kits/AdrenoPM4/AdrenoPM4.c']
-    sources += [source / 'kits/AdrenoFirmware' / name for name in
-                ('AdrenoFirmware.c', 'AdrenoHfi.c', 'AdrenoHfiVotes.c')]
-    sources += [source / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', accelerator]
+    from marble_gpu_sources import gpu_sources
+    sources = gpu_sources(DEVICE/'package', source/'drivers', source/'kits', accelerator)
     objects = []
     with (out / 'compile.log').open('w') as log:
         for path in sources:

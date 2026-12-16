@@ -17,6 +17,21 @@ volatile int marble_addon_install_result;
 boolean_t native_marble_haptics_vnode(vfs_context_t, vnode_t, struct componentname *);
 boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, struct componentname *component)
 {
+#ifdef MARBLE_IOS27
+    proc_t process = vfs_context_proc(context);
+    if (!process || strcmp(process->p_name, "audiomxd")) return FALSE;
+    /* Boot arguments are immutable. Publish the valid bit with the value so
+     * concurrent vnode checks can share the result without a sleeping lock. */
+    static uint64_t boot_mode;
+    uint64_t cached = __atomic_load_n(&boot_mode, __ATOMIC_ACQUIRE);
+    if (!cached) {
+        uint32_t enabled = 0;
+        PE_parse_boot_argn("marble-haptics", &enabled, sizeof(enabled));
+        cached = (1ULL << 32) | enabled;
+        __atomic_store_n(&boot_mode, cached, __ATOMIC_RELEASE);
+    }
+    if ((uint32_t)cached < 2) return FALSE;
+#else
     uint32_t enabled = 0;
     PE_parse_boot_argn("marble-haptics", &enabled, sizeof(enabled));
     proc_t process = vfs_context_proc(context);
@@ -24,6 +39,7 @@ boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, stru
     char pname[MAXCOMLEN + 1] = {};
     proc_name(proc_pid(process), pname, sizeof(pname));
     if (strcmp(pname, "audiomxd")) return FALSE;
+#endif
     char path[MAXPATHLEN];
     int length = sizeof(path);
     if (vn_getpath(vnode, path, &length)) return FALSE;
@@ -36,7 +52,14 @@ boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, stru
     return vnode_vtype(vnode) == VCHR &&
         (!strcmp(path, "/dev/marble-haptics") || !strcmp(path, "/dev/marble-speaker"));
 }
+#ifdef MARBLE_IOS27
+#include "ios27-display/AddonPaths.h"
+extern volatile int native_bindfs_boot_mount;
+#else
+#define MARBLE_TIMING_MODEL "N841"
+#define MARBLE_WALLPAPER_SIZE "375w-812h"
 volatile int native_bindfs_boot_mount;
+#endif
 volatile int native_gpu_addon_stage = 0;
 volatile int native_gpu_addon_status = -1;
 volatile int native_gpu_addon2_stage = 0;
@@ -358,7 +381,9 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     const int install_error = native_gpu_addon_error ? native_gpu_addon_error :
         native_gpu_addon_files < 1 ? ENOENT : 0;
     __atomic_store_n(&marble_addon_install_result, install_error ? -install_error : 1, __ATOMIC_RELEASE);
+#ifndef MARBLE_IOS27
     native_marble_bluetooth_addon_ready();
+#endif
     if (install_error) return install_error;
     static const char source[] = "/private/var/ngpu/addons";
     static const char target[] = "/System/Library/Extensions";
@@ -375,7 +400,7 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     native_gpu_addon_mount(process, scratch, 0x400, wallpaper_source, sizeof(wallpaper_source),
         wallpaper_target, sizeof(wallpaper_target),
         "/Library/Wallpaper/Collections/Stripe.wallpaperCollection/WallpaperCollection.plist",
-        "/Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/7565.iOS_17-375w-812h@3x~iphone.wallpaper/Wallpaper.plist",
+        "/Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/7565.iOS_17-" MARBLE_WALLPAPER_SIZE "@3x~iphone.wallpaper/Wallpaper.plist",
         &native_gpu_addon2_stage, &native_gpu_addon2_status);
     printf("MarbleMetal: wallpaper mount=%d/%d\n", native_gpu_addon2_stage, native_gpu_addon2_status);
     if (native_gpu_addon2_status) return native_gpu_addon2_status;
@@ -383,10 +408,29 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     static const char timing_target[] = "/System/Library/EventTimingProfiles";
     native_gpu_addon_mount(process, scratch, 0x400, timing_source, sizeof(timing_source),
         timing_target, sizeof(timing_target),
-        "/System/Library/EventTimingProfiles/N841.Default.plist",
+        "/System/Library/EventTimingProfiles/" MARBLE_TIMING_MODEL ".Default.plist",
         "/System/Library/EventTimingProfiles/D84.Default.plist",
         &native_gpu_addon3_stage, &native_gpu_addon3_status);
     printf("MarbleMetal: event timing mount=%d/%d\n", native_gpu_addon3_stage, native_gpu_addon3_status);
+#ifdef MARBLE_IOS27
+    uint32_t bluetooth = 0;
+    PE_parse_boot_argn("bluetooth", &bluetooth, sizeof(bluetooth));
+    if (bluetooth == 1) {
+        static const char library[] = "/private/var/ngpu/bluetooth-lib";
+        static const char binaries[] = "/private/var/ngpu/bluetooth-bin";
+        native_gpu_addon_mount(process, scratch, 0x400, library, sizeof(library),
+            "/usr/lib", sizeof("/usr/lib"), "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib",
+            &marble_bluetooth_overlay_stage[0], &marble_bluetooth_overlay_status[0]);
+        if (marble_bluetooth_overlay_status[0]) return marble_bluetooth_overlay_status[0];
+        native_gpu_addon_mount(process, scratch, 0x400, binaries, sizeof(binaries),
+            "/usr/sbin", sizeof("/usr/sbin"), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime",
+            &marble_bluetooth_overlay_stage[1], &marble_bluetooth_overlay_status[1]);
+        printf("MarbleBluetooth: library=%d/%d services=%d/%d\n",
+            marble_bluetooth_overlay_stage[0], marble_bluetooth_overlay_status[0],
+            marble_bluetooth_overlay_stage[1], marble_bluetooth_overlay_status[1]);
+        if (marble_bluetooth_overlay_status[1]) return marble_bluetooth_overlay_status[1];
+    }
+#endif
     uint32_t appsync = 0;
     PE_parse_boot_argn("appsync", &appsync, sizeof(appsync));
     if (appsync == 1) {
@@ -448,7 +492,7 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
         if (marble_haptics_overlay_status[0]) return marble_haptics_overlay_status[0];
         native_gpu_addon_mount(process, scratch, 0x400, tunings, sizeof(tunings),
             "/Library/Audio/Tunings", sizeof("/Library/Audio/Tunings"),
-            "/Library/Audio/Tunings/N841/Haptics/hapticengineconfig.plist",
+            "/Library/Audio/Tunings/" MARBLE_TIMING_MODEL "/Haptics/hapticengineconfig.plist",
             "/Library/Audio/Tunings/D84/Haptics/hapticengineconfig.plist",
             &marble_haptics_overlay_stage[1], &marble_haptics_overlay_status[1]);
         printf("MarbleHaptics: HAL overlay=%d/%d tunings=%d/%d\n",
@@ -456,6 +500,8 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             marble_haptics_overlay_stage[1], marble_haptics_overlay_status[1]);
         if (marble_haptics_overlay_status[1]) return marble_haptics_overlay_status[1];
     }
+#ifndef MARBLE_IOS27
     if (native_marble_video_start) native_marble_video_start();
+#endif
     return native_gpu_addon3_status;
 }
