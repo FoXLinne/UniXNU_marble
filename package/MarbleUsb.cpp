@@ -25,6 +25,9 @@ extern "C" char kernel_uuid_string[];
 extern "C" char bootsessionuuid_string[];
 extern "C" void marble_usb_static_init(void) __asm__("__GLOBAL__sub_I_MarbleUsb.cpp");
 extern "C" {volatile uint32_t native_usb_stats[54];}
+#ifdef MARBLE_IOS27
+extern "C" volatile uint64_t native_legacy_scaled_latches;
+#endif
 namespace {
 constexpr uint64_t kCore=0xa600000,kAppleWindow=kCore+0xc000,kSmmu=0x15000000;
 constexpr uint32_t kIrq=165,kSid=0;
@@ -253,17 +256,27 @@ public:
 };
 OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
 
+#ifdef MARBLE_IOS27
+#include "ios27-runtime/UsbXdciLayout.h"
+#else
+constexpr unsigned kXdciMap = 0x238, kXdciRegisters = 0x240;
+constexpr unsigned kXdciPeriodic = 0x37c, kXdciParameters = 0x2418;
+#endif
+
 class QcomDwc3Xdci : public AppleUSBXDCI {
     OSDeclareDefaultStructors(QcomDwc3Xdci)
-    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x240))[offset / 4];}
-    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x240))[offset / 4] = value; barrier();}
+    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + kXdciRegisters))[offset / 4];}
+    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + kXdciRegisters))[offset / 4] = value; barrier();}
 public:
+#ifdef MARBLE_IOS27
+#include "ios27-runtime/UsbXdciMethods.inc"
+#endif
     bool start(IOService *provider) override {
         uint8_t *self = reinterpret_cast<uint8_t *>(this);
         IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
         if (!map) return false;
-        *reinterpret_cast<IOMemoryMap **>(self + 0x238) = map;
-        *reinterpret_cast<uint64_t *>(self + 0x240) = map->getVirtualAddress();
+        *reinterpret_cast<IOMemoryMap **>(self + kXdciMap) = map;
+        *reinterpret_cast<uint64_t *>(self + kXdciRegisters) = map->getVirtualAddress();
         return AppleUSBXDCI::start(provider);
     }
     // True keeps the family's already selected configuration list (IOUSBDeviceController builds it when this is false): Apple's SoC
@@ -284,14 +297,14 @@ public:
     }
     // One event buffer and interrupter; the Linux driver has one as well. The scale and the periodic count are read in the reset.
     void XDCI_PARAMETERS() override {
-        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2418);
+        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciParameters);
         fields[0] = 1; fields[1] = 0; fields[2] = 4; fields[3] = 4;
     }
     IOReturn XDCI_CONTROLLER_RESET() override {
         const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
         native_usb_stats[14] = (uint32_t)result;
         if (result != kIOReturnSuccess) return result;
-        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2418);
+        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciParameters);
         // dwc3_core_setup_global_control keeps the power down scale the hardware resets to when there is no suspend clock.
         const uint32_t gctl = read(0x110);
         fields[1] = gctl >> 19;
@@ -315,7 +328,7 @@ public:
     IOReturn cable(bool connected) {
         return connected?XDCI_CABLE_CONNECT():XDCI_CABLE_DISCONNECT();
     }
-    uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x37c) != 0;}
+    uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciPeriodic) != 0;}
     void XDCI_PERIODIC_SET(uint32_t) override {}
 };
 OSDefineMetaClassAndStructors(QcomDwc3Xdci, AppleUSBXDCI)
@@ -557,6 +570,13 @@ void cableWorker(void *,wait_result_t) {
     thread_terminate(current_thread());
 }
 void startWorker(void *,wait_result_t) {
+#ifdef MARBLE_IOS27
+    // Let the compositor take over the panel before publishing the USB
+    // controller. Keep USB available for diagnosis if display startup fails.
+    for (unsigned i = 0; i < 300 && !native_legacy_scaled_latches && !gStopping; ++i)
+        IOSleep(100);
+    if (gStopping) thread_terminate(current_thread());
+#endif
     const OSReturn loaded=OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBXDCI");
     native_usb_stats[21]=uint32_t(loaded);
     if(loaded!=kOSReturnSuccess&&loaded!=kOSKextReturnStartStopError){stage(-10);thread_terminate(current_thread());}
