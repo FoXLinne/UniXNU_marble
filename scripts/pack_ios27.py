@@ -105,6 +105,7 @@ def main():
     parser.add_argument('--unique-chip-id', default=os.environ.get('UNIXNU_UNIQUE_CHIP_ID'))
     parser.add_argument('--identity-from-adt', type=Path, help='Preserved installation ADT supplying the platform seed')
     parser.add_argument('--hold-rootstage', action='store_true', help='Hold once for firmware-side debugging before XNU')
+    parser.add_argument('--verbose-boot', action='store_true', help='Show XNU boot output on the device console')
     parser.add_argument('--resident-usb', action='store_true', help='Reserve affinity 0x100 for the firmware USB diagnostic worker')
     parser.add_argument('--retained-sleep', action='store_true', help='Enable the native retained CPU suspend/resume path')
     parser.add_argument('--ram-boot-limit', type=int, help='Fastboot max-download-size for a temporary RAM boot')
@@ -155,6 +156,8 @@ def main():
     if aligned != manifest or aligned != ('_native_legacy_scaled_latches' in symbols):
         raise ValueError('GPU submission ABI differs between kernel and runtime')
     arguments = ' '.join(graphics_args(board['payload']['kernel_args'], aligned))
+    if args.verbose_boot:
+        arguments += ' -v early_console=1'
     for value in args.boot_arg:
         if not re.fullmatch(r'[A-Za-z0-9_.-]+=[A-Za-z0-9_,.:-]+', value):
             raise ValueError('Boot argument override requires a key=value token')
@@ -166,8 +169,18 @@ def main():
         board['adt']['defaults']['u32']['sleep-disabled'] = 0
     if args.resident_usb:
         arguments = arguments.replace('rootstage-runtime-usb=0', 'rootstage-runtime-usb=3')
-    if 'cpus=8' not in arguments.split():
-        raise ValueError('The target boot policy requires all eight cores')
+    else:
+        arguments = arguments.replace('rootstage-runtime-usb=0', 'rootstage-runtime-usb=1')
+        arguments = ' '.join(t for t in arguments.split() if t != 'enable-acsleep=1')
+    shared_board = '_cs_native4k_cache_hits' in symbols and '_native_video_stats' in symbols
+    if shared_board:
+        arguments = ' '.join(arg for arg in arguments.split()
+                             if not arg.startswith(('armcpu-ipi-intid=', 'armcpu-redist-ipi=')))
+        if args.resident_usb:
+            arguments = arguments.replace('cpus=8', 'cpus=7').replace('marble-native-services=1', 'marble-native-services=0')
+    expected_cpus = 7 if shared_board and args.resident_usb else 8
+    if f'cpus={expected_cpus}' not in arguments.split():
+        raise ValueError('CPU count differs from the selected USB mode')
     window = kernel_window(kernel, args.dsp.resolve(), metadata, arguments, out / 'KernelSeed.bin')
     source_images = json.loads((PROFILE / 'system-images.json').read_text())
     images = []
@@ -335,6 +348,13 @@ def main():
         raise ValueError('Boot image capacity requires a positive 32-bit byte count')
     if boot.stat().st_size > capacity:
         raise ValueError('Candidate boot image exceeds the board boot-image capacity')
+    if shared_board:
+        # A subsequent build for the other USB mode reuses the build directory.
+        # Keep each image paired with its own kernel symbols and runtime.
+        shutil.copyfile(kernel, out/'kernel.macho')
+        kernel = out/'kernel.macho'
+        shutil.copyfile(args.runtime/'report.json', out/'report.json')
+        shutil.copyfile(addon, out/'runtime.gpuaddon')
     report = {'target': 'ios-27.2-24B119', 'image': str(boot), 'image_sha256': digest(boot),
               'delivery': 'fastboot-boot' if args.ram_boot_limit else 'boot-partition',
               'image_capacity_bytes': capacity,
@@ -356,9 +376,9 @@ def main():
               'adt_sha256': digest(payloads / 'kernel.macho.adt'),
               'hardware_dtb': str(hardware), 'hardware_dtb_sha256': digest(hardware),
               'hardware_sources': {str(path): digest(path) for path in
-                                   [hardware_source(spec['source']), DEVICE/'dts/marble.dts', roots['soc'] / 'dts/sm7475.dtsi']}, 'runtime_report': str(args.runtime / 'report.json'),
+                                   [hardware_source(spec['source']), DEVICE/'dts/marble.dts', roots['soc'] / 'dts/sm7475.dtsi']}, 'runtime_report': str((out if shared_board else args.runtime) / 'report.json'),
               'system_product': profile['ipsw']['product'], 'ui_identity': identity_profile,
-              'source_baseline': '90232fb1', 'device_result': 'pending'}
+              'source_baseline': '7a0d68ff' if shared_board else '90232fb1', 'device_result': 'pending'}
     save(out / 'candidate.json', report)
     print(boot)
 

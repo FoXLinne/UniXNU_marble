@@ -344,7 +344,7 @@ def main():
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status')
     os27 = sub.add_parser('os27', help='iOS 27.2 构建、临时启动及真机验收')
-    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal'))
+    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', 'apple-usb', 'apple-console'))
     os27.add_argument('task', nargs='?', default='status',
                        choices=('status', 'build', 'verify', 'boot', 'check'))
     b = sub.add_parser('build')
@@ -390,7 +390,11 @@ def main():
 
             for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                 signal.signal(signum, stop_capture)
-        return debug(args, INPUTS, fastboot_devices, fastboot_var)
+        inputs = INPUTS
+        if installed.is_file():
+            import marble_ios27 as target
+            inputs = target.OUT / 'apple-usb'
+        return debug(args, inputs, fastboot_devices, fastboot_var)
     lock = Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock'
     with lock.open('a') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -421,6 +425,12 @@ def main():
             bootloader()
             print('marble 引导加载器 Fastboot 就绪')
             return
+        if args.action == 'sleep' and installed.is_file():
+            import marble_ios27 as target
+            from marble_debug import board_udid, request_sleep
+            report = target.candidate(target.OUT/'apple-usb')
+            _, identity = kernel_identity(Path(report['kernel']))
+            return request_sleep(board_udid(target.OUT/'apple-usb'), identity, 8, args.via)
         key = 'last-boot' if (ROOT / 'last-boot').is_symlink() else 'current'
         slot = select(key)
         if args.action == 'sleep':

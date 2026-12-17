@@ -12,7 +12,7 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
-SLOT = OUT / 'aligned-metal'
+SLOT = OUT / 'apple-usb'
 
 
 def candidate(folder=None):
@@ -22,13 +22,15 @@ def candidate(folder=None):
 
 def policy(report, blobs, cpus, args):
     spec = storage()
-    expected = [0, 512, 768, 1024, 1280, 1536, 1792]
-    require(report['target'] == 'ios-27.2-24B119' and report['usb_owner'] == 'firmware-resident'
-            and report['resident_usb_affinity'] == 256 and report['hold_rootstage'] == ('root.stage' in blobs)
+    native = report["usb_owner"] == "kernel"
+    expected = list(range(0, 2048, 256)) if native else [0, 512, 768, 1024, 1280, 1536, 1792]
+    require(report['target'] == 'ios-27.2-24B119' and report['usb_owner'] in ('kernel', 'firmware-resident')
+            and report['resident_usb_affinity'] == (None if native else 256) and report['hold_rootstage'] == ('root.stage' in blobs)
             and cpus == report['enabled_cpu_affinities'] == expected, '24B119 CPU 分配冲突')
     require(not report['hold_rootstage'] or blobs.get('root.stage') == b'1', 'RootStage 等待标记冲突')
     require(all(blobs.get(k) == b'1' for k in ('root.gicawake','root.usb','root.storage'))
-            and 'root.nativeusb' not in blobs and 'rootstage-runtime-usb=3' in args.split(),
+            and (blobs.get('root.nativeusb') == b'1' if native else 'root.nativeusb' not in blobs)
+            and f'rootstage-runtime-usb={1 if native else 3}' in args.split(),
             'RootStage USB 配置冲突')
     if 'panel_hz' in report:
         hz = report['panel_hz']
@@ -131,6 +133,27 @@ def check(kernel_identity, timeout=300, started=None):
     runtime = json.loads(Path(report['runtime_report']).read_text())
     require(runtime['addon_sha256'] == report['addon_sha256'], '运行包与候选冲突')
     address, identity = kernel_identity(kernel)
+    if report['usb_owner'] == 'kernel':
+        from marble_debug import board_udid, check_native
+        udid = board_udid(SLOT)
+        deadline = time.monotonic() + timeout
+        previous = None
+        while True:
+            try:
+                message = check_native(udid, identity, 8, transport='usb')
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                message = '等待 Apple USB'
+            if message is None:
+                save(SLOT/'acceptance.json', dict(image_sha256=report['image_sha256'],
+                     kernel_uuid=str(identity), cpus=8, usb='Apple', processes=['SpringBoard','backboardd']))
+                print('Apple USB、八核、SpringBoard 和 backboardd 验收通过')
+                return
+            if time.monotonic() >= deadline:
+                raise SystemExit(message)
+            if previous != message:
+                print(message, flush=True)
+                previous = message
+            time.sleep(3)
     symbols = kernel_symbols(kernel)
     proc = json.loads((DEFAULT_OUTPUT/'kernel.layout.json').read_text())['proc']
     deadline = time.monotonic() + timeout
@@ -234,7 +257,7 @@ def check(kernel_identity, timeout=300, started=None):
 
 
 def build():
-    """Rebuild the retained-USB package from the local 12377 release object."""
+    """Build the selected 24B119 board, runtime and firmware."""
     from build_ios18_arm64e import ADSP_FIRMWARE
     from build_ios27_firmware import build as firmware
     from build_ios27_runtime import ADDON, OWNER, assemble
@@ -244,10 +267,15 @@ def build():
         subprocess.run([sys.executable, DEVICE/'scripts'/name, *args], check=True)
 
     OUT.mkdir(parents=True, exist_ok=True)
-    aligned = SLOT.name == 'aligned-metal'
-    kernel_dir = OUT/'aligned-build' if aligned else OUT
+    apple = SLOT.name in ('apple-usb', 'apple-console')
+    board = apple or SLOT.name == 'board-metal'
+    aligned = board or SLOT.name == 'aligned-metal'
+    kernel_dir = OUT/'board-build' if board else OUT/'aligned-build' if aligned else OUT
     native = kernel_dir/'kernel.native.macho'
-    if aligned:
+    if board:
+        from build_ios27_board import build as build_board
+        build_board()
+    elif aligned:
         from build_ios27_gpu_kernel import build as build_kernel
         build_kernel()
     else:
@@ -258,7 +286,7 @@ def build():
     run('ios27_prelink.py','--native',native,'--work',kernel_dir/'prelink','--out',fileset)
     use_metal = SLOT.name != 'resident'
     kernel = kernel_dir/('kernel.release.macho' if use_metal else 'kernel.panic.macho')
-    trace = ['--shared-region-trace', '--shared-region-trace-level', '1'] if use_metal else []
+    trace = ['--shared-region-trace', '--shared-region-trace-level', '1'] if use_metal and not board else []
     run('prepare_ios27_debug.py','--kernel',fileset,'--output',kernel,*trace)
     runtime = OUT/'runtime'
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
@@ -271,11 +299,16 @@ def build():
     if use_metal:
         from build_ios27_native_metal import build as build_metal
         optimized = aligned or SLOT.name == 'daily-metal'
-        build_metal(OUT, optimized, aligned)
+        build_metal(OUT, optimized, aligned, board)
         runtime = OUT/('runtime-aligned' if aligned else 'runtime-fast' if optimized else 'runtime-native')
+    if board:
+        from build_ios27_runtime import board_runtime
+        board_runtime(OUT/'runtime-board-ui', OUT/'runtime-board')
+        runtime = OUT/'runtime-board'
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
-    binaries = firmware(OUT/'efi')
-    run('pack_ios27.py','--output',SLOT,'--resident-usb','--retained-sleep',
+    binaries = firmware(OUT/'efi-board' if board else OUT/'efi-fast' if aligned else OUT/'efi')
+    run('pack_ios27.py','--output',SLOT,*([] if apple else ['--resident-usb']),'--retained-sleep',
+        *(['--verbose-boot'] if SLOT.name == 'apple-console' else []),
         *([] if aligned or SLOT.name == 'daily-metal' else ['--hold-rootstage']),
         '--boot-arg','bluetooth=0','--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
         '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',

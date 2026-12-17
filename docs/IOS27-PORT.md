@@ -1,19 +1,43 @@
 # marble iOS 27.2 24B119
 
-工作分支为 `os27`。27.2 启动基线为 `2ec5e50e`。工作区命令使用 `./marble os27`，本机安装记录位于 `outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json`。系统卷切换后，默认状态、启动和验收入口也读取该记录。
+工作分支为 `os27`。设备仓从 `main` 的 `7a0d68ff` 分出，`2ec5e50e` 为 27.2 初次启动记录。工作区命令使用 `./marble os27`，本机安装记录位于 `outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json`。系统卷切换后，默认状态、启动和验收入口也读取该记录。
 
 | 命令 | 用途 |
 | --- | --- |
 | `./marble os27 build` | 构建 NativeMetal、预链接内核、固件和运行包 |
 | `./marble os27 verify` | 离线核对启动包、CPU 分配、Data 布局、运行包与信任缓存 |
-| `./marble os27 boot` | 从引导加载器 Fastboot 临时启动，自动进入 XNU，检查界面与面板频率 |
-| `./marble os27 check` | 核对内核、Data、运行组件、界面进程、GPU 提交和面板送帧 |
+| `./marble os27 boot` | 从 Fastboot 临时启动八核 Apple USB 候选，检查内核与界面进程 |
+| `./marble os27 check` | 通过配对的 Apple USB 核对内核、八核和界面进程 |
+| `./marble os27 --slot apple-console boot` | 八核 Apple USB，屏幕显示 XNU 启动输出 |
+| `./marble os27 --slot board-metal boot` | 七核 RootStage，核对 Data、界面进程、GPU 和面板时钟 |
+
+## 整板移植
+
+`board-metal` 和 `apple-usb` 共用板级源码、24B119 头文件、XNU RELEASE 内核和 NativeMetal。七核调试用 `./marble os27 --slot board-metal boot`，八核使用 `./marble os27 --slot apple-usb boot`。每个槽位保存各自的 `kernel.macho` 和运行包。蓝牙关闭。
+
+- UFS 启用 32 槽队列、中断、零拷贝和自动休眠。SM7475 与 18 保持相同的 SMMU 默认旁路。Data 优先发布，实测挂载 257698037760 字节。
+- 24B119 使用已初始化的 IODTNVRAM 服务，提供物理 MPIDR 中断入口。共用 CPU 电源、休眠、触摸、按键、背光和电池驱动。
+- 运行包加载共用 MarblePhoneUI、MarbleIdlePolicy、屏幕几何配置和 VPU2 固件。27.2 排除 22H384 专用的 QuartzCore 地址。真机观察到音频 DSP、触觉端点和视频设备就绪，VideoToolbox 服务注册成功。扬声器听感、触觉力度、实际解码和持续休眠唤醒需单独验收。
+- Wi-Fi 使用共用 ath11k。24B119 连接请求为 656 字节，关联完成事件为 540 字节，BSSID 事件为 28 字节。修复后自动关联成功，DHCP 各收发两包，IPv4、IPv6 双向通信正常。
+- 七核包 `4dc2ef0b` 检测到首帧用时 50.22 秒。面板 119.13 Hz，缩放锁存 673 次，清单提交 525 次，GPU 和清单错误、界面进程退出均为零。面板频率与应用绘制帧率分别统计。
+
+### 八核 Apple USB
+
+24B119 的 AppleUSBXDCI 采用独立寄存器布局。原生成头从槽位 168 开始声明，引导时调用通用 IOService 初始化导致控制器的工作循环和事件源为空。版本专用方法转发至原控制器，恢复初始化、电源管理和工作循环。主机从候选设备树读取芯片标识，匹配 24B119 的 USB 地址。
+
+镜像 `7f937dec` 的 USB 枚举通过，主机读到 27.2 和 24B119，桌面启动受阻。后续候选 `a9e6c33e` 在显示缩放首次锁存后发布控制器，最长等待 30 秒，真机验收待完成。七核镜像的显示数据独立记录。
+
+### 启动耗时
+
+`scripts/build_ios27_core.py` 从 24B119 的编译记录重建 962 个 LTO 输入，复用 18 的原生页面摘要缓存。使用只读挂载的 24B119 SystemOS 运行 `scripts/ios27_dyld_pages.py` 可重建摘要表。生成时逐块核对原始签名目录，加载时按系统组件身份和完整表摘要匹配。失配时按原始内容重新计算。
+
+同一七核镜像首次启动 83.16 秒，生成 41 份缓存。复用时 47.14 秒，命中 41 份，722 个运行文件全部复用。计时从 Fastboot 返回成功开始，检查间隔约三秒。Wi-Fi 修复版的 UFS 在内核时间戳 36.54 秒就绪，launchd 在 37.30 秒进入共享区域。后续提速重点为内核启动前的固件阶段。
 
 ## 构建材料
 
 本机输入目录为 `outputs/UniXNU_marble/ios27_24B119`。保留 `ipsw/24B119`、`tree/build/xnu`、`kernel.layout.json`、v49 各组件及 `os27/runtime`。重组运行包时以只读方式挂载 `141-08279-215.dmg` 到 `/Volumes/RaveB24B119.N104OS`。构建脚本逐个检查 v49 的 720 个文件。
 
-公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 复用 24B119 的 RELEASE 核心归档。构建时保留 `marble-boot`、`marble-gpu` 的编译记录和生成头、`board-release.exports`、`xnu-work` 及 `tree/build` 下的链接输入。默认候选为 `aligned-metal`。旧版 GPU 缩放包可用 `./marble os27 boot --slot daily-metal` 启动。移植初版可用 `./marble os27 boot --slot native-metal` 临时启动。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
+公用固件、面板、设备树、资源打包和 USB 工具来自设备仓。系统差异位于 `profiles/os/ios-27.2-24B119`、`patches/DarwinBoot`、`patches/XnuPrelink/ios27-24B119` 及 27 专用脚本。XNU 12377.121.6 保留 24B119 的非 LTO 输入、系统专用接口和固件对象。构建时保留 `marble-boot`、`marble-gpu` 的编译记录和生成头、`board-release.exports`、`xnu-work` 及 `tree/build` 下的链接输入。`aligned-metal` 保留早期共用 GPU 实现。旧版 GPU 缩放包可用 `./marble os27 boot --slot daily-metal` 启动。移植初版可用 `./marble os27 boot --slot native-metal` 临时启动。原版 v49 AdrenoMetal 与 Turnip 保存在 `resident`，可用 `./marble os27 boot --slot resident` 临时启动。
 
 ## 共用 GPU 驱动
 
@@ -23,7 +47,7 @@ NativeMetal 使用默认提交接口。方法 19 和 21 提交固定长度与可
 
 `os27/air-cache-system.nmpack` 收录 24B119 系统卷 300 个 Metal 库中生成的 9,017 条 A725 缓存，共 35.06 MiB。5 个库触及编译时限，已返回统计的库共报告 2,551 项预编译失败。明细见 `os27/air-cache-system.json`。共用安装程序核对运行包摘要和插件路径，匹配时跳过逐文件解压。可通过 `marble-addon-sync=1` 强制同步。
 
-## 24B119 共用驱动验收
+## 早期共用 GPU 验收
 
 临时镜像 `d328ee17` 在七核、240 GiB Data 上启动，内核 UUID 为 `b946310d-d695-3068-9ef3-f7b04f347a0e`。SpringBoard 与 backboardd 运行，搜索页和键盘可见。验收记录 1,119 次清单提交，691 次缩放锁存，GPU 错误、清单错误、GOP 拷贝和界面进程退出均为零。双环发生切换，设备与自有缓冲区一致性均启用。
 
@@ -41,7 +65,7 @@ DPU 从 1125×2436 缩放到 1080×2400。面板实测 119.91 Hz，另一次 6.8
 
 ## 存储与启动
 
-OrangeFox 下运行 `scripts/install_ios27.py --serial SERIAL` 检查布局，明确传入 `--write` 才会安装 OS、SystemOS 和 KernelSeed。安装过程保留 RTC 校准，按 240 GiB APFS 容器起点限制写入范围。系统清单在各段写完后更新。Data 由系统在首次启动时迁移。临时启动包使用内嵌 KernelSeed，CPU 0x100 用于 RootStage USB，其余七核交给 XNU。
+OrangeFox 下运行 `scripts/install_ios27.py --serial SERIAL` 检查布局，明确传入 `--write` 才会安装 OS、SystemOS 和 KernelSeed。安装过程保留 RTC 校准，按 240 GiB APFS 容器起点限制写入范围。系统清单在各段写完后更新。Data 由系统在首次启动时迁移。临时启动包使用内嵌 KernelSeed。RootStage 模式保留 CPU 0x100，Apple USB 模式把八核交给 XNU。
 
 ## 2026-12-17 真机验收
 
@@ -56,7 +80,7 @@ NativeMetal 分支 `os27` 使用 `0ba1335`。首版能够提交 GPU 工作，但
 
 ## 历史面板优化包
 
-[四份镜像的完整启动参数对照](IOS27-BOOT-ARGS.md)列出 KernelSeed 中的所有参数。日常包使用 `profiles/os/ios-27.2-24B119/board.toml`，按 24B119 驱动的参数名配置固定刷新率、抢占、调度和诊断。固件在启动 XNU 前完成面板时序切换。七核 RootStage 继续提供 USB，保留 240 GiB Data。
+[六份镜像的完整启动参数对照](IOS27-BOOT-ARGS.md)列出 KernelSeed 中的所有参数。日常包使用 `profiles/os/ios-27.2-24B119/board.toml`，按 24B119 驱动的参数名配置固定刷新率、抢占、调度和诊断。固件在启动 XNU 前完成面板时序切换。七核 RootStage 继续提供 USB，保留 240 GiB Data。
 
 `scripts/prepare_ios27_shaders.py` 使用共用构建目录的 `nm_air_precompile_pr74` 和挂载的 24B119 系统卷，生成 A725 专用 `os27/air-cache.nmpack`。该轮从 33 个界面库生成 388 条缓存，121 项预编译失败，由运行时按需处理。报告见 `os27/air-cache.json`。
 

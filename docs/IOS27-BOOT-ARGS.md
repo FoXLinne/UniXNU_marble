@@ -1,82 +1,86 @@
 # marble 启动参数对照
 
-2026-12-17 从四份临时镜像的 KernelSeed 信箱提取。iOS 18 为 `metal74-v5`，27.2 原版为移植 NativeMetal 后的 `native-metal`，面板优化版为 `daily-metal`，共用驱动版为 `aligned-metal`。表中空白表示镜像省略该参数，默认值取决于对应驱动。
+2026-12-17 核对六份临时镜像的内核参数。iOS 18 为 `metal74-v5`，27.2 原版为移植 NativeMetal 后的 `native-metal`，面板优化版为 `daily-metal`，共用 GPU 版为 `aligned-metal`，整板调试版为 `board-metal`，八核版为 `apple-usb`。表中空白表示镜像省略该参数，默认值取决于对应驱动。
 
-| 参数 | iOS 18 | 27.2 原版 | 27.2 优化版 | 27.2 共用驱动版 |
-| --- | --- | --- | --- | --- |
-| `-no_slto_panic` |  | 启用 |  |  |
-| `-v` |  | 启用 |  |  |
-| `aks` |  | 1 | 1 | 1 |
-| `appsync` | 1 | 1 | 1 | 1 |
-| `armcpu-edge` | 1 |  | 1 | 1 |
-| `armcpu-ipi-intid` |  | 1 | 1 | 1 |
-| `armcpu-redist-ipi` |  | 1 | 1 | 1 |
-| `armcpu-self-ipi` | 1 | 1 | 1 | 1 |
-| `bluetooth` |  | 0 | 0 | 0 |
-| `cpus` | 8 | 8 | 8 | 8 |
-| `darkwake` | 0 |  | 0 | 0 |
-| `debug` |  | 0x14e |  |  |
-| `diag` |  | 1 |  |  |
-| `dpu-scanout` |  | 1 | 3 |  |
-| `early-retire` |  | 0 | 0 |  |
-| `early_console` |  | 1 |  |  |
-| `enable-acsleep` |  |  | 1 | 1 |
-| `fb-bgra` |  | 1 | 1 |  |
-| `fb-gpu` |  | 1 | 1 |  |
-| `gpu-addon` | 1 | 1 | 1 |  |
-| `gpu-preempt` |  | 2 |  |  |
-| `gpu-trace` |  |  | 0 | 0 |
-| `gpu-ttbr` |  | 2 | 2 | 2 |
-| `keepsyms` |  | 1 |  |  |
-| `log-gpu` | 0 |  | 0 | 0 |
-| `marble-adreno` | 1 | 1 | 1 | 1 |
-| `marble-audio` | 2 | 2 | 2 | 2 |
-| `marble-display-flip` | 1 | 1 | 1 | 1 |
-| `marble-display-mmio` | 1 | 1 | 1 | 1 |
-| `marble-display-scale` | 3 | 3 | 3 | 3 |
-| `marble-haptics` | 2 | 2 | 2 | 2 |
-| `marble-native-services` | 1 | 1 | 1 | 1 |
-| `marble-skip-setup` | 1 | 1 | 1 | 1 |
-| `marble-sleep` | 1 | 1 | 1 | 1 |
-| `marble-ufs` | 1 | 1 | 1 | 1 |
-| `marble-ui-identity` | 1602 | 1602 | 1602 | 1602 |
-| `marble-wifi` | 4 | 4 | 4 | 4 |
-| `marble-wifi-service` | 1 | 1 | 1 | 1 |
-| `memory-outside` |  | 1 | 1 | 1 |
-| `msgbuf` | 1048576 | 4194304 | 1048576 | 1048576 |
-| `no-lc` | 1 | 1 | 1 | 1 |
-| `offline-key-events` | 1 | 1 | 1 | 1 |
-| `offline-legacy-cpu-present` | 1 | 1 | 1 | 1 |
-| `offline-legacy-gop` | 1 | 1 | 1 | 1 |
-| `offline-legacy-phase` | 4 | 4 | 4 | 4 |
-| `offline-legacy-pm` | 1 | 1 | 1 | 1 |
-| `offline-legacy-register` | 1 | 1 | 1 | 1 |
-| `offline-legacy-retire` | 1 | 1 | 1 | 1 |
-| `offline-legacy-transfer` | 1 | 1 | 1 | 1 |
-| `offline-legacy-validate` | 1 | 1 | 1 | 1 |
-| `owner-dataprotect` | 1 | 1 | 1 | 1 |
-| `owner-staged-apps` | 1 | 1 | 1 | 1 |
-| `qbt` | 1 |  |  |  |
-| `rootstage-runtime-usb` | 1 | 3 | 3 | 3 |
-| `serial` |  | 3 |  |  |
-| `sheng-aks` | 1 | 1 | 1 | 1 |
-| `sheng-aks-sls` | 3 | 3 | 3 | 3 |
-| `sheng-disable-jobs` | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd | com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2 | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd |
-| `sheng-dpu-scanout` | 3 |  |  | 3 |
-| `sheng-early-retire` | 0 |  |  | 0 |
-| `sheng-fb-bgra` | 1 |  |  | 1 |
-| `sheng-fb-gpu` | 1 |  |  | 1 |
-| `sheng-gpu-addon` | 1 | 1 | 1 | 1 |
-| `sheng-gpu-preempt` | 2 |  | 2 | 2 |
-| `sheng-gpu-trace` | 0 |  |  |  |
-| `sheng-gpu-ttbr` | 2 |  |  |  |
-| `sheng-metal-flow` | 1 |  |  |  |
-| `sheng-no-lc` | 1 |  |  |  |
-| `sheng-vsync` | 120 |  |  | 120 |
-| `sheng-vsync-fixed` | 1 |  |  | 1 |
-| `smp` | 1 | 1 | 1 | 1 |
-| `vsync` |  | 120 | 120 |  |
-| `vsync-fixed` |  | 1 | 1 |  |
+| 参数 | iOS 18 | 27.2 原版 | 27.2 优化版 | 27.2 共用驱动版 | 27.2 整板调试 | 27.2 八核 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `-no_slto_panic` |  | 启用 |  |  |  |  |
+| `-v` |  | 启用 |  |  |  |  |
+| `aks` |  | 1 | 1 | 1 | 1 | 1 |
+| `appsync` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `armcpu-edge` | 1 |  | 1 | 1 | 1 | 1 |
+| `armcpu-ipi-intid` |  | 1 | 1 | 1 |  |  |
+| `armcpu-redist-ipi` |  | 1 | 1 | 1 |  |  |
+| `armcpu-self-ipi` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `bluetooth` |  | 0 | 0 | 0 | 0 | 0 |
+| `cpus` | 8 | 8 | 8 | 8 | 7 | 8 |
+| `darkwake` | 0 |  | 0 | 0 | 0 | 0 |
+| `debug` |  | 0x14e |  |  |  |  |
+| `diag` |  | 1 |  |  |  |  |
+| `dpu-scanout` |  | 1 | 3 |  |  |  |
+| `early-retire` |  | 0 | 0 |  |  |  |
+| `early_console` |  | 1 |  |  |  |  |
+| `enable-acsleep` |  |  | 1 | 1 | 1 |  |
+| `fb-bgra` |  | 1 | 1 |  |  |  |
+| `fb-gpu` |  | 1 | 1 |  |  |  |
+| `gpu-addon` | 1 | 1 | 1 |  |  |  |
+| `gpu-preempt` |  | 2 |  |  |  |  |
+| `gpu-trace` |  |  | 0 | 0 | 0 | 0 |
+| `gpu-ttbr` |  | 2 | 2 | 2 | 2 | 2 |
+| `keepsyms` |  | 1 |  |  |  |  |
+| `log-gpu` | 0 |  | 0 | 0 | 0 | 0 |
+| `marble-adreno` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `marble-audio` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `marble-display-flip` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `marble-display-mmio` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `marble-display-scale` | 3 | 3 | 3 | 3 | 3 | 3 |
+| `marble-haptics` | 2 | 2 | 2 | 2 | 2 | 2 |
+| `marble-native-services` | 1 | 1 | 1 | 1 | 0 | 1 |
+| `marble-skip-setup` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `marble-sleep` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `marble-ufs` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `marble-ui-identity` | 1602 | 1602 | 1602 | 1602 | 1602 | 1602 |
+| `marble-wifi` | 4 | 4 | 4 | 4 | 4 | 4 |
+| `marble-wifi-service` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `memory-outside` |  | 1 | 1 | 1 | 1 | 1 |
+| `msgbuf` | 1048576 | 4194304 | 1048576 | 1048576 | 1048576 | 1048576 |
+| `no-lc` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-key-events` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-cpu-present` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-gop` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-phase` | 4 | 4 | 4 | 4 | 4 | 4 |
+| `offline-legacy-pm` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-register` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-retire` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-transfer` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `offline-legacy-validate` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `owner-dataprotect` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `owner-staged-apps` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `qbt` | 1 |  |  |  |  |  |
+| `rootstage-runtime-usb` | 1 | 3 | 3 | 3 | 3 | 1 |
+| `serial` |  | 3 |  |  |  |  |
+| `sheng-aks` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `sheng-aks-sls` | 3 | 3 | 3 | 3 | 3 | 3 |
+| `sheng-disable-jobs` | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd | com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2 | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd | com.apple.CommCenter,com.apple.fairplayd.H2,com.apple.lskdd |
+| `sheng-dpu-scanout` | 3 |  |  | 3 | 3 | 3 |
+| `sheng-early-retire` | 0 |  |  | 0 | 0 | 0 |
+| `sheng-fb-bgra` | 1 |  |  | 1 | 1 | 1 |
+| `sheng-fb-gpu` | 1 |  |  | 1 | 1 | 1 |
+| `sheng-gpu-addon` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `sheng-gpu-preempt` | 2 |  | 2 | 2 | 2 | 2 |
+| `sheng-gpu-trace` | 0 |  |  |  |  |  |
+| `sheng-gpu-ttbr` | 2 |  |  |  |  |  |
+| `sheng-metal-flow` | 1 |  |  |  |  |  |
+| `sheng-no-lc` | 1 |  |  |  |  |  |
+| `sheng-vsync` | 120 |  |  | 120 | 120 | 120 |
+| `sheng-vsync-fixed` | 1 |  |  | 1 | 1 | 1 |
+| `smp` | 1 | 1 | 1 | 1 | 1 | 1 |
+| `vsync` |  | 120 | 120 |  |  |  |
+| `vsync-fixed` |  | 1 | 1 |  |  |  |
+
+## 整板配置
+
+`board-metal` 为固件 USB 保留 CPU 0x100，XNU 使用七核。`apple-usb` 将 DWC3 和八核交给 XNU。两者共用 UFS、Adreno、面板、音频、视频、触觉、按键、Wi-Fi、处理器与休眠驱动。蓝牙关闭。CPU 中断使用共用 ArmCpu 实现，27.2 另提供物理 MPIDR 接口。
 
 ## 共用驱动版
 
