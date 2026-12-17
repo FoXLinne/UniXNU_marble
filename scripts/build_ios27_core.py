@@ -83,7 +83,9 @@ def compile_unit(obj):
     return dest
 
 
-def build():
+def build(root=k.ROOT/'os27'):
+    global OUT
+    OUT = root/'core-build'
     OUT.mkdir(exist_ok=True, parents=True)
     prepare_cache()
     prepare_power()

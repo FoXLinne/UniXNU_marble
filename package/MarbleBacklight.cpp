@@ -44,6 +44,14 @@ class MarbleBacklight : public IOService {
     uint32_t level=kInitial,goal=kInitial,resumeLevel=kInitial,steps=0;
     bool offRequested=false,asleep=false,systemOn=true;
     bool powerRegistered=false;
+    unsigned wakeRetries=0;
+
+    void retryWake() {
+        if (systemOn && !offRequested && wakeRetries<2) {
+            ++wakeRetries;
+            timer->setTimeoutMS(16);
+        }
+    }
 
     // Only this work loop changes panel power, the fade state and the level
     // published to CoreBrightness. PM callbacks enter through the same gate.
@@ -116,6 +124,7 @@ class MarbleBacklight : public IOService {
         auto *self=static_cast<MarbleBacklight *>(owner);
         const uint64_t request=__atomic_exchange_n(&self->pendingBrightness,0,__ATOMIC_ACQ_REL);
         if (request>>63) {
+            self->wakeRetries=0;
             self->goal=clamp(uint32_t(request));
             self->steps=uint32_t((request>>32)&0x3fffffff)/16;
             self->offRequested=(request&(1ULL<<62))!=0;
@@ -127,7 +136,10 @@ class MarbleBacklight : public IOService {
             self->steps=0;
             return;
         }
-        if (self->asleep && self->setPanelPower(true)!=kIOReturnSuccess) return;
+        if (self->asleep && self->setPanelPower(true)!=kIOReturnSuccess) {
+            self->retryWake();
+            return;
+        }
         uint32_t next=self->goal;
         if (self->steps) {
             const int64_t delta=int64_t(self->goal)-self->level;
@@ -135,6 +147,10 @@ class MarbleBacklight : public IOService {
             if (!--self->steps) next=self->goal;
         }
         const IOReturn status=self->writeLevel(next);
+        if (status!=kIOReturnSuccess && !self->offRequested) {
+            self->retryWake();
+            return;
+        }
         if (!self->steps && self->offRequested) self->setPanelPower(false);
         if ((status==kIOReturnSuccess && self->steps) ||
             __atomic_load_n(&self->pendingBrightness,__ATOMIC_ACQUIRE)) self->timer->setTimeoutMS(16);
@@ -144,13 +160,15 @@ class MarbleBacklight : public IOService {
         const bool on=state!=nullptr;
         if (self->systemOn==on) return kIOReturnSuccess;
         self->systemOn=on;
+        self->wakeRetries=0;
         self->steps=0;
         // A dark wake restores device power, not the user's display state.
         // Only a positive brightness request clears a CoreBrightness blank.
         const bool panelOn = on && !self->offRequested;
         if (panelOn) self->goal=self->resumeLevel;
-        const IOReturn status=self->setPanelPower(panelOn);
-        if (status==kIOReturnSuccess && panelOn) return self->writeLevel(self->goal);
+        IOReturn status=self->setPanelPower(panelOn);
+        if (status==kIOReturnSuccess && panelOn) status=self->writeLevel(self->goal);
+        if (status!=kIOReturnSuccess && panelOn) self->retryWake();
         return status;
     }
 

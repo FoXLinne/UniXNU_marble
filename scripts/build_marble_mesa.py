@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from marble_native_metal import DEVICE, MESA_BLD, MESA_LIBS, MESA_SRC
+from marble_native_metal import DEVICE, IOS_TARGET, MESA_BLD, MESA_LIBS, MESA_SRC
 
 REV = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 URL = 'https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa'
@@ -50,8 +50,9 @@ def main():
     actual = subprocess.check_output(['git', '-C', MESA_SRC, 'diff', '--full-index', 'HEAD'])
     if actual != PATCH.read_bytes():
         raise SystemExit(f'Check local changes in {MESA_SRC}')
+    MESA_BLD.parent.mkdir(parents=True, exist_ok=True)
     cross = MESA_BLD.with_suffix('.cross')
-    flags = ['-target', 'arm64e-apple-ios18.0', '-isysroot', xcrun('--show-sdk-path'),
+    flags = ['-target', IOS_TARGET, '-isysroot', xcrun('--show-sdk-path'),
              '-fstack-protector-strong']
     lines = ['[binaries]']
     for key, tool in [('c', 'clang'), ('cpp', 'clang++'), ('objc', 'clang'), ('ar', 'ar'), ('strip', 'strip')]:

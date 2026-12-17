@@ -15,7 +15,7 @@ import zlib
 
 from build_ios18_arm64e import read_adt, write_adt
 from build_pac_uefi import pack_boot_image
-from ios27_target import DEVICE, DEFAULT_OUTPUT, PROFILE, STORAGE, digest, save, storage
+from ios27_target import DEVICE, DEFAULT_OUTPUT, PROFILE, STORAGE, WORKSPACE, digest, save, storage
 from marble_display_geometry import display_geometry, display_layout
 
 
@@ -44,6 +44,25 @@ def original_apple_adt(root, profile):
     tree, end = read_adt(data)
     if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != profile['ipsw']['product']:
         raise ValueError('Apple device tree identity differs from iPhone12,1')
+    return tree
+
+
+def ui_identity_adt(identity, output):
+    sys.path.insert(0, str(DEVICE / 'ios18/source/scripts'))
+    from unixnu.ipsw import im4p_payload
+    path = WORKSPACE / identity['device_tree']
+    if digest(path) != identity['device_tree_sha256']:
+        raise ValueError('UI identity device tree differs from the pinned device reference')
+    data = im4p_payload(path.read_bytes())
+    if data.startswith((b'bvx2', b'bvxn', b'bvx-')):
+        packed, decoded = output/'ui-identity.lzfse', output/'ui-identity.adt'
+        packed.write_bytes(data)
+        subprocess.run(['/usr/bin/compression_tool', '-decode', '-a', 'lzfse', '-i', str(packed),
+                        '-o', str(decoded)], check=True)
+        data = decoded.read_bytes()
+    tree, end = read_adt(data)
+    if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != identity['product']:
+        raise ValueError('UI identity model differs from the selected device tree')
     return tree
 
 
@@ -243,24 +262,22 @@ def main():
     if len(apple_product.get('product-id', b'')) != 20:
         raise ValueError('Target Apple device tree requires its native product-id')
     product['product-id'] = apple_product['product-id']
-    for key in ('product-name', 'product-description', 'artwork-device-idiom', 'artwork-device-subtype',
-                'artwork-scale-factor', 'artwork-display-gamut', 'compatible-device-fallback', 'thin-bezel'):
-        if key in apple_product:
-            product[key] = apple_product[key]
     identity_profile = profile['ui_identity']
+    identity_tree = ui_identity_adt(identity_profile, out)
+    identity_product = next(node[0] for node in identity_tree[1] if node[0]['name'] == b'product\0')
+    identity_keys = ('product-name', 'product-description', 'artwork-device-idiom',
+                     'artwork-device-subtype', 'artwork-scale-factor', 'artwork-display-gamut',
+                     'compatible-device-fallback', 'thin-bezel', 'large-format-phone',
+                     'display-corner-radius', 'island-notch-location', 'chrome-identifier',
+                     'oled-display', 'udid-version')
+    for key in identity_keys:
+        product.pop(key, None)
+        if key in identity_product:
+            product[key] = identity_product[key]
     tree[0]['model'] = identity_profile['product'].encode() + b'\0'
     tree[0]['target-type'] = identity_profile['target_type'].encode() + b'\0'
     tree[0]['ui-hardware-model'] = identity_profile['hardware_model'].encode() + b'\0'
-    product.update({'product-name': identity_profile['name'].encode() + b'\0',
-                    'product-description': identity_profile['name'].encode() + b'\0',
-                    'model': identity_profile['product'].encode() + b'\0',
-                    'artwork-device-subtype': struct.pack('<I', identity_profile['artwork_device_subtype']),
-                    'compatible-device-fallback': identity_profile['compatible_device_fallback'].encode() + b'\0',
-                    'large-format-phone': struct.pack('<I', int(identity_profile['large_format_phone'])),
-                    'island-notch-location': struct.pack('<I', identity_profile['island_notch_location']),
-                    'chrome-identifier': identity_profile['chrome_identifier'].encode() + b'\0',
-                    'oled-display': struct.pack('<I', int(identity_profile['oled_display'])),
-                    'udid-version': struct.pack('<I', identity_profile['udid_version'])})
+    product['model'] = identity_profile['product'].encode() + b'\0'
     chosen = next(node for node in tree[1] if node[0]['name'] == b'chosen\0')
     affinities = list(range(0, 0x800, 0x100))
     if args.resident_usb:
@@ -275,11 +292,10 @@ def main():
         chosen[0][key] = apple_chosen[key]
     geometry, layout = display_geometry(), display_layout()
     chosen[0]['display-scale'] = struct.pack('<I', geometry['scale'])
-    chosen[0]['dot-pitch'] = struct.pack('<I', geometry['pixels_per_inch'])
-    chosen[0]['display-physical-size-mm'] = struct.pack('<II', geometry['width_mm'], geometry['height_mm'])
+    chosen[0]['dot-pitch'] = struct.pack('<I', layout['reference_pixels_per_inch'])
+    chosen[0]['marble-display-size'] = struct.pack('<II', *layout['compositor_size'])
+    chosen[0].pop('display-physical-size-mm', None)
     product['artwork-scale-factor'] = struct.pack('<I', geometry['scale'])
-    product['display-corner-radius'] = struct.pack('<II', round(layout['corner_radius_pixels'] /
-                                                layout['native_points_scale'] * 10000), 10000)
     # Capability publishing follows the board hardware; both interfaces are
     # instantiated by the selected WCN6855 and actuator drivers.
     haptics = ({'name': b'haptics\0', 'supports-3rd-party-haptics': struct.pack('<I', 1),

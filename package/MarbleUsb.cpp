@@ -25,9 +25,6 @@ extern "C" char kernel_uuid_string[];
 extern "C" char bootsessionuuid_string[];
 extern "C" void marble_usb_static_init(void) __asm__("__GLOBAL__sub_I_MarbleUsb.cpp");
 extern "C" {volatile uint32_t native_usb_stats[54];}
-#ifdef MARBLE_IOS27
-extern "C" volatile uint32_t marble_display_stage;
-#endif
 namespace {
 constexpr uint64_t kCore=0xa600000,kAppleWindow=kCore+0xc000,kSmmu=0x15000000;
 constexpr uint32_t kIrq=165,kSid=0;
@@ -70,6 +67,11 @@ void vbusOverride(bool on){
     barrier();
     native_usb_stats[10]=*hs;
 }
+bool boardClocks();
+void resetCore();
+void resetPhy(bool sleepable = false);
+void initializePhy();
+bool resumePhyClock();
 // This lock protects the USB stream transaction; other drivers retain their
 // stream entries. Existing firmware USB entries are saved for resident return.
 
@@ -256,21 +258,49 @@ public:
 };
 OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
 
-#ifdef MARBLE_IOS27
 #include "ios27-runtime/UsbXdciLayout.h"
-#else
-constexpr unsigned kXdciMap = 0x238, kXdciRegisters = 0x240;
-constexpr unsigned kXdciPeriodic = 0x37c, kXdciParameters = 0x2418;
-#endif
 
 class QcomDwc3Xdci : public AppleUSBXDCI {
     OSDeclareDefaultStructors(QcomDwc3Xdci)
     uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + kXdciRegisters))[offset / 4];}
     void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + kXdciRegisters))[offset / 4] = value; barrier();}
+    // AppleUSBXDCI serializes power and reset calls on its command gate.
+    bool recoveryUsed = false;
+    void wakePipes() {
+        constexpr uint32_t usb2 = DWC3_GUSB2PHYCFG(0) - 0xc000;
+        constexpr uint32_t usb3 = DWC3_GUSB3PIPECTL(0) - 0xc000;
+        const uint32_t hs = read(usb2), ss = read(usb3);
+        constexpr uint32_t suspend = DWC3_GUSB2PHYCFG_SUSPHY | DWC3_GUSB2PHYCFG_ENBLSLPM;
+        if (hs & suspend) write(usb2, hs & ~suspend);
+        if (ss & DWC3_GUSB3PIPECTL_SUSPHY) write(usb3, ss & ~DWC3_GUSB3PIPECTL_SUSPHY);
+    }
+    IOReturn resetController() {
+        if (gStopping || !gPhyInitialized) return kIOReturnNotReady;
+        // CSFTRST is clocked by the PHY. Clear suspend before the family
+        // asserts it, including when waking without a power-state transition.
+        wakePipes();
+        const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
+        if (result != kIOReturnTimeout || recoveryUsed || gStopping) return result;
+        const uint32_t ctl = read(DWC3_DCTL - 0xc000);
+        if ((ctl & (DWC3_DCTL_RUN_STOP | DWC3_DCTL_CSFTRST)) != DWC3_DCTL_CSFTRST) return result;
+
+        // A stuck reset leaves the family retrying goOnBus. Rebuild the
+        // primary block once per fault, preserving its DMA stream and role.
+        recoveryUsed = true;
+        if (!boardClocks() || gStopping) return result;
+        const bool present = (gScratch.va[kHsPhyControl] & kHsVbusOverride) == kHsVbusOverride;
+        vbusOverride(false);
+        resetCore();
+        resetPhy(true);
+        if (gStopping) return result;
+        initializePhy();
+        wakePipes();
+        if (gStopping) return result;
+        vbusOverride(present);
+        return AppleUSBXDCI::XDCI_CONTROLLER_RESET();
+    }
 public:
-#ifdef MARBLE_IOS27
 #include "ios27-runtime/UsbXdciMethods.inc"
-#endif
     bool start(IOService *provider) override {
         uint8_t *self = reinterpret_cast<uint8_t *>(this);
         IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
@@ -285,14 +315,17 @@ public:
     bool XDCI_TRANSPORT_ACTIVE() override {return true;}
     IOReturn XDCI_POWER_ON() override {
         native_usb_stats[12] = native_usb_stats[12] + 1;
+        if (gStopping || !gPhyInitialized) return kIOReturnNotReady;
+        if (!resumePhyClock()) return kIOReturnTimeout;
         if (gStopping) return kIOReturnNotReady;
+        wakePipes();
         vbusOverride(true);
         native_usb_stats[15] = read(0x70c);
         return kIOReturnSuccess;
     }
     IOReturn XDCI_POWER_OFF() override {
         native_usb_stats[13] = native_usb_stats[13] + 1;
-        vbusOverride(false);
+        if (!gStopping) vbusOverride(false);
         return kIOReturnSuccess;
     }
     // One event buffer and interrupter; the Linux driver has one as well. The scale and the periodic count are read in the reset.
@@ -301,9 +334,10 @@ public:
         fields[0] = 1; fields[1] = 0; fields[2] = 4; fields[3] = 4;
     }
     IOReturn XDCI_CONTROLLER_RESET() override {
-        const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
+        const IOReturn result = resetController();
         native_usb_stats[14] = (uint32_t)result;
         if (result != kIOReturnSuccess) return result;
+        recoveryUsed = false;
         uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciParameters);
         // dwc3_core_setup_global_control keeps the power down scale the hardware resets to when there is no suspend clock.
         const uint32_t gctl = read(0x110);
@@ -317,16 +351,19 @@ public:
         fields[2] = nump > 16 ? 16 : nump ? nump : 1;
         native_usb_stats[2] = hw0; native_usb_stats[3] = read(0x14c); native_usb_stats[4] = hw7;
         // snps,dis_u2_susphy_quirk, snps,dis_enblslpm_quirk: this board never suspends the eUSB2 PHY clock from the core.
-        write(0x200, read(0x200) & ~(1u << 6 | 1u << 8));
-        write(0x2c0, read(0x2c0) & ~(1u << 17));
+        wakePipes();
         write(0x700, read(0x700) & ~7u);   // High speed
         native_usb_stats[16] = read(0x700); native_usb_stats[17] = read(0x110); native_usb_stats[18] = read(0x200);
         return result;
     }
     // Bandwidth accounting of Apple's fabric: nothing to vote for on this SoC, the SN2 vote covers the peak.
-    // iOS 18 IOUSBDeviceController owns its USB bus state on its command gate.
+    // 24B119 slots 206/207 deliver notifications. The gated handlers can
+    // return without setting a result register, including before configd.
     IOReturn cable(bool connected) {
-        return connected?XDCI_CABLE_CONNECT():XDCI_CABLE_DISCONNECT();
+        if (!getWorkLoop()) return kIOReturnNotReady;
+        if (connected) XDCI_CABLE_CONNECT();
+        else XDCI_CABLE_DISCONNECT();
+        return kIOReturnSuccess;
     }
     uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciPeriodic) != 0;}
     void XDCI_PERIODIC_SET(uint32_t) override {}
@@ -391,7 +428,7 @@ bool powerRails() {
 bool boardClocks() {
     // MiCode marble-s-oss gcc-waipio.c: cape uses the 0x49000 USB block.
     auto *domain=gGcc.va+0x49004/4;
-    *domain=(*domain&~1u)|(1u<<11);barrier();
+    if ((*domain & ((1u<<11)|1u)) != (1u<<11)) { *domain=(*domain&~1u)|(1u<<11);barrier(); }
     if(!waitBits(domain,1u<<31,1u<<31,100))return false;
     native_usb_stats[5]=*domain;
     const uint32_t sources[][2]={{0x49028,0x105},{0x49040,0}};
@@ -404,7 +441,8 @@ bool boardClocks() {
     }
     const unsigned branches[]={0x49088,0x49084,0x49018,0x49024,0x49020,0x9c00c};
     for(unsigned offset:branches) {
-        auto *reg=gGcc.va+offset/4;*reg|=1u;barrier();
+        auto *reg=gGcc.va+offset/4;
+        if (!(*reg & 1u)) { *reg|=1u;barrier(); }
         if(!waitBits(reg,1u<<31,0,100))return false;
     }
     return true;
@@ -492,9 +530,26 @@ void resetCore() {
     *reset&=~1u;barrier();IODelay(100);
     ++native_usb_stats[36];
 }
-void resetPhy() {
+void resetPhy(bool sleepable) {
     auto *reset=gGcc.va+0x22000/4;
-    *reset|=1u;barrier();IODelay(20000);*reset&=~1u;barrier();
+    *reset|=1u;barrier();
+    if (sleepable) IOSleep(20);
+    else IODelay(20000);
+    *reset&=~1u;barrier();
+}
+constexpr uint32_t kUtmiClockSelect = 1u | (1u << 3);
+constexpr uint32_t kUtmiClockDisable = 1u << 8;
+void selectPhyClock() {
+    auto *clock=gScratch.va+0x808/4;
+    *clock|=kUtmiClockDisable;barrier();IODelay(1000);
+    *clock|=kUtmiClockSelect;barrier();IODelay(1000);
+    *clock&=~kUtmiClockDisable;barrier();
+}
+bool resumePhyClock() {
+    if (!boardClocks()) return false;
+    const auto clock = gScratch.va[0x808/4];
+    if ((clock & (kUtmiClockSelect | kUtmiClockDisable)) != kUtmiClockSelect) selectPhyClock();
+    return true;
 }
 void initializePhy() {
     for(const auto &row:kQcomEusb2Init) {
@@ -510,9 +565,7 @@ void initializePhy() {
         gPhy.va[0x64/4]=gPhyCalibration[11];gPhy.va[0x3c/4]=gPhyCalibration[12];barrier();
     }
     native_usb_stats[51]=gPhy.va[0x54/4];native_usb_stats[52]=gPhy.va[0x5c/4];
-    auto *clock=gScratch.va+0x808/4;
-    *clock|=1u<<8;barrier();IODelay(1000);*clock|=1u|(1u<<3);barrier();
-    IODelay(1000);*clock&=~(1u<<8);barrier();
+    selectPhyClock();
 }
 bool hardwareStart() {
     stage(1);
@@ -570,23 +623,6 @@ void cableWorker(void *,wait_result_t) {
     thread_terminate(current_thread());
 }
 void startWorker(void *,wait_result_t) {
-#ifdef MARBLE_IOS27
-    // bsd_autoconf starts the display just after the root device. Wait for
-    // its SMMU setup to finish, independently of userspace and display zoom.
-    // A stalled display must not block the diagnostic transport.
-    for (unsigned i = 0; i < 100 && !gStopping; ++i) {
-        if (__atomic_load_n(&marble_display_stage, __ATOMIC_ACQUIRE) >= 5) break;
-        IOSleep(20);
-    }
-    if (gStopping) { thread_terminate(current_thread()); return; }
-    // The DPU and USB share the apps SMMU. Defer the stream allocation
-    // along with controller publication, before touching the USB hardware.
-    if (!hardwareStart()) {
-        stage(-int(native_usb_stats[0]));
-        thread_terminate(current_thread());
-        return;
-    }
-#endif
     const OSReturn loaded=OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBXDCI");
     native_usb_stats[21]=uint32_t(loaded);
     if(loaded!=kOSReturnSuccess&&loaded!=kOSKextReturnStartStopError){stage(-10);thread_terminate(current_thread());}
@@ -634,9 +670,8 @@ extern "C" void native_marble_usb_start(void) {
     if(__atomic_exchange_n(&started,1,__ATOMIC_ACQ_REL))return;
     gRoleLock=IOLockAlloc();
     if (!gRoleLock) { stage(-1); return; }
-#ifndef MARBLE_IOS27
+    // Establish the USB stream before starting asynchronous controller publication.
     if (!hardwareStart()) { stage(-int(native_usb_stats[0])); return; }
-#endif
     thread_t thread;
     if(kernel_thread_start(startWorker,nullptr,&thread)!=KERN_SUCCESS){stage(-17);return;}
     thread_deallocate(thread);

@@ -102,9 +102,7 @@ struct scan_result {                                                            
   uint32_t version; channel ch; uint16_t noise_known; int16_t noise, snr, rssi; uint16_t beacon_interval, capability; uint8_t bssid[6];
   uint8_t rate_count, unused0; uint32_t rates[15]; uint8_t ssid_length, ssid[32], unused1[3]; uint32_t age_ms; uint8_t flags, unused2;
   uint16_t elements_length; uint8_t elements[1024];
-#ifdef MARBLE_IOS27
   uint8_t reserved[0x8d0 - 0x48c]; uint64_t timestamp_ns; uint8_t tail[0x10];
-#endif
 };
 struct assoc_parameters {
   uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused[2];
@@ -121,13 +119,8 @@ struct assoc_request18 {                                                        
   assoc_parameters network; uint8_t rest[0x384 - 0x8c];
 };
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
-#ifdef MARBLE_IOS27
 #include "ios27-runtime/WifiAssociation.h"
 static_assert(sizeof(scan_result) == 2280 && __builtin_offsetof(scan_result, timestamp_ns) == 0x8d0);
-#else
-static constexpr unsigned kWpa2Personal = 0x10;
-static_assert(sizeof(scan_result) == 1164);
-#endif
 static_assert(__builtin_offsetof(scan_result, ssid_length) == 0x60 && __builtin_offsetof(scan_result, age_ms) == 0x84 &&
               __builtin_offsetof(scan_result, elements) == 0x8c, "scan result layout");
 static_assert(sizeof(assoc_parameters) == 0x7c && __builtin_offsetof(assoc_parameters, key) == 0x3c &&
@@ -194,14 +187,9 @@ void post_link(bool up) {
 }
 
 void post_bssid_changed(const uint8_t *bssid) {
-#ifdef MARBLE_IOS27
   bssid_event27 event{};
   if (bssid) memcpy(event.bssid, bssid, sizeof event.bssid);
   post_event(kEvBssidChanged, &event, sizeof event);
-#else
-  (void)bssid;
-  post_event(kEvBssidChanged, nullptr, 0);
-#endif
 }
 void post_link_down(bool involuntary, int reason) {
   post_link(false);
@@ -210,7 +198,6 @@ void post_link_down(bool involuntary, int reason) {
   post_event(kEvSsidChanged, nullptr, 0); post_bssid_changed(nullptr);
 }
 void post_association_result() {
-#ifdef MARBLE_IOS27
   if (gAssocBytes == sizeof(assoc_request27)) {
     assoc_event27 event{};
     event.result = gAssocResult;
@@ -220,7 +207,6 @@ void post_association_result() {
     post_event(kEvAssocDone, &event, sizeof event);
     return;
   }
-#endif
   if (gAssocBytes == sizeof(assoc_request18)) {
     assoc_event18 event{}; event.attempts[0].result = gAssocResult;
     nw_wifi_status current; nw_wifi_status_get(&current);
@@ -287,9 +273,7 @@ void on_connect_done(int result) {
   post_link(result == NW_RES_OK);
   if (pending) post_association_result();
   if (result == NW_RES_OK) {
-#ifdef MARBLE_IOS27
     if (gKeyed) post_event(kEvRsnHandshakeDone, nullptr, 0);
-#endif
     post_event(kEvSsidChanged, nullptr, 0); post_bssid_changed(snapshot.bssid);
     nw_wifi_status st; nw_wifi_status_get(&st);
     link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = st.signal_dbm; ev.noise = static_cast<uint16_t>(-95); ev.snr = st.signal_dbm > -95 ? st.signal_dbm + 95 : 0;
@@ -450,10 +434,8 @@ void fill_channel(channel &c, uint32_t mhz) {
 void fill_result(scan_result &r, const nw_bss_info &b) {
   memset(&r, 0, sizeof r); r.version = 1; fill_channel(r.ch, b.freq_mhz); r.noise_known = 1; r.noise = -95; r.rssi = b.signal_dbm; r.snr = b.signal_dbm + 95;
   r.beacon_interval = b.beacon_int; r.capability = b.caps; memcpy(r.bssid, b.bssid, 6); r.ssid_length = b.ssid_len; memcpy(r.ssid, b.ssid, 32);
-#ifdef MARBLE_IOS27
   const uint64_t now = wifi_now_ms();
   r.timestamp_ns = (now > b.age_ms ? now - b.age_ms : 0) * 1000000ULL;
-#endif
   r.age_ms = b.age_ms; r.elements_length = b.ie_len > sizeof r.elements ? sizeof r.elements : b.ie_len; memcpy(r.elements, b.ie, r.elements_length);
   r.rate_count = 0;
 }
@@ -479,9 +461,7 @@ int copy_in(const apple80211req &rq, void *dst, size_t size) {
 int copy_association(const apple80211req &rq, assoc_parameters &out) {
   // Select only an observed wire layout, never infer it from credential contents.
   bool modern = rq.req_len == sizeof(assoc_request18);
-#ifdef MARBLE_IOS27
   modern |= rq.req_len == sizeof(assoc_request27);
-#endif
   if (rq.req_len != sizeof(assoc_request) && !modern) {
     log(4, "wifi-net: unsupported association layout: %u bytes", rq.req_len);
     return EINVAL;
@@ -559,13 +539,11 @@ int apple80211(bool set, apple80211req &rq) {
   uint32_t *w = reinterpret_cast<uint32_t *>(out.raw);
   if (set) {
     switch (type) {
-#ifdef MARBLE_IOS27
     case kEventFilter: {
       uint8_t interest[33];
       if (rq.req_len != sizeof interest) return EINVAL;
       return copy_in(rq, interest, sizeof interest);
     }
-#endif
     case kPower: {
       uint32_t in[6];
       if (copy_in(rq, in, sizeof in)) return EFAULT;
@@ -685,16 +663,10 @@ int apple80211(bool set, apple80211req &rq) {
     return answer_value(rq, ps.applied);
   }
   case kCardCaps: {   // a bitmap, bit n in byte n / 8: AES, AES-CCM, power management, short slot and preamble, WPA2, WME, short guard interval at 20 MHz
-#ifdef MARBLE_IOS27
     if (!rq.req_len || rq.req_len > sizeof out.raw) return EINVAL;
     const uint32_t caps = nw_wifi_card_capabilities();
     memcpy(out.raw, &caps, sizeof caps);
     return answer_bytes(rq, out.raw, rq.req_len);
-#else
-    static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
-    for (uint8_t b : has) out.raw[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
-    return answer_bytes(rq, out.raw, 12);
-#endif
   }
   case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);
   case kSsid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);

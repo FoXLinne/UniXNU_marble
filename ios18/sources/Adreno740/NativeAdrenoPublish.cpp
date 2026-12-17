@@ -32,9 +32,6 @@
 
 extern "C" void proc_selfname(char *, int);
 extern "C" int proc_selfpid(void);
-#ifndef MARBLE_IOS18_GPU
-extern "C" void sheng_sched_note_gpu_client_thread(void) __attribute__((weak_import));
-#endif
 extern "C" IOReturn native_marble_gpu_power_activity(bool,uint64_t) __attribute__((weak_import));
 /* Submission callers hold g.lock. Keep the first failures outside the rolling
  * trace so a later snapshot still identifies the rejected IB. */
@@ -563,9 +560,6 @@ OSDefineMetaClassAndStructors(NativeAdrenoGpuPublished,IOService)
  * reports the pager's close (iokit_physical_descriptor_close_notify), the view's reference goes only then, when no map entry, memory
  * entry or copy refers to that VM object any more, and the pages return to the pool. Without that report the pool does not reuse
  * the pages of a grant that had a view unless the board set gpu-pool=2 (NativeAdrenoPool.h). */
-#ifndef MARBLE_IOS18_GPU
-extern "C" kern_return_t iokit_physical_descriptor_close_notify(IOMemoryDescriptor *,void (*)(void *),void *) __attribute__((weak_import));
-#endif
 class NativeAdrenoPoolView : public IOGeneralMemoryDescriptor {
     OSDeclareDefaultStructors(NativeAdrenoPoolView)
     NativeAdrenoPoolGrant *grant_=nullptr;
@@ -591,14 +585,8 @@ NativeAdrenoPoolView *NativeAdrenoPoolView::make(NativeAdrenoPoolGrant *grant)
     if(view) {
         NativeAdrenoPoolRetain(grant);
         /* Before anything can map the view: from here on the reference belongs to the kernel's report, which comes exactly once. */
-#ifndef MARBLE_IOS18_GPU
-        const bool hook=&iokit_physical_descriptor_close_notify!=nullptr;
-        native_adreno_pool_views[4]=hook?1:0;
-        view->tracked_=hook && iokit_physical_descriptor_close_notify(view,NativeAdrenoPoolViewClosed,grant)==KERN_SUCCESS;
-#else
         native_adreno_pool_views[4]=0;
         view->tracked_=false;
-#endif
         NativeAdrenoPoolNoteView(grant,view->tracked_);   /* a client can map the pages from here on */
         view->grant_=grant;
     }
@@ -1210,12 +1198,6 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
         spans=native_adreno_bo_memory[1]-spans;
         if(trace_bo)dispatched=mach_absolute_time();
         unlockTimed(lockWait);
-#ifndef MARBLE_IOS18_GPU
-        if(is_submit &&
-           !status && !connection->kernel_ && !isRenderServer(connection->name_,sizeof(connection->name_)) &&
-           &sheng_sched_note_gpu_client_thread)
-            sheng_sched_note_gpu_client_thread();
-#endif
         const bool taken=offered && !pages.held();
         NativeAdrenoMemory::discardSystem(&pages);
         if(freed.held()) {native_adreno_freed_outside=native_adreno_freed_outside+1;NativeAdrenoMemory::discardSystem(&freed);}

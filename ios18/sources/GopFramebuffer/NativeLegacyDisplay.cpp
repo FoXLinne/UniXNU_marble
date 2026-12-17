@@ -51,6 +51,7 @@ extern "C" bool native_legacy_gpu_offer_token(void *,uint64_t,IOMemoryDescriptor
 // The compositor's swapped surfaces, for a display that fetches them itself: [0] distinct surfaces seen, [1] swaps checked; for the first four, at
 // [2 + 3 * k]: allocation bytes, physical segments, largest segment (KiB). The pages are wired for the count and released.
 extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+static uint64_t nativeCanvasSize;
 // Direct scanout (sheng-dpu-scanout=2): the display's two pipes fetch the compositor's surface through the display bank's window
 // (NativeUfs native_ufs_dpu_map). [0] flips, [1] surfaces mapped, [2] map failures, [3] latches that took over 50 ms, [4] longest latch (us),
 // [5] latch total (us, for the mean), [6] surfaces let go, [7] swaps that fell back to the copy, [8] flips back to the boot memory,
@@ -78,7 +79,9 @@ extern "C" void native_marble_input_swap_cancelled(void) __attribute__((weak_imp
 extern "C" bool native_gop_direct_config(uint32_t *,uint32_t *,uint32_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 extern "C" bool native_gop_direct_scale(uint32_t, uint32_t) __attribute__((weak_import));
 extern "C" bool native_gop_direct_scale_supported(uint32_t, uint32_t) __attribute__((weak_import));
-extern "C" bool native_gop_scanout_is_parked(void) __attribute__((weak_import));
+extern "C" bool native_gop_scanout_is_parked(void);
+extern "C" bool native_gop_direct_begin(void);
+extern "C" void native_gop_direct_end(void);
 extern "C" { volatile uint64_t native_legacy_scaled_latches; }
 static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
 {
@@ -166,14 +169,12 @@ class NativeLegacyDisplay;
 static NativeLegacyDisplay *gDirectDisplay=nullptr;
 extern "C" void native_legacy_direct_snapshot(void);
 extern "C" void native_legacy_direct_resumed(void);
-#ifdef MARBLE_IOS27
 extern "C" {
 extern volatile uint32_t marble_scanout_scaler[5], marble_display_transfers;
 extern volatile uint64_t native_gop_gpu_completions, native_gop_gpu_failures;
 extern unsigned marble_primary_ui_exit_count[2];
 extern volatile uint32_t native_adreno_method_stats[22][4];
 }
-#endif
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
@@ -215,7 +216,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             // Validation precedes prepare(). Only a retained direct slot owns wired pages.
             for(const auto &wired:directSlots)if(wired.surface==surface && wired.memory==memory){physical=wired.physical;break;}
             gpuTraceEvent(GpuTraceDisplay,requestOwner(request),traceId(request),event,uint64_t(uintptr_t(request)),uint64_t(uintptr_t(surface)),physical,
-                          slot,shownSlot,pendingSlot,validatedCount());
+                          slot,shown.slot,armed.slot,validatedCount());
             if(surface && (event==1 || event==4))gpuTraceEvent(GpuTraceDisplaySurface,0,traceId(request),physical,native_legacy_surface_width(surface),
                 native_legacy_surface_height(surface),native_legacy_surface_stride(surface),native_legacy_surface_format(surface),
                 native_legacy_surface_allocation(surface),memory?memory->getLength():0);
@@ -297,18 +298,22 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint64_t latchRequestId=0;
     uint64_t latchStart=0,directClock=0;
     bool latchSlow=false;
-    int shownSlot=-1,pendingSlot=-1;
-    uint32_t shownStride=0;
+    // A zero stride means empty. Slot -1 with a stride is the boot plane.
+    // Addresses, geometry and ownership move together only at CTL completion.
+    struct DirectFrame {
+        int slot = -1;
+        uint32_t stride = 0, width = 0, height = 0;
+        bool valid() const { return stride != 0; }
+    };
+    DirectFrame shown, armed, deferred;
+    unsigned resumeRetries=0;
     // Keep the first successful fence snapshot for this request across pending and busy polls.
     const OriginalLegacySwapRequest *fenceFor=nullptr;
     uint32_t fenceTarget=0;
     uint64_t fenceSince=0;
     bool fenceCaptured=false,fenceSlow=false;
     IOTimerEventSource *fenceTimer=nullptr;
-    bool directOn=false,directBoot=true,directScale=false,deferredDirect=false;
-    uint32_t deferredIova=0,deferredStride=0;
-    struct ScaledSize { uint32_t width, height; };
-    ScaledSize shownSize, pendingSize, deferredSize;
+    bool directOn=false,directScale=false;
     static constexpr uint32_t kCtlFlush=0x15018;
     uint32_t directPipes[8]={0x4000,0x6000},directOffsets[8]={};
     uint32_t directMask=3,directFlush=3,bootIova=0xb8000000U,bootStride=0x2fa0;
@@ -338,25 +343,54 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // visible width) so the picture shows what the panel shows.
     friend void native_legacy_direct_snapshot(void);
     friend void native_legacy_direct_resumed(void);
+    bool submitDirect(DirectFrame frame, const OriginalLegacySwapRequest *request) {
+        if (!native_gop_direct_begin()) {
+            deferred = frame;
+            return true;
+        }
+        const bool ready = !directScale || native_gop_direct_scale(frame.width, frame.height);
+        if (ready) flip(frame.slot < 0 ? bootIova : directSlots[frame.slot].iova, frame.stride);
+        native_gop_direct_end();
+        if (!ready) return false;
+
+        deferred = {};
+        armed = frame;
+        latchRequest = request;
+        latchRequestId = request ? traceId(request) : 0;
+        latchStart = mach_absolute_time();
+        latchSlow = false;
+        if (frame.slot >= 0) {
+            ++native_legacy_direct[0];
+            stat(9);
+        }
+        latchTimer->setTimeoutUS(500);
+        return true;
+    }
     void flushDeferredDirect() {
-        if(!directOn || !deferredDirect)return;
-        if(&native_gop_scanout_is_parked && native_gop_scanout_is_parked())return;
-        deferredDirect=false;
-        if(directScale)native_gop_direct_scale(deferredSize.width,deferredSize.height);
-        flip(deferredIova,deferredStride);
+        if (!directOn || armed.valid() || !deferred.valid()) return;
+        // The family already retired the parked request. Pin its slot until
+        // the resumed flush latches, without completing that request twice.
+        if (!submitDirect(deferred, nullptr)) {
+            if (resumeRetries < 3) {
+                ++resumeRetries;
+                latchTimer->setTimeoutMS(8);
+            } else {
+                ++native_legacy_direct[7];
+            }
+        }
     }
     void snapshot() {
-        if(!directOn || directBoot || shownSlot<0 || !bootMapping || !shownStride)return;
-        IOMemoryDescriptor *source=directSlots[shownSlot].memory;
-        PE_Video video={};uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+        if(!directOn || shown.slot<0 || !bootMapping || !shown.stride)return;
+        IOMemoryDescriptor *source=directSlots[shown.slot].memory;
+        PE_Video video={};uint32_t width=0,height=0;getScanoutDimensions(&width,&height);
         if(!source || PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() || video.v_width!=width || video.v_height!=height)return;
         uint8_t *out=reinterpret_cast<uint8_t *>(bootMapping->getVirtualAddress());
-        if (shownSize.width) {
-            const uint32_t sourceWidth = shownSize.width, sourceHeight = shownSize.height;
+        if (shown.width) {
+            const uint32_t sourceWidth = shown.width, sourceHeight = shown.height;
             uint32_t *row = static_cast<uint32_t *>(IOMallocData(sourceWidth * sizeof(uint32_t)));
             if (!row) return;
             for (uint32_t y = 0; y < height; ++y) {
-                const uint64_t offset = uint64_t(y * sourceHeight / height) * shownStride;
+                const uint64_t offset = uint64_t(y * sourceHeight / height) * shown.stride;
                 if (source->readBytes(offset, row, sourceWidth * sizeof(uint32_t)) != sourceWidth * sizeof(uint32_t)) break;
                 auto *pixels = reinterpret_cast<uint32_t *>(out + uint64_t(y) * video.v_rowBytes);
                 for (uint32_t x = 0; x < width; ++x) pixels[x] = row[x * sourceWidth / width];
@@ -365,10 +399,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             return;
         }
         for(uint32_t y=0;y<height && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
-            if(source->readBytes(uint64_t(y)*shownStride,out+uint64_t(y)*video.v_rowBytes,uint64_t(width)*4)!=uint64_t(width)*4)return;
+            if(source->readBytes(uint64_t(y)*shown.stride,out+uint64_t(y)*video.v_rowBytes,uint64_t(width)*4)!=uint64_t(width)*4)return;
     }
     void flip(uint32_t iova,uint32_t stride) {
-        shownStride=stride;
         for(unsigned i=0;i<8;++i)if(directMask&(1U<<i)) {
             const uint32_t offset=(directOffsets[i]/bootStride)*stride+directOffsets[i]%bootStride;
             mdp[(directPipes[i]+0x14)/4]=iova+offset;
@@ -384,7 +417,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         int pick=-1;
         for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){directSlots[k].used=directClock;return int(k);}
         for(unsigned k=0;k<kDirectSlots;++k) {
-            if(int(k)==shownSlot || int(k)==pendingSlot)continue;
+            if(int(k)==shown.slot || int(k)==armed.slot || int(k)==deferred.slot)continue;
             if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
         }
         if(pick<0)return -1;
@@ -472,49 +505,50 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     void fenceTick() {transferred=false;kickSwapQueue();}
     static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
     void latchTick() {
-        if(pendingSlot<0)return;
-        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&ns);
-        const bool parked=&native_gop_scanout_is_parked && native_gop_scanout_is_parked();
-        const uint32_t pending=parked ? 0 : (mdp[kCtlFlush/4]&directFlush);
-        gpuTraceEvent(GpuTraceDisplayLatch,0,latchRequest?latchRequestId:0,pending,ns,shownSlot,pendingSlot);
-        if(pending) {
-            if(ns>=50000000ull && !latchSlow) {latchSlow=true;native_legacy_direct[3]=native_legacy_direct[3]+1;}
-            latchTimer->setTimeoutUS(latchSlow?8000:500);return;
+        if (!armed.valid()) {
+            flushDeferredDirect();
+            return;
         }
-        if(parked) {
-            deferredDirect=true;
-            deferredIova=directSlots[pendingSlot].iova;
-            deferredStride=shownStride;
-            deferredSize=pendingSize;
-        }
-        const uint32_t us=uint32_t(ns/1000);
-        if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
-        native_legacy_direct[5]=native_legacy_direct[5]+us;
-        shownSlot=pendingSlot;pendingSlot=-1;
-        shownSize=pendingSize;
-        if (shownSize.width) ++native_legacy_scaled_latches;
-        stat(10);
-        const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
-        // The family can recycle a canceled request's address before the
-        // previous hardware flush completes. Match its validation generation.
-        if(request && traceId(request)==latchRequestId) {
-            if(pendingSwapRequest()==request)note(5,shownSlot,request);
-            finishTransfer(request,true);
-        } else {transferred=false;kickSwapQueue();}
-    }
-    // Back to the boot loader's memory (the blank frame and the copy are drawn there).
-    void directToBoot() {
-        if(!directOn || directBoot)return;
-        if(&native_gop_scanout_is_parked && native_gop_scanout_is_parked()) {
-            deferredDirect=true;deferredIova=bootIova;deferredStride=bootStride;deferredSize={};
+        if (native_gop_scanout_is_parked()) {
+            deferred = armed;
         } else {
-            deferredDirect=false;
-            if (directScale) native_gop_direct_scale(0, 0);
-            flip(bootIova,bootStride);
+            uint64_t ns=0;
+            absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&ns);
+            const uint32_t pending=mdp[kCtlFlush/4]&directFlush;
+            gpuTraceEvent(GpuTraceDisplayLatch,0,latchRequestId,pending,ns,shown.slot,armed.slot);
+            if (pending) {
+                if(ns>=50000000ull && !latchSlow) {latchSlow=true;++native_legacy_direct[3];}
+                latchTimer->setTimeoutUS(latchSlow?8000:500);
+                return;
+            }
+            shown = armed;
+            if (shown.slot >= 0) {
+                const uint32_t us=uint32_t(ns/1000);
+                if(us>native_legacy_direct[4])native_legacy_direct[4]=us;
+                native_legacy_direct[5]+=us;
+                if (shown.width) ++native_legacy_scaled_latches;
+                stat(10);
+            }
         }
-        directBoot=true;shownSlot=-1;
-        shownSize={};
-        native_legacy_direct[8]=native_legacy_direct[8]+1;
+        const auto completed = armed;
+        armed = {};
+        const OriginalLegacySwapRequest *request=latchRequest;
+        latchRequest=nullptr;
+        // A canceled request's address may already belong to a new generation.
+        if (request && traceId(request)==latchRequestId) {
+            if (!deferred.valid() && pendingSwapRequest()==request) note(5,completed.slot,request);
+            finishTransfer(request,true);
+        } else if (!gpuRequest) {
+            transferred=false;
+            kickSwapQueue();
+        }
+    }
+    // Blank and resume use the same hardware ownership as a surface flip.
+    bool directToBoot(const OriginalLegacySwapRequest *request=nullptr) {
+        if (!directOn || (shown.slot<0 && deferred.slot<0 && armed.slot<0)) return false;
+        if (!submitDirect({-1,bootStride,0,0},request)) return false;
+        ++native_legacy_direct[8];
+        return armed.valid();
     }
     bool vsyncWanted() const {
         const void *head=nullptr;memcpy(&head,reinterpret_cast<const unsigned char *>(this)+kLegacyVsyncClients,sizeof(head));return head;
@@ -560,9 +594,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
     }
 public:
-#ifdef MARBLE_IOS27
+    void getScanoutDimensions(uint32_t *width, uint32_t *height) const {
+        PE_Video video={};
+        if (PE_current_console(&video)) { *width=0; *height=0; return; }
+        *width=uint32_t(video.v_width); *height=uint32_t(video.v_height);
+    }
     bool serializeProperties(OSSerialize *serializer) const override {
         auto *self = const_cast<NativeLegacyDisplay *>(this);
+        const uint64_t canvas = __atomic_load_n(&nativeCanvasSize, __ATOMIC_ACQUIRE);
+        self->setProperty("NativeCanvasWidth", canvas & UINT32_MAX, 32);
+        self->setProperty("NativeCanvasHeight", canvas >> 32, 32);
+        uint32_t panelWidth=0,panelHeight=0;
+        getScanoutDimensions(&panelWidth,&panelHeight);
+        self->setProperty("NativePanelWidth", panelWidth, 32);
+        self->setProperty("NativePanelHeight", panelHeight, 32);
         const uint32_t size = marble_scanout_scaler[1];
         self->setProperty("NativeScalerWidth", size & 65535u, 32);
         self->setProperty("NativeScalerHeight", size >> 16, 32);
@@ -583,7 +628,6 @@ public:
         self->setProperty("NativeBackboardExits", __atomic_load_n(&marble_primary_ui_exit_count[1], __ATOMIC_ACQUIRE), 32);
         return IOMobileFramebufferLegacy::serializeProperties(serializer);
     }
-#endif
     void gpuCopied(uint64_t tag) {
         struct Args {NativeLegacyDisplay *display;uint64_t tag;} args={this,tag};
         auto action=[](OSObject *,void *a0,void *,void *,void *)->IOReturn {
@@ -608,7 +652,8 @@ public:
     void stop(IOService *provider) override {
         stopVsync();
         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
-        directToBoot();latchRequest=nullptr;pendingSlot=-1;
+        directToBoot();latchRequest=nullptr;armed={};deferred={};
+        if(gDirectDisplay==this)gDirectDisplay=nullptr;
         if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
         directOn=false;
@@ -744,7 +789,7 @@ public:
         if(transferred){stat(2);return;}
         const OriginalLegacySwapRequest *request=pendingSwapRequest();
         if(!request || !isValidated(request)){stat(4);return;}
-        if(pendingSlot>=0){transferred=true;return;}
+        if(armed.valid()){transferred=true;return;}
         // This bounded first-frame transfer preserves the original queue's
         // resource ownership. Separately gated retirement follows the copy;
         // neither path signals a hardware fence, announces a vblank or
@@ -757,7 +802,7 @@ public:
         if(!surface) {
             // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
             PE_Video blank={};
-            uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
+            uint32_t bw=0,bh=0;getScanoutDimensions(&bw,&bh);
             uint64_t blankLength=(uint64_t)bw*bh*4;
             if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
                blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||
@@ -765,7 +810,6 @@ public:
                 native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
             }
             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
-            directToBoot();
             if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
                 bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
                 native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
@@ -777,13 +821,13 @@ public:
             stat(8);note(8,-1,request);
             {const uint32_t colors[4]={0xff000000U,0,0,0};const uint64_t counts[4]={(uint64_t)bw*bh,0,0,0};native_legacy_frame_colors_observed(colors,counts,0);}
             native_legacy_transfer_observed(kIOReturnSuccess,request,blankLength);
-            finishTransfer(request);
+            if (!directToBoot(request)) finishTransfer(request);
             return;
         }
         if(!surface->metaCast("IOSurface"))return;
         IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
         PE_Video video={};
-        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+        uint32_t width=0,height=0;getScanoutDimensions(&width,&height);
         uint32_t sourceRect[4]={};
         memcpy(sourceRect,reinterpret_cast<const unsigned char *>(request)+kRequestRect0,sizeof(sourceRect));
         const uint32_t sourceWidth=sourceRect[2],sourceHeight=sourceRect[3];
@@ -804,44 +848,32 @@ public:
         if(!gpuBypass) {
             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
         }
+        if (primary) __atomic_store_n(&nativeCanvasSize,
+            uint64_t(sourceWidth) | (uint64_t(sourceHeight) << 32), __ATOMIC_RELEASE);
         noteSurface(surface,memory);
         const bool half=nativeHalf(native_legacy_surface_format(surface),native_legacy_surface_planes(surface));
         if(!gpuBypass && fenceTimer && !gpuWrote(request)) {transferred=true;return;}
-        const bool canScanDirect = directOn && !half && !gpuBypass &&
-            (!scaled || (directScale && sourceStride <= UINT16_MAX &&
-                         native_gop_direct_scale_supported(sourceWidth, sourceHeight)));
-        if(canScanDirect && latchRequest)stat(5);
-        if(canScanDirect && !latchRequest) {
+        const bool canScanDirect = directOn && !half && !gpuBypass && sourceStride <= UINT16_MAX &&
+            (!scaled || (directScale && native_gop_direct_scale_supported(sourceWidth, sourceHeight)));
+        if (canScanDirect) {
             const int slot=directSlot(surface,memory);
-            if(slot>=0) {
-                const ScaledSize nextSize=scaled ? ScaledSize{sourceWidth,sourceHeight} : ScaledSize{};
-                if(&native_gop_scanout_is_parked && native_gop_scanout_is_parked()) {
-                    native_legacy_swap_stage(1);
-                    deferredDirect=true;deferredIova=directSlots[slot].iova;
-                    deferredStride=uint32_t(sourceStride);deferredSize=nextSize;
-                    directBoot=false;shownSlot=slot;shownSize=nextSize;shownStride=uint32_t(sourceStride);
-                    shadowValid=false;transferred=true;
-                    native_legacy_direct[0]=native_legacy_direct[0]+1;
-                    stat(9);stat(10);note(4,slot,request);note(5,slot,request);noteFlipDelay(request);
+            if (slot>=0 && submitDirect({slot,uint32_t(sourceStride),scaled?sourceWidth:0,
+                                        scaled?sourceHeight:0},request)) {
+                native_legacy_swap_stage(1);
+                shadowValid=false;
+                transferred=true;
+                if (armed.valid()) {
+                    note(4,slot,request);
+                    noteFlipDelay(request);
+                } else {
+                    // No frame boundary while the timing engine is parked.
                     finishTransfer(request,true);
-                    return;
                 }
-                if(!directScale || native_gop_direct_scale(scaled ? sourceWidth : 0, scaled ? sourceHeight : 0)) {
-                    native_legacy_swap_stage(1);
-                    deferredDirect=false;
-                    flip(directSlots[slot].iova,uint32_t(sourceStride));directBoot=false;
-                    native_legacy_direct[0]=native_legacy_direct[0]+1;
-                    stat(9);note(4,slot,request);noteFlipDelay(request);
-                    shadowValid=false;pendingSlot=slot;
-                    pendingSize=nextSize;
-                    latchRequest=request;latchRequestId=traceId(request);transferred=true;
-                    latchStart=mach_absolute_time();latchSlow=false;latchTimer->setTimeoutUS(500);
-                    return;
-                }
+                return;
             }
-            native_legacy_direct[7]=native_legacy_direct[7]+1;
+            ++native_legacy_direct[7];
         }
-        directToBoot();
+        if (directToBoot()) {transferred=true;return;}
         stat(7);note(7,-1,request);
         const bool offered=!gpuBypass && (&native_legacy_gpu_offer_token?
             native_legacy_gpu_offer_token(this,traceId(request),memory,sourceStride,sourceWidth,sourceHeight,half?halfOfferFormat():NGP_BGRX8888):
@@ -1132,15 +1164,19 @@ public:
         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
                    mapping->getLength()==video.v_rowBytes*video.v_height;
         if(valid) {
-            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
+            uint32_t mode[2]={uint32_t(video.v_width),uint32_t(video.v_height)};
+            OSData *requested=OSDynamicCast(OSData,provider->getProperty("marble-display-size"));
+            if(requested && requested->getLength()==sizeof(mode)) memcpy(mode,requested->getBytesNoCopy(),sizeof(mode));
+            if(!mode[0] || !mode[1] || mode[0]>16384 || mode[1]>16384) { mapping->release(); return false; }
+            installBootDimensions(mode[0],mode[1]);
             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
-            valid=width==video.v_width && height==video.v_height;
+            valid=width==mode[0] && height==mode[1];
             if(valid) {
                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
-                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
+                valid=native_legacy_gop_mapping_observed(this,bootMapping,uint32_t(video.v_width),uint32_t(video.v_height));
 #if defined(NATIVE_LEGACY_DEFAULT_SURFACE) && NATIVE_LEGACY_DEFAULT_SURFACE
                 // The family calls its void slot 316 after startHardware. Our backend supplies the client's default surface.
-                if(valid)valid=installDefaultSurface(width,height);
+                if(valid)valid=installDefaultSurface(uint32_t(video.v_width),uint32_t(video.v_height));
 #endif
             }
         }
@@ -1165,7 +1201,9 @@ extern "C" void native_legacy_direct_resumed(void) {
     NativeLegacyDisplay *display=gDirectDisplay;
     if(!display)return;
     auto resume=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
-        static_cast<NativeLegacyDisplay *>(owner)->flushDeferredDirect();
+        auto *self = static_cast<NativeLegacyDisplay *>(owner);
+        self->resumeRetries=0;
+        self->flushDeferredDirect();
         return kIOReturnSuccess;
     };
     if(IOWorkLoop *loop=display->getWorkLoop())loop->runAction(resume,display);

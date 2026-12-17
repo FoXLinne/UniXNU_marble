@@ -244,11 +244,30 @@ class MarbleBattery : public IOPMPowerSource {
     uint32_t sdpLimit = 0;
     MarbleAdspChannel *channel = nullptr;
 
+    void publishCable() {
+        if (ucsi.status_valid) {
+            native_marble_usb_vbus(ucsi.connected && ucsi.usb && ucsi.partner==kUcsiPartnerDfp);
+            return;
+        }
+        if (!(bm.valid & (1u << BmUsbOnline))) return;
+        if (!bm.value[BmUsbOnline]) {
+            native_marble_usb_vbus(0);
+            return;
+        }
+        // In a GLINK outage, use the reported BC1.2 port type. Power alone
+        // cannot distinguish a host from a dedicated charger.
+        const int port = (bm.valid & (1u << BmUsbAdapter)) ? bm.value[BmUsbAdapter] :
+                         (bm.valid & (1u << BmUsbType)) ? bm.value[BmUsbType] : 0;
+        if (port==1 || port==3) native_marble_usb_vbus(1);
+        else if (port==2) native_marble_usb_vbus(0);
+    }
     void sendUcsi(unsigned bytes) {
-        if(bytes)marble_adsp_send(channel,ucsiOutput,bytes);
-        if(ucsi.polling)ucsiTimer->setTimeoutMS(kUcsiPollMs);
-        else ucsiTimer->cancelTimeout();
-        if(ucsi.status_valid)native_marble_usb_vbus(ucsi.connected&&ucsi.usb&&ucsi.partner==kUcsiPartnerDfp);
+        if (bytes) {
+            const int error=marble_adsp_send(channel,ucsiOutput,bytes);
+            ucsiTimer->setTimeoutMS(error ? kUcsiPollMs : 500);
+        } else if (ucsi.polling) ucsiTimer->setTimeoutMS(kUcsiPollMs);
+        else if (ucsi.state==kUcsiReady || ucsi.state==kUcsiFailed) ucsiTimer->cancelTimeout();
+        publishCable();
         updateChargeSource();
         if(bm.limit_due)pump();
     }
@@ -267,7 +286,11 @@ class MarbleBattery : public IOPMPowerSource {
     }
     static void ucsiAction(OSObject *owner,IOTimerEventSource *) {
         auto *self=OSDynamicCast(MarbleBattery,owner);
-        if(self&&self->wasUp)self->sendUcsi(ucsi_tick(&self->ucsi,self->ucsiOutput));
+        if (self && self->wasUp) {
+            auto &u=self->ucsi;
+            self->sendUcsi(u.polling ? ucsi_tick(&u,self->ucsiOutput)
+                                     : ucsi_reply_timeout(&u,self->ucsiOutput));
+        }
     }
 
     static void dspState(void *context, int up) {
@@ -313,7 +336,6 @@ class MarbleBattery : public IOPMPowerSource {
     }
     void recordRaw() {
         updateChargeSource();
-        if (!ucsi.status_valid && (bm.valid & (1u << BmUsbOnline))) native_marble_usb_vbus(bm.value[BmUsbOnline]);
         const int fields[] = {BmCapacity, BmVoltage, BmCurrent, BmTemperature, BmCharge, BmFull, BmDesign};
         for (unsigned i=0; i<7; ++i) native_battery_raw[i]=(bm.valid >> fields[i]) & 1 ? bm.value[fields[i]] : -999999;
         native_battery_raw[7]=(int32_t)bm.valid;
@@ -480,7 +502,7 @@ class MarbleBattery : public IOPMPowerSource {
                 clock_get_calendar_microtime(&seconds, &microseconds);
                 recordGaugeSample(sample, seconds, microseconds);
             }
-            if(!self->ucsi.status_valid&&(self->bm.valid&(1u<<BmUsbOnline)))native_marble_usb_vbus(self->bm.value[BmUsbOnline]);
+            if (!self->ucsi.status_valid) self->publishCable();
             if (result == BmAnswer || result == BmCycleDone || result == BmSampleDone) self->request->cancelTimeout();
             self->handle(result);
         }

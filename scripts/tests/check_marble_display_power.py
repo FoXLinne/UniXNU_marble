@@ -21,7 +21,7 @@ using IOReturn = int;
 constexpr IOReturn kIOReturnSuccess = 0;
 constexpr uint32_t kMin = 4, kMax = 4095, kInitial = 0x133;
 struct OSObject {};
-struct IOTimerEventSource { void setTimeoutMS(unsigned) {} };
+struct IOTimerEventSource { unsigned scheduled=0; void setTimeoutMS(unsigned) { ++scheduled; } };
 static volatile uint32_t marble_backlight_stats[8];
 static std::vector<unsigned> power, brightness, levels, notifications;
 static int failPower = 0;
@@ -88,6 +88,35 @@ int main() {
     request(backlight, 650);
     assert(power.size() == powerChanges + 1 && power.back() == 1);
     assert(brightness.back() == 650 && levels.back() == 650);
+
+    systemPower(backlight, false);
+    timer.scheduled = 0;
+    failPower = -1;
+    assert(MarbleBacklight::setSystemPower(&backlight, &backlight, nullptr, nullptr, nullptr) == -1);
+    assert(timer.scheduled == 1 && backlight.asleep);
+    failPower = 0;
+    MarbleBacklight::update(&backlight, nullptr);
+    assert(!backlight.asleep && levels.back() == 650 && timer.scheduled == 1);
+
+    request(backlight, 0, true);
+    failPower = -1;
+    timer.scheduled = 0;
+    request(backlight, 750);
+    MarbleBacklight::update(&backlight, nullptr);
+    MarbleBacklight::update(&backlight, nullptr);
+    assert(timer.scheduled == 2 && backlight.asleep);
+    failPower = 0;
+    request(backlight, 800);
+    assert(!backlight.asleep && levels.back() == 800);
+
+    request(backlight, 0, true);
+    failPower = -1;
+    request(backlight, 850);
+    const auto attempts = power.size();
+    failPower = 0;
+    request(backlight, 0, true);
+    MarbleBacklight::update(&backlight, nullptr);
+    assert(backlight.asleep && power.size() == attempts);
 
     for (const uint32_t ownership : {0x0du, 0xfdu, 0xffu}) {
         MarbleCpuIdlePolicy cpu;

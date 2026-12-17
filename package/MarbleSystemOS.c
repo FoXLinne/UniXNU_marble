@@ -58,7 +58,6 @@ void native_marble_ui_exit(proc_t, const char *, uint32_t, uint64_t, const char 
 static void captureAbortReason(char *out, size_t capacity, user_addr_t image_info,
     uint64_t image_info_size, uint64_t cache_slide)
 {
-#ifdef MARBLE_IOS18_GPU
     /* 22H384 shared cache: Foundation, CoreFoundation, Swift, libc++abi and libc __crash_info v5.
      * swift/Runtime/Debug.h defines message and message2. Read the recorded
      * strings at exit instead of faulting process memory through a heap scan. */
@@ -94,9 +93,6 @@ static void captureAbortReason(char *out, size_t capacity, user_addr_t image_inf
             strlcat(out, message, capacity);
         }
     }
-#else
-    (void)out; (void)capacity; (void)image_info; (void)image_info_size; (void)cache_slide;
-#endif
 }
 
 void native_marble_ui_exit(proc_t process, const char *name, uint32_t reason_namespace,

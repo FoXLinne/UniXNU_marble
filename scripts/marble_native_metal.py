@@ -20,7 +20,9 @@ NM_REPO = WORK / 'upstream/NativeMetal'
 UNIXNU_SOURCE = DEVICE / 'ios18/source'
 OUT_ROOT = ROOT_WS / 'outputs/UniXNU_marble/ios18-port/native-metal'
 MESA_SRC = OUT_ROOT / 'mesa-85fda3b3'
-MESA_BLD = OUT_ROOT / 'mesa-native-ios18'
+MESA_BLD = ROOT_WS / 'outputs/UniXNU_marble/ios27_24B119/os27/mesa-native'
+DEPLOYMENT_TARGET = '27.2'
+IOS_TARGET = 'arm64e-apple-ios' + DEPLOYMENT_TARGET
 LLVM_OBJCOPY = Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy')
 
 PM4_SOURCES = (
@@ -77,10 +79,10 @@ def run(cmd, **kwargs):
 
 
 def build_rust_ffi(out_dir: Path, features=()) -> Path:
-    cargo_target = OUT_ROOT / 'cargo-target'
+    cargo_target = out_dir / 'cargo-target'
     env = os.environ.copy()
     env['RUSTC_BOOTSTRAP'] = '1'
-    env['IPHONEOS_DEPLOYMENT_TARGET'] = '18.0'
+    env['IPHONEOS_DEPLOYMENT_TARGET'] = DEPLOYMENT_TARGET
     env['CARGO_TARGET_DIR'] = str(cargo_target)
     env['PATH'] = str(Path.home() / '.cargo/bin') + os.pathsep + env['PATH']
     sysroot = subprocess.check_output(
@@ -113,7 +115,7 @@ def compile_cpp_objects(out_dir: Path, sdk: str, display=None) -> list[Path]:
     obj_dir = out_dir / 'obj'
     obj_dir.mkdir(parents=True, exist_ok=True)
     common = [
-        'xcrun', 'clang++', '-target', 'arm64e-apple-ios18.0', '-isysroot', sdk,
+        'xcrun', 'clang++', '-target', IOS_TARGET, '-isysroot', sdk,
         '-std=c++20', '-O2', '-g', '-fstack-protector-strong',
         '-Wall', '-Wextra', '-Wno-missing-field-initializers', '-Wno-unused-parameter',
         '-Wno-deprecated-declarations',
@@ -151,7 +153,7 @@ def compile_cpp_objects(out_dir: Path, sdk: str, display=None) -> list[Path]:
     # RustPacBoundary.c
     boundary_obj = obj_dir / 'RustPacBoundary.o'
     tasks.append(([
-        'xcrun', 'clang', '-target', 'arm64e-apple-ios18.0', '-isysroot', sdk,
+        'xcrun', 'clang', '-target', IOS_TARGET, '-isysroot', sdk,
         '-std=c11', '-O2', '-g', '-fstack-protector-strong',
         '-c', objc_dir / 'RustPacBoundary.c', '-o', boundary_obj,
     ], boundary_obj))
@@ -263,7 +265,7 @@ def build_plugin(out_dir, features=(), display=None):
             raise RuntimeError(f'Missing Mesa compiler archive: {lib}')
 
     run([
-        'xcrun', 'clang++', '-target', 'arm64e-apple-ios18.0', '-isysroot', sdk,
+        'xcrun', 'clang++', '-target', IOS_TARGET, '-isysroot', sdk,
         '-bundle', '-O2',
         *objs, pac_ffi, *mesa_libs,
         *(['-Wl,-U,_NBWaitInFlight', '-Wl,-U,_NBTraceSwap'] if display else []),

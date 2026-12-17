@@ -16,7 +16,6 @@ PKG = DEVICE/'package'
 SRC = DEVICE/'ios18/sources'
 IRIS = SRC/'QcomIris'
 LINUX = IRIS/'deps/linux/drivers/media/platform/qcom/iris'
-CACHE = ROOT.parent/'ios18-port/power-v62-ios18/build'
 BOOT = ROOT/'marble-boot/obj'
 STORAGE = ROOT/'marble-storage/obj'
 LATE = {'MarbleBattery', 'MarbleBootWatchdog', 'MarbleUsb', 'NativeHomeInput',
@@ -41,7 +40,9 @@ def board_sources():
             source = PKG/'MarbleCpuSleep.c'
         if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')):
             continue
-        if group.startswith('ios27-') or old.stem in ('MarbleSurfaceClock', 'MarbleSystemOS', 'MarbleUiPolicy'):
+        if old.stem == 'MarbleUiPolicy27':
+            source = PKG/'ios27-runtime/MarbleUiPolicy27.c'
+        elif group.startswith('ios27-') or old.stem in ('MarbleSurfaceClock', 'MarbleSystemOS', 'MarbleUiPolicy'):
             continue
         yield record, source
     for name in ('MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
@@ -79,7 +80,7 @@ def bindings(family):
 
 def wifi_objects():
     from marble_sources import stage_ios18
-    module = stage_ios18('Ath12kWifi', CACHE/'wifi/Ath12kWifi')
+    module = stage_ios18('Ath12kWifi', OUT/'wifi-source/Ath12kWifi')
     folder = OUT/'wifi'
     with (OUT/'wifi.log').open('w') as log:
         subprocess.run([sys.executable, DEVICE/'scripts/build_marble_wifi.py', module, folder],
@@ -92,12 +93,14 @@ def wifi_objects():
 ABI = ('MarbleSystemOS', 'MarbleUiPolicy', 'MarbleSurfaceClock', 'NativeLegacyDisplayHelpers',
        'NativeLegacyIOAVAdapter', 'MarbleCrashInfo27', 'MarbleExecutableDirectory27',
        'MarbleImage4Monitor27', 'MarblePanic27', 'MarbleStorageCapacity27', 'MarbleTrustQuery27',
-       'MarbleUiPolicy27', 'MarbleVfsPolicy27', 'MarbleQemuData27')
+       'MarbleVfsPolicy27', 'MarbleQemuData27')
 BLUETOOTH = ('MarbleBluetooth', 'MarbleBluetoothFirmware', 'qbt_core', 'qbt_linux',
              'qbt_geni', 'qbt_transport', 'btqca')
 
 
-def build():
+def build(root=ROOT/'os27'):
+    global OUT
+    OUT = root/'board-build'
     OUT.mkdir(exist_ok=True, parents=True)
     k.OUT = OUT
     generate(OUT)
@@ -121,7 +124,7 @@ def build():
     for name, source in [('ArmCpu', PKG/'ios27-runtime/ArmCpu27.cpp'), ('ArmDTPlatform', OUT/'ArmDTPlatform.cpp')]:
         archive(name, [k.compile_source(BOOT/'MarbleCpu.command.json', source)])
     from build_ios27_core import build as build_core
-    k.link(('marble-gpu','marble-boot','marble-storage','armcpu','armdt-platform'), build_core())
+    k.link(('marble-gpu','marble-boot','marble-storage','armcpu','armdt-platform'), build_core(root))
 
 
 if __name__ == '__main__':

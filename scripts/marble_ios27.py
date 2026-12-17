@@ -1,5 +1,6 @@
 """Build, verify, boot and inspect marble iOS 27.2 from the local release artifacts."""
 import json
+import hashlib
 from pathlib import Path
 import re
 import struct
@@ -12,15 +13,33 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
-SLOT = OUT / 'apple-frame'
-APPLE_DISPLAY_SLOTS = ('apple-perf', 'apple-queue', 'apple-restart', 'apple-unified')
-APPLE_SLOTS = ('apple-usb', 'apple-console', 'apple-frame', 'apple-handoff', *APPLE_DISPLAY_SLOTS)
-DISPLAY_SIZES = ((1125, 2436), (960, 2079), (1290, 2796), (1179, 2556))
+SLOT = (OUT / 'current').resolve() if (OUT / 'current').is_symlink() else OUT / 'apple-frame'
+APPLE_DISPLAY_SLOTS = ('apple-perf', 'apple-queue', 'apple-restart', 'apple-unified', 'apple-cable', 'apple-input', 'apple-rebuild')
+APPLE_SLOTS = ('apple-usb', 'apple-console', 'apple-frame', 'apple-native', 'apple-handoff', *APPLE_DISPLAY_SLOTS)
+DISPLAY_SIZES = ((1125, 2436), (960, 2079), (1179, 2556))
+
+
+def source_state(repo):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', repo, *args])
+    return dict(commit=git('rev-parse', 'HEAD').decode().strip(),
+                diff_sha256=hashlib.sha256(git('diff', '--binary', 'HEAD')).hexdigest(),
+                untracked={name: digest(repo/name) for name in
+                           git('ls-files', '--others', '--exclude-standard').decode().splitlines()
+                           if (repo/name).is_file()})
 
 
 def candidate(folder=None):
     folder = folder or SLOT
     return json.loads((folder / 'candidate.json').read_text())
+
+
+def accept(report):
+    save(SLOT/'acceptance.json', report)
+    link = OUT/'.current'
+    link.unlink(missing_ok=True)
+    link.symlink_to(SLOT.relative_to(OUT))
+    link.replace(OUT/'current')
 
 
 def policy(report, blobs, cpus, args):
@@ -147,26 +166,29 @@ def check(kernel_identity, timeout=300, started=None):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 message = '等待 Apple USB'
             display = {}
-            if message is None and SLOT.name in APPLE_DISPLAY_SLOTS:
+            if message is None and SLOT.name in (*APPLE_DISPLAY_SLOTS, 'apple-native'):
                 try:
                     display = display_properties(udid, 'usb')
                 except RuntimeError as error:
                     message = str(error)
                 if message is None:
                     # Transfers include solid black frames sent when the panel sleeps.
-                    faults = ('NativeCopyPath', 'NativeGPUCopies', 'NativeGPUFailures',
+                    faults = ('NativeGPUFailures',
                               'NativeManifestErrors', 'NativeMapFailures', 'NativeSwapTimeouts',
                               'NativeSpringBoardExits', 'NativeBackboardExits')
                     progress = ('NativeDirectFlips', 'NativeScaledLatches', 'NativeManifestSubmissions',
                                 'NativeRetirements', 'NativeScalerWidth', 'NativeScalerHeight')
+                    faults += ('NativeCopyPath', 'NativeGPUCopies')
                     if any(display.get(key) for key in faults) or (
                             'NativeBlankFrames' in display and
                             display.get('NativeTransfers') != display['NativeBlankFrames']):
                         raise SystemExit('显示运行异常 ' + str(display))
                     if not all(key in display for key in faults) or not all(display.get(key) for key in progress):
                         message = '等待 DPU 直出、缩放锁存和 GPU 提交'
+                    if (display.get('NativeCanvasWidth'), display.get('NativeCanvasHeight')) != (1179, 2556):
+                        message = '等待 1179×2556 画布'
             if message is None:
-                save(SLOT/'acceptance.json', dict(image_sha256=report['image_sha256'],
+                accept(dict(image_sha256=report['image_sha256'],
                      kernel_uuid=str(identity), cpus=8, usb='Apple', processes=['SpringBoard','backboardd'],
                      display=display))
                 print('Apple USB、八核和界面进程在线', display or '')
@@ -263,7 +285,7 @@ def check(kernel_identity, timeout=300, started=None):
                             save(SLOT/'boot-time.json', dict(image_sha256=report['image_sha256'],
                                                             first_frame_detected_seconds=first_frame))
                         status['driver'] = runtime.get('driver', 'AdrenoMetal')
-                        save(SLOT/'acceptance.json', status)
+                        accept(status)
                         print(json.dumps(status),flush=True)
                         return
                 message = str(status)
@@ -285,19 +307,23 @@ def build():
     from build_ios27_firmware import build as firmware
     from build_ios27_runtime import ADDON, OWNER, assemble
     from ios27_prelink import DEFAULT_NATIVE
+    from marble_native_metal import NM_REPO
+
+    inputs = dict(device=source_state(DEVICE), native_metal=source_state(NM_REPO))
 
     def run(name, *args):
         subprocess.run([sys.executable, DEVICE/'scripts'/name, *args], check=True)
 
-    OUT.mkdir(parents=True, exist_ok=True)
+    work = OUT/'rebuild' if SLOT.name == 'apple-rebuild' else OUT
+    work.mkdir(parents=True, exist_ok=True)
     apple = SLOT.name in APPLE_SLOTS
     board = apple or SLOT.name == 'board-metal'
     aligned = board or SLOT.name == 'aligned-metal'
-    kernel_dir = OUT/'board-build' if board else OUT/'aligned-build' if aligned else OUT
+    kernel_dir = work/'board-build' if board else work/'aligned-build' if aligned else work
     native = kernel_dir/'kernel.native.macho'
     if board:
         from build_ios27_board import build as build_board
-        build_board()
+        build_board(work)
     elif aligned:
         from build_ios27_gpu_kernel import build as build_kernel
         build_kernel()
@@ -311,31 +337,37 @@ def build():
     kernel = kernel_dir/('kernel.release.macho' if use_metal else 'kernel.panic.macho')
     trace = ['--shared-region-trace', '--shared-region-trace-level', '1'] if use_metal and not board else []
     run('prepare_ios27_debug.py','--kernel',fileset,'--output',kernel,*trace)
-    runtime = OUT/'runtime'
+    runtime = work/'runtime'
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
     if not (addon.is_file() and owner.is_file() and (runtime/'report.json').is_file()
             and digest(addon) == ADDON and digest(owner) == OWNER):
         assemble(Path('/Volumes/RaveB24B119.N104OS'),runtime)
     from build_ios27_runtime import adapt_wallpaper
-    adapt_wallpaper(runtime, OUT/'runtime-compat')
-    runtime = OUT/'runtime-compat'
+    adapt_wallpaper(runtime, work/'runtime-compat')
+    runtime = work/'runtime-compat'
     if use_metal:
         from build_ios27_native_metal import build as build_metal
         optimized = aligned or SLOT.name == 'daily-metal'
-        build_metal(OUT, optimized, aligned, board)
-        runtime = OUT/('runtime-aligned' if aligned else 'runtime-fast' if optimized else 'runtime-native')
+        build_metal(work, optimized, aligned, board)
+        runtime = work/('runtime-aligned' if aligned else 'runtime-fast' if optimized else 'runtime-native')
     if board:
         from build_ios27_runtime import board_runtime
-        board_runtime(OUT/'runtime-board-ui', OUT/'runtime-board')
-        runtime = OUT/'runtime-board'
+        board_runtime(work/'runtime-board-ui', work/'runtime-board')
+        runtime = work/'runtime-board'
     addon, owner = runtime/'runtime.gpuaddon', runtime/'owner.trustcache'
-    binaries = firmware(OUT/'efi-board' if board else OUT/'efi-fast' if aligned else OUT/'efi')
+    binaries = firmware(work/'efi-board' if board else work/'efi-fast' if aligned else work/'efi')
+    if inputs != dict(device=source_state(DEVICE), native_metal=source_state(NM_REPO)):
+        raise RuntimeError('构建期间源码发生变化，请重新构建')
     run('pack_ios27.py','--output',SLOT,*([] if apple else ['--resident-usb']),'--retained-sleep',
         *(['--verbose-boot'] if SLOT.name == 'apple-console' else []),
         *([] if aligned or SLOT.name == 'daily-metal' else ['--hold-rootstage']),
-        '--boot-arg','bluetooth=0','--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
+        '--boot-arg','bluetooth=0',
+        '--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
         '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',
         INPUTS/'stage/EFI/UniXNU/Payloads/kernel.macho.adt','--ram-boot-limit','536870912')
+    report = candidate()
+    report['build_sources'] = inputs
+    save(SLOT/'candidate.json', report)
     validate()
 
 

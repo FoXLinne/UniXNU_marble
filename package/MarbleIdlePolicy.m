@@ -86,7 +86,20 @@ static void migrateSeedIdleFlags(void)
     CFPreferencesSynchronize(app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 }
 
+// 24B119 uses the main display's lock-screen manager for a recognized tap.
+// Its tap handler performs the display-state check and starts the normal fade.
+@protocol MarbleLockScreenManager
++ (id)sharedInstanceForMainDisplayIfExists;
+- (void)_wakeScreenForTapToWake;
+@end
+
+@protocol MarbleSpringBoardApplication
++ (id)sharedApplication;
+- (void)_simulateLockButtonPress;
+@end
+
 static IONotificationPortRef sideButtonPort;
+static io_iterator_t sideButtonMatches;
 static io_object_t sideButtonInterest;
 
 static void sideButtonMessage(void *context, io_service_t service, natural_t message, void *argument)
@@ -94,57 +107,51 @@ static void sideButtonMessage(void *context, io_service_t service, natural_t mes
     (void)context;
     (void)service;
     (void)argument;
-    if (message == kMarbleDisplayLockMessage) {
-        // 22H384 SpringBoard handles the press, lock sound and panel transition.
-        Class springBoard = objc_lookUpClass("SpringBoard");
-        SEL shared = sel_registerName("sharedApplication");
-        SEL press = sel_registerName("_simulateLockButtonPress");
-        Method method = class_getInstanceMethod(springBoard, press);
-        if (!class_getClassMethod(springBoard, shared) || !method || method_getNumberOfArguments(method) != 2) return;
-        char result[16] = {};
-        method_getReturnType(method, result, sizeof(result));
-        if (result[0] != 'v') return;
-        id app = ((id (*)(id, SEL))objc_msgSend)((id)springBoard, shared);
-        if ([app respondsToSelector:press]) ((void (*)(id, SEL))objc_msgSend)(app, press);
-        return;
+    if (message == kMarbleDisplayWakeMessage) {
+        Class cls = objc_lookUpClass("SBLockScreenManager");
+        if (![cls respondsToSelector:@selector(sharedInstanceForMainDisplayIfExists)]) return;
+        id manager = [(Class<MarbleLockScreenManager>)cls sharedInstanceForMainDisplayIfExists];
+        if ([manager respondsToSelector:@selector(_wakeScreenForTapToWake)])
+            [(id<MarbleLockScreenManager>)manager _wakeScreenForTapToWake];
+    } else if (message == kMarbleDisplayLockMessage) {
+        Class cls = objc_lookUpClass("SpringBoard");
+        if (![cls respondsToSelector:@selector(sharedApplication)]) return;
+        id app = [(Class<MarbleSpringBoardApplication>)cls sharedApplication];
+        if ([app respondsToSelector:@selector(_simulateLockButtonPress)])
+            [(id<MarbleSpringBoardApplication>)app _simulateLockButtonPress];
     }
-    if (message != kMarbleDisplayWakeMessage) return;
-    Class managerClass = objc_lookUpClass("SBLockScreenManager");
-    SEL shared = sel_registerName("sharedInstanceIfExists");
-    SEL wake = sel_registerName("requestUserAttentionScreenWakeFromSource:reason:");
-    Method method = class_getInstanceMethod(managerClass, wake);
-    if (!class_getClassMethod(managerClass, shared) || !method || method_getNumberOfArguments(method) != 4) return;
-    char type[16] = {};
-    method_getReturnType(method, type, sizeof(type));
-    if (type[0] != 'v') return;
-    method_getArgumentType(method, 2, type, sizeof(type));
-    if (type[0] != 'q' && type[0] != 'Q' && type[0] != 'i' && type[0] != 'I') return;
-    method_getArgumentType(method, 3, type, sizeof(type));
-    if (type[0] != '@') return;
-    id manager = ((id (*)(id, SEL))objc_msgSend)((id)managerClass, shared);
-    // SpringBoard's side button uses source 1 in the lock-screen wake path.
-    // Let the lock screen prepare its normal content and transition.
-    const NSInteger sideButton = 1;
-    if (manager) ((void (*)(id, SEL, NSInteger, NSString *))objc_msgSend)(manager, wake, sideButton,
-        @"Marble side button");
+}
+
+static void sideButtonMatched(void *context, io_iterator_t services)
+{
+    (void)context;
+    io_service_t service;
+    while ((service = IOIteratorNext(services))) {
+        io_object_t interest = IO_OBJECT_NULL;
+        if (IOServiceAddInterestNotification(sideButtonPort, service, kIOGeneralInterest,
+                sideButtonMessage, NULL, &interest) == KERN_SUCCESS) {
+            if (sideButtonInterest) IOObjectRelease(sideButtonInterest);
+            sideButtonInterest = interest;
+        }
+        IOObjectRelease(service);
+    }
 }
 
 static void observeSideButton(void)
 {
-    if (sideButtonInterest) return;
-    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault,
-        IOServiceNameMatching(kMarbleSideButtonServiceName));
-    if (!service) return;
+    if (sideButtonPort) return;
     sideButtonPort = IONotificationPortCreate(kIOMainPortDefault);
-    if (sideButtonPort) {
-        IONotificationPortSetDispatchQueue(sideButtonPort, dispatch_get_main_queue());
-        if (IOServiceAddInterestNotification(sideButtonPort, service, kIOGeneralInterest,
-            sideButtonMessage, NULL, &sideButtonInterest) != KERN_SUCCESS) {
-            IONotificationPortDestroy(sideButtonPort);
-            sideButtonPort = NULL;
-        }
+    if (!sideButtonPort) return;
+    IONotificationPortSetDispatchQueue(sideButtonPort, dispatch_get_main_queue());
+    if (IOServiceAddMatchingNotification(sideButtonPort, kIOFirstMatchNotification,
+            IOServiceNameMatching(kMarbleSideButtonServiceName), sideButtonMatched,
+            NULL, &sideButtonMatches) != KERN_SUCCESS) {
+        IONotificationPortDestroy(sideButtonPort);
+        sideButtonPort = NULL;
+        return;
     }
-    IOObjectRelease(service);
+    // Drain already published services to arm subsequent matching notifications.
+    sideButtonMatched(NULL, sideButtonMatches);
 }
 
 static void installIdlePolicy(void *context)

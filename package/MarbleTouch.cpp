@@ -109,9 +109,13 @@ volatile uint32_t touchInterrupts;
 uint64_t touchPendingIrq;
 volatile uint32_t *touchPin;
 bool touchInterruptDriven;
+constexpr uint32_t touchInterruptId = 32 + 208;
+bool touchPending(volatile uint32_t *pin) {
+    return pin && (pin[3] & 1u);
+}
 void touchInterrupt(void *) {
     auto *pin = touchPin;
-    if (!pin || !(pin[3] & 1)) return;
+    if (!touchPending(pin)) return;
     uint64_t empty=0;
     const uint64_t now=mach_absolute_time();
     __atomic_compare_exchange_n(&touchPendingIrq,&empty,now,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
@@ -264,7 +268,7 @@ struct Touch {
         for (unsigned i = 0; i < 4; ++i) tx[i + 1] = static_cast<uint8_t>(address >> (24 - 8 * i));
         int result = geni_spi_transfer(&spi, tx, rx, bytes + 8, 0);
         if (!result) memcpy(data, rx + 8, bytes);
-        else IOLog("MarbleTouch: SPI read=%d address=%x irq=%x status=%x tx=%x rx=%x\n",
+        else if (!touchResult) IOLog("MarbleTouch: SPI read=%d address=%x irq=%x status=%x tx=%x rx=%x\n",
             result, address, spi.snap_irq, spi.snap_status, spi.snap_txfs, spi.snap_rxfs);
         return result;
     }
@@ -345,7 +349,7 @@ struct Touch {
         touchPin[2] = cfg;
         touchPin[3] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
-        IOReturn status = armcpu_spi_attach(32 + 208, false, touchInterrupt, nullptr, nullptr, nullptr);
+        IOReturn status = armcpu_spi_attach(touchInterruptId, false, touchInterrupt, nullptr, nullptr, nullptr);
         if (!status) {
             touchPin[2] = cfg | 1u;
             __asm__ volatile("dsb sy" ::: "memory");
@@ -402,6 +406,23 @@ struct Touch {
         bool retry = false, contactDown = false;
         uint64_t firstRead=0, firstContactIrq=0;
         uint32_t firstHeaderRetries=0, firstPayloadDrops=0;
+        unsigned retryMS = 0;
+        auto cancelContact = [&] {
+            if (contactDown) native_touch_cancel();
+            contactDown=false;
+            firstRead=firstContactIrq=0;
+            firstHeaderRetries=firstPayloadDrops=0;
+        };
+        auto retryTransfer = [&](int error, unsigned counter) {
+            // GENI has canceled the failed command. Re-read the pending
+            // event from its header without waiting for another falling edge.
+            ++marble_touch_retry_stats[counter];
+            touchResult=error;
+            retry=true;
+            if (retryMS < 32) retryMS = retryMS ? retryMS * 2 : 1;
+            if (retryMS >= 8) cancelContact();
+            IOSleep(retryMS);
+        };
         for (;;) {
             if (touchInterruptDriven && !retry) {
                 assert_wait((event_t)&touchInterrupts, THREAD_UNINT);
@@ -412,6 +433,11 @@ struct Touch {
             }
             touchIrq = read32(reinterpret_cast<void *>(pins.address), 0x5004) & 1;
             if (touchIrq) {
+                if (retryMS) {
+                    cancelContact();
+                    retryMS=0;
+                    touchResult=0;
+                }
                 __atomic_store_n(&touchPendingIrq,0ULL,__ATOMIC_RELEASE);
                 if(!firstContactIrq) {firstRead=0;firstHeaderRetries=firstPayloadDrops=0;}
                 retry = false;
@@ -421,15 +447,26 @@ struct Touch {
             // Match the controller driver's two-contact pre-read; extend for additional contacts.
             if(!firstRead)firstRead=mach_absolute_time();
             result = read(events, frame, 26);
-            if (result) {++marble_touch_retry_stats[2];return result;}
+            if (result) {retryTransfer(result,2);continue;}
             touchEvents++;
             touchHeader = little32(frame);
             if (!checksum(frame, 8)) {
                 touchInvalid++;
                 ++marble_touch_retry_stats[0];++firstHeaderRetries;
-                retry = true;
-                IOSleep(1);
-                continue; // Preserve the pending event while its header is being updated.
+                if (firstHeaderRetries < 5) {
+                    retry = true;
+                    IOSleep(1);
+                    continue; // Preserve a header while the controller updates it.
+                }
+                // A corrupt head can otherwise hold the IRQ low indefinitely.
+                result=acknowledge(events);
+                if (result) {retryTransfer(result,3);continue;}
+                cancelContact();
+                retryMS=0;
+                touchResult=0;
+                retry=false;
+                __atomic_store_n(&touchPendingIrq,0ULL,__ATOMIC_RELEASE);
+                continue;
             }
             retry = false;
             unsigned count = frame[2] & 15;
@@ -438,13 +475,15 @@ struct Touch {
                 firstContactIrq=__atomic_load_n(&touchPendingIrq,__ATOMIC_ACQUIRE);
             if (touchEvent && count > 2) {
                 result = read(events + 26, frame + 26, (count - 2) * 8);
-                if (result) {++marble_touch_retry_stats[2];return result;}
+                if (result) {retryTransfer(result,2);continue;}
             }
             bool valid = touchEvent && (!count || checksum(frame + 8, count * 8 + 2));
             const uint64_t readEnded=mach_absolute_time();
             // Release the controller before entering the HID work loop.
             result = acknowledge(events);
-            if (result) {++marble_touch_retry_stats[3];return result;}
+            if (result) {retryTransfer(result,3);continue;}
+            retryMS=0;
+            touchResult=0;
             __atomic_store_n(&touchPendingIrq,0ULL,__ATOMIC_RELEASE);
             if (valid) {
                 if(count && !contactDown) {
@@ -479,6 +518,10 @@ void worker(void *, wait_result_t) {
     IOLog("MarbleTouch: stopped status=%d\n", result);
     delete touch;
 }
+}
+// Called with secondary CPUs parked, before the IRQ handler clears TLMM.
+extern "C" bool native_marble_touch_wake(uint32_t irq) {
+    return irq == touchInterruptId && touchPending(touchPin);
 }
 extern "C" void native_marble_touch_start(void) {
     static bool started;

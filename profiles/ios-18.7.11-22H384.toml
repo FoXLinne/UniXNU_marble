@@ -43,15 +43,15 @@ root_volume_uuid = "D38FFE6A-C933-4C2C-BDE0-CCCDC3889156"
 kernel_args = ["-v", "serial=0", "keepsyms=1", "debug=0x14e", "msgbuf=1048576"]
 
 [ui_identity]
-product = "iPhone16,2"
-name = "iPhone 15 Pro Max"
-target_type = "D84"
-hardware_model = "D84AP"
+product = "iPhone15,4"
+name = "iPhone 15"
+target_type = "D37"
+hardware_model = "D37AP"
 artwork_device_subtype = 2556
-# Standard 375-point mini screen family; use compact Dynamic Island (2556) metrics instead of 430pt Pro Max (2796).
+# iPhone 15 Dynamic Island display metrics at 393 points and 3x.
 screen_category = 11
-compatible_device_fallback = "iPhone15,3"
-generation = 1602
+compatible_device_fallback = "iPhone15,2"
+generation = 1504
 large_format_phone = false
 island_notch_location = 144
 chrome_identifier = "com.apple.dt.devicekit.chrome.phone8"

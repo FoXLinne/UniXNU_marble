@@ -36,7 +36,7 @@ EFI_STATUS MarbleRootStorage(VOID *TemporaryKernel, UINTN TemporaryKernelBytes);
 VOID MarbleDisplayPrepare(ROOT_STAGE_TABLE *Stage);
 VOID MarbleRtcPrepare(ROOT_STAGE_TABLE *Stage);
 EFI_STATUS MarbleRootUsb(VOID);
-EFI_STATUS MarbleRootUsbPrepare(ROOT_STAGE_TABLE *Stage);
+EFI_STATUS MarbleRootUsbPrepare(ROOT_STAGE_TABLE *Stage, BOOLEAN WaitForHost);
 EFI_STATUS MarbleRootUsbContinue(VOID);
 EFI_STATUS MarbleRootUsbPoll(VOID);
 EFI_STATUS MarbleRootUsbResume(ROOT_STAGE_TABLE *Stage);
@@ -287,7 +287,7 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
       State[0]=0x31434947;State[1]=Awake;
       __asm__ volatile("dc cvac, %0\n\tdsb sy" :: "r"((UINTN)State) : "memory");
     }
-    Status=MarbleRootUsbPrepare(NULL);
+    Status=MarbleRootUsbPrepare(NULL,mRootStage);
     if (EFI_ERROR(Status)) Print(L"RootStage USB: %r\r\n",Status);
     Status=MarbleRootStorage(mTemporaryKernel,mTemporaryKernelBytes);
     if (EFI_ERROR(Status)) { Print(L"UFS boot: %r\r\n",Status); return Status; }
@@ -303,12 +303,16 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     }
     Status=MarbleRootUsbStartResident();
     if (EFI_ERROR(Status)) return BootReturn(Status,10);
-    for (UINTN Tick=0;Tick<500;Tick++) {
-      Status=MarbleRootUsbPoll();
-      if (EFI_ERROR(Status)) break;
-      gBS->Stall(1000);
+    // The resident service owns the event queue after the handoff. Native
+    // transport has already stopped the firmware controller at this point.
+    if (!mResidentUsb) {
+      for (UINTN Tick=0;Tick<500;Tick++) {
+        Status=MarbleRootUsbPoll();
+        if (EFI_ERROR(Status)) break;
+        gBS->Stall(1000);
+      }
+      if (EFI_ERROR(Status)) Print(L"UFS USB handoff: %r\r\n",Status);
     }
-    if (EFI_ERROR(Status)) Print(L"UFS USB handoff: %r\r\n",Status);
   }
   if (mRootStage) {
     Status=mRootStorage ? MarbleRootUsbContinue() : MarbleRootUsb();

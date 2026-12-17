@@ -14,8 +14,5 @@ def prepare_board_sources(out):
     resident = out / 'NativeResident.cpp'
     original_resident = (DEVICE / 'package/NativeResident.cpp').read_text()
     resident_source = original_resident.replace('  native_root_block_export_data();\n', '')
-    delay_start = resident_source.index('  uint64_t start, now, frequency;')
-    delay_end = resident_source.index('  // The resident firmware resumes', delay_start)
-    resident_source = resident_source[:delay_start] + resident_source[delay_end:]
     resident.write_text(resident_source)
     return adsp, resident

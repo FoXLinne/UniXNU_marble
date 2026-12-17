@@ -9,33 +9,11 @@ import shutil
 import struct
 import subprocess
 
-from marble_display_geometry import write_ui_header
+from build_ios27_native_metal import build_phone_ui_dylib
 from marble_native_metal import (DEVICE, NM_REPO, OUT_ROOT, build_plugin, pack_addon,
                                  run, sha, sign_4k, unpack_addon)
 
 BASELINE_ADDON = OUT_ROOT / 'inputs/resources.gpuaddon'
-
-
-def build_phone_ui_dylib(out_dir: Path, bundle: Path, sdk: str, target='ios18') -> Path:
-    ui_dir = out_dir / 'phone-ui'
-    ui_dir.mkdir(parents=True, exist_ok=True)
-    write_ui_header(ui_dir / 'MarbleScreenGeometryProfile.h', target)
-    library = bundle / 'MarblePhoneUI.dylib'
-    run([
-        'xcrun', 'clang', '-target', 'arm64e-apple-ios27.2' if target == 'ios27' else 'arm64e-apple-ios18.0',
-        *(['-DMARBLE_IOS27=1'] if target == 'ios27' else []), '-isysroot', sdk,
-        '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
-        '-I', ui_dir, '-I', DEVICE / 'package',
-        DEVICE / 'package/MarblePhoneUI.m',
-        DEVICE / 'package/MarbleIdlePolicy.m',
-        DEVICE / 'package/MarbleScreenGeometry.m',
-        '-lobjc', '-framework', 'CoreFoundation', '-framework', 'IOKit',
-        '-Wl,-reexport_framework,Foundation',
-        '-install_name', '@loader_path/MarblePhoneUI.dylib',
-        '-compatibility_version', '300.0.0', '-current_version', '300.0.0',
-        '-o', library,
-    ])
-    return library
 
 
 def main():

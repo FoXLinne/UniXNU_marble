@@ -2,7 +2,7 @@
 #if __has_feature(ptrauth_calls)
 #include <IOKit/hid/IOHIDDevice.h>
 #include <ptrauth.h>
-static_assert(sizeof(IOHIDDevice) == 0xd0, "22H384 IOHIDDevice extent");
+static_assert(sizeof(IOHIDDevice) == 0xd0, "24B119 IOHIDDevice extent");
 static constexpr IOHIDReportType kInputReportType = kIOHIDReportTypeInput;
 #else
 #include "OriginalHidDeviceABI.h"
@@ -16,11 +16,9 @@ static constexpr unsigned kInputReportType = 0;
 #include <libkern/c++/OSArray.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceTreeSupport.h>
-#ifdef MARBLE_IOS18_GPU
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include "MarbleDisplayEvents.h"
 #include "MarbleDisplayFeatures.h"
-#endif
 #include <kern/clock.h>
 #include "MarbleButtonReports.h"
 #include "MarbleInputLatency.h"
@@ -29,34 +27,23 @@ extern "C" void native_hid_live_checkpoint(IOService *);
 extern "C" bool native_hid_input_requested(void);
 extern "C" void native_buttons_set_sink(void (*)(void *, uint32_t), void *);
 extern "C" { volatile uint32_t marble_buttons_hid_stats[8]; }
-#ifdef MARBLE_IOS18_GPU
 extern "C" volatile uint32_t marble_backlight_stats[8];
 static bool marbleDisplayIsBlank() {
     return __atomic_load_n(&marble_backlight_stats[0], __ATOMIC_ACQUIRE) == 3 &&
            !__atomic_load_n(&marble_backlight_stats[7], __ATOMIC_ACQUIRE);
 }
-#endif
 
-// The iOS 18 board personality matches Consumer Control. Publish that usage
+// The board personality matches Consumer Control. Publish that usage
 // as the application collection so backboardd classifies the built-in switches
 // by their actual function. Report 2 carries Menu, Power and the volume keys.
 static const uint8_t reportDescriptor[] = {
-#ifdef MARBLE_IOS18_GPU
     0x05,0x0c,0x09,0x01,0xa1,0x01,
-#else
-    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
-    0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,
-    0x75,0x01,0x95,0x08,0x81,0x02,0x75,0x08,0x95,0x01,0x81,0x03,
-    0x19,0x00,0x29,0x65,0x15,0x00,0x25,0x65,0x75,0x08,0x95,0x06,0x81,0x00,
-#endif
     0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
     0x75,0x01,0x95,0x04,0x81,0x02,0x75,0x04,0x95,0x01,0x81,0x03,0xc0,
-#ifdef MARBLE_IOS18_GPU
     0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
     0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,
     0x75,0x01,0x95,0x08,0x81,0x02,0x75,0x08,0x95,0x01,0x81,0x03,
     0x19,0x00,0x29,0x65,0x15,0x00,0x25,0x65,0x75,0x08,0x95,0x06,0x81,0x00,0xc0,
-#endif
 };
 
 static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth) {
@@ -268,67 +255,6 @@ class NativeHomeInput : public IOHIDDevice {
         if (self->timer) self->timer->setTimeoutUS(1);
         IOLockUnlock(self->queueLock);
     }
-#ifdef MARBLE_IOS18_GPU
-    static constexpr uint32_t powerKey = 1u << 1;
-    uint32_t rawButtons = 0;
-    uint64_t wakePressedAt = 0, wakeHoldDeadline = 0;
-    IOTimerEventSource *wakeTimer = nullptr;
-
-    void requestDisplayWake(const char *reason) {
-        if (auto *root = IOService::getPMRootDomain()) root->requestUserActive(this, reason);
-        messageClients(kMarbleDisplayWakeMessage);
-    }
-    IOReturn forwardHeldPower() {
-        const IOReturn result = report(rawButtons, wakePressedAt);
-        if (!result) {
-            wakeHoldDeadline = 0;
-            wakeTimer->cancelTimeout();
-        }
-        return result;
-    }
-    static void wakeHoldExpired(OSObject *owner, IOTimerEventSource *source) {
-        auto *self = static_cast<NativeHomeInput *>(owner);
-        // Process a queued release by its original timestamp before promoting a hold.
-        if (self->flush()) {
-            source->setTimeoutMS(25);
-            return;
-        }
-        if (!self->wakeHoldDeadline) return;
-        if (mach_absolute_time() < self->wakeHoldDeadline) source->wakeAtTime(self->wakeHoldDeadline);
-        else if (self->forwardHeldPower()) source->setTimeoutMS(25);
-    }
-    IOReturn deliverButtons(uint32_t mask, uint64_t timestamp) {
-        const bool pressed = (mask & powerKey) && !(rawButtons & powerKey);
-        const bool blank = marbleDisplayIsBlank();
-        const uint32_t action = marble_display_wake_action(
-            blank, pressed, !(mask & powerKey), mask & ~powerKey,
-            wakeHoldDeadline != 0, wakeHoldDeadline && timestamp >= wakeHoldDeadline);
-        if (action == MARBLE_DISPLAY_WAKE_ARM_HOLD) {
-            uint64_t holdInterval;
-            clock_interval_to_absolutetime_interval(350, kMillisecondScale, &holdInterval);
-            wakePressedAt = timestamp;
-            wakeHoldDeadline = timestamp + holdInterval;
-            rawButtons = mask;
-            wakeTimer->wakeAtTime(wakeHoldDeadline);
-            return kIOReturnSuccess;
-        }
-        if (wakeHoldDeadline && action == MARBLE_DISPLAY_WAKE_FORWARD) {
-            const IOReturn result = forwardHeldPower();
-            if (result) return result;
-        } else if (wakeHoldDeadline && action == MARBLE_DISPLAY_WAKE_DISPLAY) {
-            wakeHoldDeadline = 0;
-            wakeTimer->cancelTimeout();
-            rawButtons = mask;
-            // A short tap from blank belongs to the lock-screen wake path.
-            // Sending its HID release as well can immediately relock it.
-            requestDisplayWake("SideButton");
-            return kIOReturnSuccess;
-        }
-        const IOReturn result = report(mask, timestamp);
-        if (!result) rawButtons = mask;
-        return result;
-    }
-#endif
     IOReturn report(uint32_t mask, uint64_t timestamp) {
         const uint8_t bytes[] = {2, uint8_t(mask)};
         reportBuffer->writeBytes(0, bytes, sizeof(bytes));
@@ -361,14 +287,17 @@ class NativeHomeInput : public IOHIDDevice {
         for (;;) {
             IOLockLock(queueLock);
             MarbleButtonReport *next = reports.head;
+            const bool powerDown = next && next->powerDownSince(reports.delivered);
             IOLockUnlock(queueLock);
             if (!next) return kIOReturnSuccess;
-#ifdef MARBLE_IOS18_GPU
-            IOReturn result = deliverButtons(next->mask, next->timestamp);
-#else
+            // Forward each physical edge once, in order, with its sampling time.
+            // A wake request supplements a successful down report during dark wake.
+            const bool wake = powerDown && marbleDisplayIsBlank();
             IOReturn result = report(next->mask, next->timestamp);
-#endif
             if (result) return result;
+            if (wake) {
+                if (auto *root = IOService::getPMRootDomain()) root->requestUserActive(this, "SideButton");
+            }
             IOLockLock(queueLock);
             reports.completed(); marble_buttons_hid_stats[6] = reports.count;
             IOLockUnlock(queueLock);
@@ -392,10 +321,6 @@ class NativeHomeInput : public IOHIDDevice {
     static IOReturn releaseReports(OSObject *owner, void *, void *, void *, void *) {
         auto *self = static_cast<NativeHomeInput *>(owner);
         self->flush();
-#ifdef MARBLE_IOS18_GPU
-        self->wakeHoldDeadline = 0;
-        if (self->wakeTimer) self->wakeTimer->cancelTimeout();
-#endif
         return self->report(0, mach_absolute_time());
     }
     void discardReports() {
@@ -403,8 +328,10 @@ class NativeHomeInput : public IOHIDDevice {
     }
 
 public:
-#ifdef MARBLE_IOS18_GPU
-    void wakeFromTouch() { requestDisplayWake("TouchTap"); }
+    void wakeFromTouch() {
+        if (auto *root = IOService::getPMRootDomain()) root->requestUserActive(this, "TouchTap");
+        messageClients(kMarbleDisplayWakeMessage);
+    }
     void typeKey(unsigned usage, unsigned modifiers) {
         if (usage < 4 || usage > 0x65 || modifiers > 0xff) return;
         const uint8_t pressed[9] = {1, uint8_t(modifiers), 0, uint8_t(usage)};
@@ -417,7 +344,6 @@ public:
         handleReport(buffer, kInputReportType, 0);
         buffer->release();
     }
-#endif
     IOWorkLoop *getWorkLoop() const override { return inputLoop; }
     OSString *newTransportString() const override { return OSString::withCString("SPMI"); }
     OSString *newProductString() const override { return OSString::withCString("MarbleButtons"); }
@@ -428,9 +354,7 @@ public:
     bool start(IOService *provider) override {
         inputLoop = IOWorkLoop::workLoop();
         queueLock = IOLockAlloc();
-#ifdef MARBLE_IOS18_GPU
         setName(kMarbleSideButtonServiceName);
-#endif
         const uint8_t released[] = {2, 0};
         reportBuffer = IOBufferMemoryDescriptor::withBytes(released, sizeof(released), kIODirectionNone);
         if (!inputLoop || !queueLock || !reportBuffer || !setProperty("Built-In", true) ||
@@ -439,16 +363,6 @@ public:
         if (!timer || inputLoop->addEventSource(timer) != kIOReturnSuccess) {
             OSSafeReleaseNULL(timer); IOHIDDevice::stop(provider); return false;
         }
-#ifdef MARBLE_IOS18_GPU
-        wakeTimer = IOTimerEventSource::timerEventSource(this, wakeHoldExpired);
-        if (!wakeTimer || inputLoop->addEventSource(wakeTimer) != kIOReturnSuccess) {
-            OSSafeReleaseNULL(wakeTimer);
-            inputLoop->removeEventSource(timer);
-            OSSafeReleaseNULL(timer);
-            IOHIDDevice::stop(provider);
-            return false;
-        }
-#endif
         active = true;
         native_buttons_set_sink(buttonsChanged, this);
         native_hid_input_observed(2,0); return true;
@@ -459,12 +373,6 @@ public:
         if (timer) timer->cancelTimeout();
         if (inputLoop && reportBuffer && queueLock) inputLoop->runAction(releaseReports, this);
         if (timer) { inputLoop->removeEventSource(timer); OSSafeReleaseNULL(timer); }
-#ifdef MARBLE_IOS18_GPU
-        if (wakeTimer) {
-            inputLoop->removeEventSource(wakeTimer);
-            OSSafeReleaseNULL(wakeTimer);
-        }
-#endif
         IOHIDDevice::stop(provider);
     }
     void free() override {
@@ -474,15 +382,11 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(NativeHomeInput,IOHIDDevice)
-#ifdef MARBLE_IOS18_GPU
 static NativeHomeInput *homeInput;
 extern "C" IOService *native_hid_input_allocate(void) { return homeInput = new NativeHomeInput; }
 extern "C" void native_hid_type_key(unsigned usage, unsigned modifiers) {
     if (homeInput) homeInput->typeKey(usage, modifiers);
 }
-#else
-extern "C" IOService *native_hid_input_allocate(void) { return new NativeHomeInput; }
-#endif
 
 #define TOUCH_FINGER \
     0x09,0x22,0xa1,0x02,0x09,0x42,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02, \
@@ -499,9 +403,7 @@ static const uint8_t touchDescriptor[] = {
 #undef TOUCH_FINGER
 
 extern "C" { volatile uint64_t native_touch_idle_clears[2]; }
-#ifdef MARBLE_IOS18_GPU
 extern "C" { volatile uint64_t native_touch_wake_requests; }
-#endif
 
 class NativeMarbleTouchInput : public IOHIDDevice {
     OSDeclareDefaultStructors(NativeMarbleTouchInput)
@@ -509,10 +411,8 @@ class NativeMarbleTouchInput : public IOHIDDevice {
     IOTimerEventSource *tapTimer = nullptr;
     bool eventDriverMatched = false;
     uint8_t previous[10][6] = {};
-#ifdef MARBLE_IOS18_GPU
     MarbleBlankTap blankTap = {};
     uint64_t tapDuration = 0;
-#endif
     static void releaseTap(OSObject *owner, IOTimerEventSource *) {
         static_cast<NativeMarbleTouchInput *>(owner)->publish(0, nullptr);
     }
@@ -520,7 +420,6 @@ class NativeMarbleTouchInput : public IOHIDDevice {
         auto *self = static_cast<NativeMarbleTouchInput *>(owner);
         unsigned count = reinterpret_cast<uintptr_t>(countValue);
         auto *points = static_cast<const uint8_t *>(pointsValue);
-#ifdef MARBLE_IOS18_GPU
         if (homeInput && (self->blankTap.tracking || (count && marbleDisplayIsBlank()))) {
             bool priorContact = false;
             for (const auto &finger : self->previous) priorContact |= finger[0] == 3;
@@ -534,9 +433,6 @@ class NativeMarbleTouchInput : public IOHIDDevice {
             }
             if (action != MARBLE_BLANK_TAP_FORWARD) return kIOReturnSuccess;
         }
-#else
-        (void)cancelled;
-#endif
         uint8_t report[62] = {3}, seen[10][6] = {}, next[10][6];
         memcpy(next, self->previous, sizeof(next));
         // Unused transducers must not share the state of contact 0.
@@ -602,9 +498,7 @@ public:
     }
     bool start(IOService *provider) override {
         inputLoop = IOWorkLoop::workLoop();
-#ifdef MARBLE_IOS18_GPU
         clock_interval_to_absolutetime_interval(350, kMillisecondScale, &tapDuration);
-#endif
         IORegistryEntry *chosen=IORegistryEntry::fromPath("/chosen",gIODTPlane);
         if(chosen) {
             const char *keys[]={"canvas-width","canvas-height"};

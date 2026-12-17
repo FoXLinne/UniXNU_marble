@@ -27,6 +27,7 @@ struct QcomUcsi {
     int change_pending, change_read;   /* a connector change seen; its status was read and the change waits for its acknowledge */
     int connected, partner, usb, status_valid;   /* the last GET_CONNECTOR_STATUS */
     uint32_t request_data_object;
+    unsigned missedReplies;
 };
 static inline void ucsi_put32(uint8_t *p, uint32_t v) {p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);}
 static inline uint32_t ucsi_get32(const uint8_t *p) {return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;}
@@ -57,7 +58,9 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
     u->cci = cci;
     if (!u->version) u->version = ucsi_get32(buffer + kUcsiOffVersion) & 0xffffu;
     /* ucsi_notify_common: the busy indicator makes the rest of the CCI bogus; a connector number reports a change. */
-    if (cci & kUcsiCciBusy) {u->polling = u->state != kUcsiReady; return 0;}
+    // A notification can arrive while the PPM is busy. Its change bits
+    // become valid on the next read, even from the idle ready state.
+    if (cci & kUcsiCciBusy) {u->polling = 1; return 0;}
     if (((cci >> 1) & 0x7fu) && !u->change_read && u->state >= kUcsiAskStatus) u->change_pending = 1;
     switch (u->state) {
     case kUcsiFirstRead:
@@ -77,7 +80,12 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         if (cci & kUcsiCciAckComplete) return ucsi_command(u, kUcsiAskStatus, out, kUcsiStatus);
         break;
     case kUcsiAskStatus:
-        if (cci & kUcsiCciError) {u->errors++; return ucsi_command(u, kUcsiAckStatus, out, kUcsiAckCommand);}
+        if ((cci & kUcsiCciError) ||
+            ((cci & kUcsiCciCommandComplete) && ((cci >> 8) & 0xffu) < 4)) {
+            ++u->errors;
+            u->status_valid = 0;
+            return ucsi_command(u, kUcsiAckStatus, out, kUcsiAckCommand);
+        }
         if (cci & kUcsiCciCommandComplete) {
             /* UCSI_CONSTAT: connected bit 19, partner flag USB bit 21, partner type bits 31:29. */
             const uint32_t status = ucsi_get32(buffer + kUcsiOffMessageIn);
@@ -107,6 +115,8 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
         }
         break;
     case kUcsiReady:
+        u->polling = 0;
+        u->polls = 0;
         if (u->change_pending) {u->change_pending = 0; u->change_read = 1; return ucsi_command(u, kUcsiAskStatus, out, kUcsiStatus);}
         return 0;
     default:
@@ -117,20 +127,40 @@ static inline uint32_t ucsi_advance(struct QcomUcsi *u, uint8_t *out, const uint
 }
 /* A message of the USB-C owner. Returns the bytes to send. */
 static inline uint32_t ucsi_receive(struct QcomUcsi *u, const uint8_t *data, uint32_t length, uint8_t *out) {
-    if (length < 12 || ucsi_get32(data) != QCOM_UCSI_OWNER || u->state == kUcsiIdleOff || u->state == kUcsiFailed) return 0;
+    if (length < 12 || ucsi_get32(data) != QCOM_UCSI_OWNER || u->state == kUcsiIdleOff) return 0;
     const uint32_t opcode = ucsi_get32(data + 8);
+    if (u->state == kUcsiFailed) {
+        if (opcode != kUcsiOpNotify) return 0;
+        const uint32_t errors = u->errors;
+        const uint32_t bytes = ucsi_start(u, out);
+        u->errors = errors;
+        return bytes;
+    }
     if (opcode == kUcsiOpNotify) return ucsi_read_request(out);   /* pmic_glink_ucsi_notify: the indication says only to read the CCI */
     if (opcode == kUcsiOpWrite) return ucsi_read_request(out);   /* written: read how the command went */
     if (opcode != kUcsiOpRead || length < 16 + 48) return 0;
     const uint32_t bytes = length - 16;
     if (bytes != 48 && bytes != QCOM_UCSI_V2_BUFFER) return 0;
+    u->missedReplies = 0;
     u->buffer_bytes = bytes;
     return ucsi_advance(u, out, data + 12);
+}
+static inline void ucsi_fail(struct QcomUcsi *u) {
+    ++u->errors;
+    u->state = kUcsiFailed;
+    u->status_valid = 0;
+    u->polling = 0;
+}
+/* Recover a lost GLINK reply by reading CCI, never replay a write. */
+static inline uint32_t ucsi_reply_timeout(struct QcomUcsi *u, uint8_t *out) {
+    if (u->state == kUcsiIdleOff || u->state == kUcsiFailed) return 0;
+    if (++u->missedReplies > 3) {ucsi_fail(u); return 0;}
+    return ucsi_read_request(out);
 }
 /* Every kUcsiPollMs while polling is set. Returns the bytes to send. */
 static inline uint32_t ucsi_tick(struct QcomUcsi *u, uint8_t *out) {
     if (!u->polling) return 0;
-    if (++u->polls > kUcsiPollsPerCommand) {u->state = kUcsiFailed; u->polling = 0; return 0;}
+    if (++u->polls > kUcsiPollsPerCommand) {ucsi_fail(u); return 0;}
     u->polling = 0;
     return ucsi_read_request(out);
 }

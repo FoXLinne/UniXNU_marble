@@ -3,9 +3,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceMemory.h>
-#if MARBLE_IOS27
 #include "ios27-display/SurfaceRegion.h"
-#endif
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSMetaClass.h>
@@ -42,12 +40,10 @@ extern "C" void native_legacy_direct_snapshot(void);
 extern "C" uint64_t native_legacy_surface_width(OSObject *), native_legacy_surface_height(OSObject *);
 extern "C" uint64_t native_legacy_surface_stride(OSObject *), native_legacy_surface_allocation(OSObject *);
 extern "C" uint32_t native_legacy_surface_format(OSObject *), native_legacy_surface_planes(OSObject *);
-#ifdef MARBLE_IOS18_GPU
 extern "C" IOReturn native_marble_panel_set_refresh(uint32_t);
 static unsigned displayRefreshHz;
 
 extern "C" unsigned native_legacy_refresh_hz(void) { return displayRefreshHz; }
-#endif
 
 extern "C" {
 volatile uint32_t marble_display_stage, marble_display_registered, marble_display_clients;
@@ -71,18 +67,6 @@ struct MarbleDisplayTrace { uint32_t event, pid, count; uint64_t values[12]; };
 MarbleDisplayTrace marble_display_trace[256];
 uint32_t marble_display_trace_count;
 
-#ifndef MARBLE_IOS18_GPU
-int native_gpu_trace_enabled(void) { return 1; }
-void native_gpu_trace_record(uint32_t event, uint32_t pid, const uint64_t *values, uint32_t count)
-{
-    unsigned index = __atomic_fetch_add(&marble_display_trace_count, 1U, __ATOMIC_RELAXED) % 256;
-    MarbleDisplayTrace *record = &marble_display_trace[index];
-    record->event = event; record->pid = pid; record->count = count < 12 ? count : 12;
-    for (unsigned i = 0; i < record->count; ++i) record->values[i] = values[i];
-}
-bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
-bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) { return false; }
-#endif
 
 __attribute__((noreturn)) void native_legacy_backend_guard(unsigned slot, void *object, void *caller)
 {
@@ -333,19 +317,17 @@ void native_marble_display_start(void)
     OSArray *ranges = OSArray::withCapacity(2);
     if (!nub || !parent || !memory || !ranges || !nub->init()) panic("MarbleDisplay: provider allocation");
     ranges->setObject(memory);
-#if MARBLE_IOS27
     marble_add_surface_region(ranges);
-#endif
     nub->setDeviceMemory(ranges); nub->setName("NativeGOPFramebuffer");
     ranges->release(); memory->release();
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
     OSData *pitch = chosen ? OSDynamicCast(OSData, chosen->getProperty("dot-pitch")) : nullptr;
     if (pitch && pitch->getLength() == sizeof(uint32_t)) nub->setProperty("dot-pitch", pitch);
+    OSData *size = chosen ? OSDynamicCast(OSData, chosen->getProperty("marble-display-size")) : nullptr;
+    if (size && size->getLength() == 2 * sizeof(uint32_t)) nub->setProperty("marble-display-size", size);
     OSSafeReleaseNULL(chosen);
     if (!nub->attach(parent) || !nub->start(parent)) panic("MarbleDisplay: provider start");
-#if MARBLE_IOS27
     nub->registerService(kIOServiceSynchronous);
-#endif
     IORegistryEntry *armio = IORegistryEntry::fromPath("/arm-io", gIODTPlane);
     const char type[] = "display-subsystem";
     OSData *data = OSData::withBytes(type, sizeof(type));

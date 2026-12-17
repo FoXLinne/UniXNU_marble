@@ -183,7 +183,8 @@ bool ready, failed;
 IOLock *scanoutLock;
 
 // Marble's DT binds the single firmware VIG0 pipe to a QSEED 0x3001 scaler.
-constexpr uint32_t kVig0 = 0x5000;
+constexpr uint32_t kPipeOffsets[8]={0x5000,0x7000,0x9000,0xb000,0x25000,0x27000,0x29000,0x2b000};
+constexpr uint32_t kVig0 = kPipeOffsets[0];
 constexpr uint32_t kQseed = kVig0 + 0xa00;
 constexpr uint32_t kScalerRegisters[] = {
     kVig0 + 0x00, kVig0 + 0x0c,
@@ -268,7 +269,6 @@ bool configure() {
 }
 IOReturn scanoutFlip(uint32_t slot) {
     if (!scanoutMdp || (slot>=MarbleScanoutSlots && slot!=0xffffffffU)) return kIOReturnBadArgument;
-    constexpr uint32_t pipes[8]={0x5000,0x7000,0x9000,0xb000,0x25000,0x27000,0x29000,0x2b000};
     const uint32_t mask=mailbox->pipe_mask, flush=mailbox->flush_mask;
     if (!mask || !flush || (mask&~0xffU)) return kIOReturnBadArgument;
     const uint64_t address=slot==0xffffffffU ? mailbox->base : layout.address+slot*layout.slotBytes;
@@ -288,7 +288,7 @@ IOReturn scanoutFlip(uint32_t slot) {
         return kIOReturnSuccess;
     }
     for (unsigned i=0;i<8;++i) if (mask&(1U<<i))
-        scanoutMdp[(pipes[i]+0x14)/4]=uint32_t(address+marble_scanout_registers[i][2]-mailbox->base);
+        scanoutMdp[(kPipeOffsets[i]+0x14)/4]=uint32_t(address+marble_scanout_registers[i][2]-mailbox->base);
     __asm__ volatile("dsb sy" ::: "memory");
     scanoutMdp[0x16018/4]=flush;
     __asm__ volatile("dsb sy" ::: "memory");
@@ -331,6 +331,10 @@ bool resumeScanout() {
     scanoutMdp[kTimingEngine] = savedTiming;
     __asm__ volatile("dsb sy" ::: "memory");
     savedTiming = 0;
+    return true;
+}
+
+void releaseScanout() {
     __atomic_store_n(&scanoutParked, 0u, __ATOMIC_RELEASE);
     ++marble_scanout_idle_stats[1];
     if (hasDeferredFlip) {
@@ -338,7 +342,6 @@ bool resumeScanout() {
         if (status) ++marble_scanout_idle_stats[3];
         hasDeferredFlip = false;
     }
-    return true;
 }
 
 IOReturn flip(uint32_t slot, uint64_t timeoutNs=100000000) {
@@ -359,6 +362,18 @@ IOReturn flip(uint32_t slot, uint64_t timeoutNs=100000000) {
 }
 extern "C" bool native_gop_scanout_is_parked(void) {
     return __atomic_load_n(&scanoutParked, __ATOMIC_ACQUIRE) != 0;
+}
+// Serialize a short register transaction with the power transition. The
+// panel command path releases this lock before calling the display work loop.
+extern "C" bool native_gop_direct_begin(void) {
+    if (native_gop_scanout_is_parked()) return false;
+    IOLockLock(scanoutLock);
+    if (!native_gop_scanout_is_parked()) return true;
+    IOLockUnlock(scanoutLock);
+    return false;
+}
+extern "C" void native_gop_direct_end(void) {
+    IOLockUnlock(scanoutLock);
 }
 extern "C" bool native_gop_scanout_active(void) {
     if (!ready) return false;
@@ -383,9 +398,14 @@ static IOReturn panelControl(uint32_t operation,uint32_t value) {
         mailbox->reserved[0] = value;
         result = flip(operation, operation == MARBLE_PANEL_REFRESH ? 1000000000 : 500000000);
     }
+    // Keep direct flips deferred through sleep-out and display-on.
+    if (resumed) {
+        if (!result) releaseScanout();
+        else parkScanout();
+    }
     if (!result && panelPower && !value) parkScanout();
     IOLockUnlock(scanoutLock);
-    if (resumed && &native_legacy_direct_resumed) native_legacy_direct_resumed();
+    if (resumed && !result && &native_legacy_direct_resumed) native_legacy_direct_resumed();
     return result;
 }
 extern "C" IOReturn native_marble_panel_set_brightness(uint32_t value) {
@@ -472,9 +492,9 @@ extern "C" bool native_gop_direct_config(uint32_t *pipes,uint32_t *offsets,
     if(!configure())return false;
     startDpu();
     if((native_ufs_dpu_state&0xffff0000U)!=0x80000000U)return false;
-    constexpr uint32_t pipeOffsets[8]={0x4000,0x6000,0x8000,0xa000,0x24000,0x26000,0x28000,0x2a000};
     for(unsigned i=0;i<8;++i) {
-        pipes[i]=pipeOffsets[i];
+        // NativeLegacyDisplay maps MDP starting at 0xae01000.
+        pipes[i]=kPipeOffsets[i]-0x1000;
         offsets[i]=(mailbox->pipe_mask&(1U<<i))?marble_scanout_registers[i][2]-uint32_t(mailbox->base):0;
     }
     *mask=mailbox->pipe_mask;*flush=mailbox->flush_mask;
@@ -487,14 +507,31 @@ extern "C" bool native_gop_direct_config(uint32_t *pipes,uint32_t *offsets,
 extern "C" bool native_gop_direct_scale_supported(uint32_t width, uint32_t height);
 extern "C" bool native_gop_direct_scale(uint32_t width, uint32_t height);
 
+// Panic text is drawn into the firmware plane even when a user surface owns
+// VIG0. Use the saved registers with IRQs masked, without sleeping, allocating
+// or taking the display work loop's lock. A sleeping panel stays quiescent.
+extern "C" void native_marble_panic_display(void) {
+    if (!ready || !scanoutMdp || !mailbox) return;
+    uint32_t active=0;
+    if (!__atomic_compare_exchange_n(&scanoutParked,&active,1u,false,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return;
+    native_gop_direct_scale(0,0);
+    for (unsigned i=0;i<8;++i) if (mailbox->pipe_mask & (1u<<i)) {
+        scanoutMdp[(kPipeOffsets[i]+0x14)/4]=marble_scanout_registers[i][2];
+        scanoutMdp[(kPipeOffsets[i]+0x24)/4]=marble_scanout_registers[i][3];
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    scanoutMdp[0x16018/4]=mailbox->flush_mask;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 bool native_gop_direct_scale_supported(uint32_t width, uint32_t height)
 {
     // The two iOS 18 display zoom modes in profiles/marble-display.toml.
     bool displayMode = (width == 1125 && height == 2436) || (width == 960 && height == 2079);
-#ifdef MARBLE_IOS27
     // 24B119 can select the native or zoomed iPhone16,2 compositor size.
     displayMode |= (width == 1290 && height == 2796) || (width == 1179 && height == 2556);
-#endif
+    displayMode |= (width == 1170 && height == 2598) || (width == 1170 && height == 2532);
     return displayMode && ready && mailbox->pipe_mask == 1 &&
            mailbox->width == 1080 && mailbox->height == 2400 &&
            marble_scanout_registers[0][1] == 0 &&

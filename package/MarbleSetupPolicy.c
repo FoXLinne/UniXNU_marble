@@ -74,12 +74,12 @@ static int writePreference(proc_t process, user_addr_t scratch, const char *name
     return move(process, scratch, temporary, path);
 }
 
-static int refreshDisplayCache(proc_t process, user_addr_t scratch)
+static int refreshDisplayCache(proc_t process, user_addr_t scratch, int force)
 {
     // A change to the emulated device identity may require one migration.
     // Normal boots keep the cache that the system generated for that identity.
     unsigned refresh = 0;
-    if (!PE_parse_boot_argn("marble-refresh-display-cache", &refresh, sizeof(refresh)) || refresh != 1)
+    if (!force && (!PE_parse_boot_argn("marble-refresh-display-cache", &refresh, sizeof(refresh)) || refresh != 1))
         return 0;
     unsigned scale = 0;
     if (!PE_parse_boot_argn("marble-display-scale", &scale, sizeof(scale)) || !scale) return 0;
@@ -102,6 +102,35 @@ static int refreshDisplayCache(proc_t process, user_addr_t scratch)
     return 0;
 }
 
+static int migrateNativeDisplay(proc_t process, user_addr_t scratch)
+{
+    const char *marker = "/private/var/db/marble-display-d37-1179x2556-v2";
+    int error = exists(marker);
+    if (!error) return 0;
+    if (error != ENOENT) return error;
+    // Retire the old forced canvas before the display services read it.
+    const char *preference = "/private/var/mobile/Library/Preferences/com.apple.iokit.IOMobileGraphicsFamily.plist";
+    error = exists(preference);
+    if (!error) error = move(process, scratch, preference,
+        "/private/var/mobile/Library/Preferences/com.apple.iokit.IOMobileGraphicsFamily.plist.marble-before-d37-v1");
+    if (error == ENOENT) error = 0;
+    if (!error) error = refreshDisplayCache(process, scratch, 1);
+    if (error) return error;
+    error = copyout(marker, scratch, strlen(marker) + 1);
+    if (error) return error;
+    struct open_args request = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, .mode = 0600};
+    int32_t result = 0;
+    error = open(process, &request, &result);
+    if (error) return error;
+    int fd = result;
+    struct fsync_args sync = {.fd = fd};
+    error = fsync(process, &sync, &result);
+    struct close_args close_request = {.fd = fd};
+    int close_error = sys_close(process, &close_request, &result);
+    printf("MarbleDisplay: D37 display migration=%d/%d\n", error, close_error);
+    return error ? error : close_error;
+}
+
 static int retireSystemAppRequest(proc_t process, user_addr_t scratch)
 {
     const char *path = "/private/var/preferences/com.apple.demo.SADForceInstall.plist";
@@ -117,7 +146,8 @@ int native_marble_setup_policy(proc_t process, user_addr_t scratch)
 {
     int app_error = retireSystemAppRequest(process, scratch);
     if (app_error) return app_error;
-    int display_error = refreshDisplayCache(process, scratch);
+    int display_error = migrateNativeDisplay(process, scratch);
+    if (!display_error) display_error = refreshDisplayCache(process, scratch, 0);
     if (display_error) return display_error;
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("marble-skip-setup", &enabled, sizeof(enabled)) || enabled != 1) return 0;

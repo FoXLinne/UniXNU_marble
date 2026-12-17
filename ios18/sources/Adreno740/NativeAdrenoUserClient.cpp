@@ -430,18 +430,6 @@ IOReturn NativeAdrenoUserClient::freeBo(const NativeAdrenoAbiBoFree *request)
 /* Which processes told the driver what (the newest 32): pid, foreground priority, background priority, the GPU role then, the time (ms of
  * the submission clock when the board gave one, else 0) and how many times this connection had told it before (0 the runtime's first call
  * at device open, later ones the process's own setGPUPriority:/setBackgroundGPUPriority: through the frontend). */
-#ifdef MARBLE_IOS18_GPU
-#ifndef PRIO_DARWIN_GPU_DENY
-#define PRIO_DARWIN_GPU_DENY 0x1
-#endif
-#ifndef PRIO_DARWIN_GPU_BACKGROUND
-#define PRIO_DARWIN_GPU_BACKGROUND 0x2
-#endif
-#ifndef PRIO_DARWIN_GPU_UTILITY
-#define PRIO_DARWIN_GPU_UTILITY 0x3
-#endif
-static inline int32_t task_get_gpu_role(task_t) { return 0; }
-#endif
 
 extern "C" {volatile uint32_t native_adreno_prio_log[32][6];volatile uint32_t native_adreno_prio_count;}
 extern "C" uint64_t native_adreno_now_us(void) __attribute__((weak));

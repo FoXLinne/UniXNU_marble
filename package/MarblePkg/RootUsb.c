@@ -739,12 +739,15 @@ StartUsb:
   return RestartUsb();
 }
 
-EFI_STATUS MarbleRootUsbPrepare(ROOT_STAGE_TABLE *Stage)
+EFI_STATUS MarbleRootUsbPrepare(ROOT_STAGE_TABLE *Stage, BOOLEAN WaitForHost)
 {
   mStage = Stage;
   EFI_STATUS Status = InitializeUsb();
   if (EFI_ERROR(Status)) return Status;
   mRuntimeUsb = TRUE;
+  // StartEx establishes the PHY tuning used by Apple USB. A normal native
+  // boot has no firmware command to receive and can start UFS immediately.
+  if (mNativeTransport && !WaitForHost) return EFI_SUCCESS;
   // Arm before UFS loading and AP startup. A stalled USB service expires into
   // the bootloader; the host can boot the replacement image without Android.
   if (mResidentService && !mNativeTransport) {

@@ -17,7 +17,6 @@ volatile int marble_addon_install_result;
 boolean_t native_marble_haptics_vnode(vfs_context_t, vnode_t, struct componentname *);
 boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, struct componentname *component)
 {
-#ifdef MARBLE_IOS27
     proc_t process = vfs_context_proc(context);
     if (!process || strcmp(process->p_name, "audiomxd")) return FALSE;
     /* Boot arguments are immutable. Publish the valid bit with the value so
@@ -31,15 +30,6 @@ boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, stru
         __atomic_store_n(&boot_mode, cached, __ATOMIC_RELEASE);
     }
     if ((uint32_t)cached < 2) return FALSE;
-#else
-    uint32_t enabled = 0;
-    PE_parse_boot_argn("marble-haptics", &enabled, sizeof(enabled));
-    proc_t process = vfs_context_proc(context);
-    if (enabled < 2 || !process) return FALSE;
-    char pname[MAXCOMLEN + 1] = {};
-    proc_name(proc_pid(process), pname, sizeof(pname));
-    if (strcmp(pname, "audiomxd")) return FALSE;
-#endif
     char path[MAXPATHLEN];
     int length = sizeof(path);
     if (vn_getpath(vnode, path, &length)) return FALSE;
@@ -52,14 +42,8 @@ boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, stru
     return vnode_vtype(vnode) == VCHR &&
         (!strcmp(path, "/dev/marble-haptics") || !strcmp(path, "/dev/marble-speaker"));
 }
-#ifdef MARBLE_IOS27
 #include "ios27-display/AddonPaths.h"
 extern volatile int native_bindfs_boot_mount;
-#else
-#define MARBLE_TIMING_MODEL "N841"
-#define MARBLE_WALLPAPER_SIZE "375w-812h"
-volatile int native_bindfs_boot_mount;
-#endif
 volatile int native_gpu_addon_stage = 0;
 volatile int native_gpu_addon_status = -1;
 volatile int native_gpu_addon2_stage = 0;
@@ -381,9 +365,6 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     const int install_error = native_gpu_addon_error ? native_gpu_addon_error :
         native_gpu_addon_files < 1 ? ENOENT : 0;
     __atomic_store_n(&marble_addon_install_result, install_error ? -install_error : 1, __ATOMIC_RELEASE);
-#ifndef MARBLE_IOS27
-    native_marble_bluetooth_addon_ready();
-#endif
     if (install_error) return install_error;
     static const char source[] = "/private/var/ngpu/addons";
     static const char target[] = "/System/Library/Extensions";
@@ -409,10 +390,9 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     native_gpu_addon_mount(process, scratch, 0x400, timing_source, sizeof(timing_source),
         timing_target, sizeof(timing_target),
         "/System/Library/EventTimingProfiles/" MARBLE_TIMING_MODEL ".Default.plist",
-        "/System/Library/EventTimingProfiles/D84.Default.plist",
+        "/System/Library/EventTimingProfiles/" MARBLE_UI_MODEL ".Default.plist",
         &native_gpu_addon3_stage, &native_gpu_addon3_status);
     printf("MarbleMetal: event timing mount=%d/%d\n", native_gpu_addon3_stage, native_gpu_addon3_status);
-#ifdef MARBLE_IOS27
     uint32_t bluetooth = 0;
     PE_parse_boot_argn("bluetooth", &bluetooth, sizeof(bluetooth));
     if (bluetooth == 1) {
@@ -430,7 +410,6 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             marble_bluetooth_overlay_stage[1], marble_bluetooth_overlay_status[1]);
         if (marble_bluetooth_overlay_status[1]) return marble_bluetooth_overlay_status[1];
     }
-#endif
     uint32_t appsync = 0;
     PE_parse_boot_argn("appsync", &appsync, sizeof(appsync));
     if (appsync == 1) {
@@ -493,7 +472,7 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
         native_gpu_addon_mount(process, scratch, 0x400, tunings, sizeof(tunings),
             "/Library/Audio/Tunings", sizeof("/Library/Audio/Tunings"),
             "/Library/Audio/Tunings/" MARBLE_TIMING_MODEL "/Haptics/hapticengineconfig.plist",
-            "/Library/Audio/Tunings/D84/Haptics/hapticengineconfig.plist",
+            "/Library/Audio/Tunings/" MARBLE_UI_MODEL "/Haptics/hapticengineconfig.plist",
             &marble_haptics_overlay_stage[1], &marble_haptics_overlay_status[1]);
         printf("MarbleHaptics: HAL overlay=%d/%d tunings=%d/%d\n",
             marble_haptics_overlay_stage[0], marble_haptics_overlay_status[0],

@@ -1,17 +1,36 @@
 """Build the 24B119 NativeMetal runtime with the original phone resources."""
 import hashlib
+from pathlib import Path
 import shutil
 import struct
 import subprocess
 
-from marble_native_metal import NM_REPO, build_plugin, pack_addon, sign_4k, unpack_addon
+from marble_native_metal import IOS_TARGET, NM_REPO, build_plugin, pack_addon, sign_4k, unpack_addon
 from build_ios27_runtime import OWNER
 from ios27_target import DEVICE, DEFAULT_OUTPUT, digest, save
 
-BASE = 'ffb9f638ecdfdccae757dea11058839d52d9587eb4d3cdd021eaf4f0b00b406b'
+BASE = '5af47fa3dbcdd2c5f5d0908154da47675b2fc6a25f9c1e95771229440b61d73e'
 RETIRED = {bytes.fromhex(h) for h in ('c81fb9e77d4749e841bf06d21287f0434eac102d',
                                       '85d78ba4451f7e05c0ed4f548ef9d783aaff9697')}
 PREFIX = 'addons/NativeAdrenoMetal.bundle/'
+
+
+def build_phone_ui_dylib(out_dir: Path, bundle: Path, sdk: str) -> Path:
+    library = bundle / 'MarblePhoneUI.dylib'
+    subprocess.run([
+        'xcrun', 'clang', '-target', IOS_TARGET,
+        '-isysroot', sdk,
+        '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
+        '-I', DEVICE / 'package',
+        DEVICE / 'package/MarblePhoneUI.m',
+        DEVICE / 'package/MarbleIdlePolicy.m',
+        '-lobjc', '-framework', 'CoreFoundation', '-framework', 'IOKit',
+        '-Wl,-reexport_framework,Foundation',
+        '-install_name', '@loader_path/MarblePhoneUI.dylib',
+        '-compatibility_version', '300.0.0', '-current_version', '300.0.0',
+        '-o', library,
+    ], check=True)
+    return library
 
 
 def replace_driver(cache, cdhash, ui_hash=None):
@@ -52,9 +71,8 @@ def assemble(source, output, bundle, seed=None, abi="task-map-abi", board=False)
         info['seed_sha256'] = digest(seed)
     ui_hash = None
     if board:
-        from build_ios18_native_metal import build_phone_ui_dylib
         sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-        ui = build_phone_ui_dylib(output, bundle, sdk, 'ios27')
+        ui = build_phone_ui_dylib(output, bundle, sdk)
         subprocess.run(['xcrun', 'install_name_tool', '-change',
                         '/System/Library/Frameworks/Foundation.framework/Foundation',
                         '@loader_path/MarblePhoneUI.dylib', bundle/'NativeAdrenoMetal'], check=True)

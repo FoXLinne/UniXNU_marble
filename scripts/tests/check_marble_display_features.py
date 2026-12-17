@@ -9,6 +9,7 @@ harness = r"""
 #include <cassert>
 #include <cstdint>
 #include "MarbleDisplayFeatures.h"
+#include "MarbleButtonReports.h"
 
 int main() {
     MarbleDisplayFeatureState marble = marble_display_feature_state(1, 1, 0, 1, 0, 0);
@@ -29,11 +30,16 @@ int main() {
             MARBLE_DISPLAY_FEATURE_NIGHT_SHIFT |
             MARBLE_DISPLAY_FEATURE_TRUE_TONE));
 
-    assert(marble_display_wake_action(1, 1, 0, 0, 0, 0) == MARBLE_DISPLAY_WAKE_ARM_HOLD);
-    assert(marble_display_wake_action(1, 0, 1, 0, 1, 0) == MARBLE_DISPLAY_WAKE_DISPLAY);
-    assert(marble_display_wake_action(1, 0, 1, 0, 1, 1) == MARBLE_DISPLAY_WAKE_FORWARD);
-    assert(marble_display_wake_action(1, 0, 1, 1, 1, 0) == MARBLE_DISPLAY_WAKE_FORWARD);
-    assert(marble_display_wake_action(1, 0, 1, 1, 1, 1) == MARBLE_DISPLAY_WAKE_FORWARD);
+    MarbleButtonReports keys;
+    MarbleButtonReport down{nullptr, 100, 2}, up{nullptr, 180, 0};
+    MarbleButtonReport volume{nullptr, 200, 4}, combo{nullptr, 210, 6}, held{nullptr, 640, 2};
+    assert(keys.append(&down) && keys.head == &down && down.powerDownSince(keys.delivered));
+    assert(keys.append(&up) && keys.completed() == &down && keys.head == &up);
+    assert(!up.powerDownSince(keys.delivered) && keys.completed() == &up);
+    assert(keys.append(&volume) && !volume.powerDownSince(keys.delivered));
+    assert(keys.completed() == &volume && keys.append(&combo) && combo.powerDownSince(keys.delivered));
+    assert(keys.completed() == &combo && keys.append(&held) && !held.powerDownSince(keys.delivered));
+    assert(keys.completed() == &held && keys.count == 0);
 
     MarbleBlankTap tap = {};
     assert(marble_blank_tap_update(&tap, 0, 0, 1, 990, 1100, 100, 350, 0) == MARBLE_BLANK_TAP_FORWARD);

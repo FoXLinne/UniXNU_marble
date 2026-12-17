@@ -21,7 +21,9 @@ def resolve(name, source, check_only):
     if not directory.exists():
         if check_only:
             raise SystemExit(f"missing source: {directory}")
-        subprocess.run(["git", "clone", "--depth", "1", "--branch", source["ref"],
+        # A release branch can advance between two builds. Request the exact
+        # revision that the source manifest and sparse paths describe.
+        subprocess.run(["git", "clone", "--depth", "1", "--revision", source["commit"],
                         "--filter=blob:none", "--sparse", source["url"], str(directory)], check=True)
     revision = git(directory, "rev-parse", "HEAD")
     if revision != source["commit"]:

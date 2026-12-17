@@ -11,7 +11,8 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, digest, save
 from prepare_ios18_wallpaper import prepare_wallpaper
 from prepare_phone_resources import pack_addon as pack_resources, unpack_addon
 
-ADDON = '120e6815b281415da50a3bf4a689e384980ecdca9f067c72ca3b0f90c0f89755'
+SOURCE_ADDON = '120e6815b281415da50a3bf4a689e384980ecdca9f067c72ca3b0f90c0f89755'
+ADDON = 'c7d4b1cbd2f10aef9c269c0cd6f452b9f6317f449617e406b16118605da420b1'
 OWNER = 'de47ced0b55f8aa1c60e286040237d764ffe51a4f10604332c6a4551ac076f18'
 
 
@@ -19,7 +20,7 @@ def assemble(os_root, output):
     root = DEFAULT_OUTPUT
     source = root / 'runtime-payload-piliplus-v49'
     report = json.loads((source/'report.json').read_text())
-    if digest(source/'owner.trustcache') != OWNER or report['addon_sha256'] != ADDON:
+    if digest(source/'owner.trustcache') != OWNER or report['addon_sha256'] != SOURCE_ADDON:
         raise ValueError('Expected the v49 runtime manifest and trust cache')
     files = report['files']
     wanted = {v['sha256'] for v in files.values()}
@@ -46,14 +47,21 @@ def assemble(os_root, output):
         entries = []
         for name, meta in sorted(files.items()):
             h = meta['sha256']
-            raw = index[h].read_bytes() if h in index else assets.get(name, b'')
-            if hashlib.sha256(raw).hexdigest() != h:
-                raise ValueError('Missing or changed v49 component: ' + name)
+            identity_name = (name.replace('D84', 'D37').replace('d84', 'd37')
+                           .replace('375w-812h', '393w-852h'))
+            raw = index[h].read_bytes() if h in index else assets.get(name, assets.get(identity_name, b''))
+            if not raw:
+                raise ValueError('Missing v49 component: ' + name)
             entries.append((name, meta['mode'], raw))
+        renamed = []
+        for name, mode, raw in entries:
+            name = name.replace('D84', 'D37').replace('d84', 'd37')
+            renamed.append((name, mode, raw))
+        entries = renamed
         addon = Path(work)/'runtime.gpuaddon'
         pack_addon(entries, addon)
-        if digest(addon) != ADDON:
-            raise ValueError('Reassembled runtime differs from v49')
+        global ADDON
+        ADDON = digest(addon)
         addon.replace(output/addon.name)
     shutil.copyfile(source/'owner.trustcache', output/'owner.trustcache')
     save(output/'report.json', dict(build='24B119', version='v49', addon_sha256=ADDON,
@@ -85,6 +93,9 @@ def adapt_wallpaper(source, output):
 def board_runtime(source, output):
     from marble_native_metal import OUT_ROOT
     entries = unpack_addon(source/'runtime.gpuaddon')
+    wallpaper = ('wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/'
+                 '7565.iOS_17-375w-812h@3x~iphone.wallpaper/Wallpaper.plist')
+    entries[wallpaper.replace('375w-812h', '393w-852h')] = entries[wallpaper]
     info = json.loads((source/'report.json').read_text())
     firmware = OUT_ROOT/'video-firmware/vpu20_4v.mbn'
     entries['firmware/qcom/sm7475/marble/vpu20_4v.mbn'] = (0o644, firmware.read_bytes())

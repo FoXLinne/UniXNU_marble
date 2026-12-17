@@ -455,9 +455,6 @@ IOReturn NativeAdrenoMemory::declareSynchronized()
 }
 /* Frees of an owned BO whose first pages a user task still maps: [0] count, [1] the last mapping's page number. */
 extern "C" {volatile uint32_t native_adreno_free_user_mapped[2];}
-#ifndef MARBLE_IOS18_GPU
-extern "C" unsigned int native_pmap_user_mappings(ppnum_t,void **,uint64_t *,char *) __attribute__((weak_import));
-#endif
 IOReturn NativeAdrenoMemory::release()
 {
     if(device_references_ || quarantined_)return kIOReturnBusy;
@@ -477,21 +474,6 @@ IOReturn NativeAdrenoMemory::release()
         }
         imported_->release();imported_=nullptr;
     }
-#ifndef MARBLE_IOS18_GPU
-    if(descriptor_ && !system_ && native_pmap_user_mappings && spans_) {
-        /* A page a user task still maps (a BO view over physical pages holds no reference to them) is counted before the pages are freed:
-         * the first page of up to 64 spans, then which process maps it. XNU frees such a page under the mapping (pmap_assert_free). A view
-         * of system memory maps its VM object, which keeps the pages until the view goes. */
-        for(size_t i=0;i<span_count_ && i<64;++i) {
-            char name[17]={};void *pmap=nullptr;uint64_t va=0;
-            if(native_pmap_user_mappings((ppnum_t)(spans_[i].physical>>12),&pmap,&va,name)) {
-                native_adreno_free_user_mapped[0]=native_adreno_free_user_mapped[0]+1;
-                native_adreno_free_user_mapped[1]=(uint32_t)(va>>12);
-                break;
-            }
-        }
-    }
-#endif
     if(descriptor_) {
         if(prepared_) {
             IOReturn status=descriptor_->complete();

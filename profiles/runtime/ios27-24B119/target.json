@@ -3,13 +3,13 @@
   "build": "24B119",
   "product": "iPhone12,1",
   "device_class": "n104ap",
-  "advertised_ui_identity": "D84",
+  "advertised_ui_identity": "D37",
   "wallpaper": {
-    "product": "iPhone16,2",
-    "compatible_device_fallback": "iPhone15,3",
-    "target_type": "D84",
+    "product": "iPhone15,4",
+    "compatible_device_fallback": "iPhone15,2",
+    "target_type": "D37",
     "event_timing_source_product": "N104",
-    "notes": "Identity keys mirror profiles/ios-18.7.11-22H384.toml [ui_identity] (D84 spoof retained). 24B119 EventTimingProfiles ships N104.*.plist only; N841 files from 22H384 do not exist."
+    "notes": "Identity keys mirror profiles/ios-18.7.11-22H384.toml [ui_identity] (D37 iPhone 15 identity). 24B119 EventTimingProfiles ships N104.*.plist only; N841 files from 22H384 do not exist."
   },
   "os_version": "27.2",
   "xnu": "12377.121.6",
@@ -71,14 +71,14 @@
   },
   "ui": {
     "screen_category": 11,
-    "identity_source": "profiles/ios-18.7.11-22H384.toml [ui_identity] (D84 spoof retained for 27.2)",
+    "identity_source": "profiles/ios-18.7.11-22H384.toml [ui_identity] (D37 iPhone 15 identity for 27.2)",
     "compiler_target": "arm64e-apple-ios27.0"
   },
   "tunings": {
     "os_source_product": "N104",
-    "board_published_product": "D84",
+    "board_published_product": "D37",
     "os_path": "Library/Audio/Tunings/N104",
     "file_count": 251,
-    "notes": "24B119 ships N104 haptics/VAD assets for iPhone12,1; the N841 directory used by the 22H384 builder does not exist on this OS. D84 copies are produced by renaming N104 path components."
+    "notes": "24B119 ships N104 haptics/VAD assets for iPhone12,1; the N841 directory used by the 22H384 builder does not exist on this OS. D37 copies are produced by renaming N104 path components."
   }
 }

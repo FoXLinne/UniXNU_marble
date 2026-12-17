@@ -119,16 +119,17 @@
 "systemos_image_sha256" = "fa3596065f16e955a96b2671718ced0992e4957e6d1ec28fc87465bf573ec42f"
 
 ["ui_identity"]
-"product" = "iPhone16,2"
-"name" = "iPhone 15 Pro Max"
-"target_type" = "D84"
-"hardware_model" = "D84AP"
-"artwork_device_subtype" = 2796
-"screen_category" = 11
-"compatible_device_fallback" = "iPhone15,3"
-"generation" = 1602
-"large_format_phone" = true
+"product" = "iPhone15,4"
+"name" = "iPhone 15"
+"target_type" = "D37"
+"hardware_model" = "D37AP"
+"artwork_device_subtype" = 2556
+"compatible_device_fallback" = "iPhone15,2"
+"generation" = 1504
+"large_format_phone" = false
 "island_notch_location" = 144
 "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
 "oled_display" = true
 "udid_version" = 2
+"device_tree" = "cache/device-identity/d37/DeviceTree.d37ap.raw.im4p"
+"device_tree_sha256" = "6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac"

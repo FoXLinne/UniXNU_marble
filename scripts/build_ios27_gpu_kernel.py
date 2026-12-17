@@ -39,11 +39,10 @@ def compile_source(record, override=None, extra=(), late_init=False):
             '../AdrenoMetal/OriginalAcceleratorABI.h', 'OriginalAcceleratorABI.h'))
     source = override or source
     obj = OUT/(source.stem + '.o')
-    flags = [relocate(arg) for arg in recipe['arguments']]
+    # Historical compile records defined two targets at once.
+    flags = [relocate(arg) for arg in recipe['arguments']
+             if arg.partition('=')[0] not in ('-DMARBLE_IOS18', '-DMARBLE_IOS18_GPU')]
     flags[1:1] = ['-I', str(OUT)]
-    # 24B119 exports task_get_gpu_role, while 22H384 supplies a local fallback.
-    if source.stem == 'NativeAdrenoUserClient':
-        flags.append('-UMARBLE_IOS18_GPU')
     flags[flags.index(relocate(str(original)))] = str(source)
     flags[flags.index('-o') + 1] = str(obj)
     flags.extend(extra)

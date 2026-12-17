@@ -270,17 +270,40 @@ bool setup() {
         version, marble_buttons_stats[2], pon.apid, gpio.apid, marble_buttons_stats[6], marble_buttons_stats[7], pon.saved[3], gpio.saved[3]);
     return true;
 }
+void waitForSample(uint32_t seen, unsigned waitMS) {
+    if (waitMS) {
+        uint64_t deadline;
+        clock_interval_to_deadline(waitMS, kMillisecondScale, &deadline);
+        assert_wait_deadline((event_t)&events, THREAD_UNINT, deadline);
+    } else assert_wait((event_t)&events, THREAD_UNINT);
+    if (__atomic_load_n(&events, __ATOMIC_ACQUIRE) != seen || __atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+        clear_wait(current_thread(), THREAD_AWAKENED);
+    else thread_block(THREAD_CONTINUE_NULL);
+    maskInterrupt(true);
+}
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "marble-buttons");
     if (!setup()) { notify(0); restore(); __atomic_store_n(&running, 0, __ATOMIC_RELEASE); return; }
     uint32_t candidate = 0, stable = 0;
     uint64_t changed[3] = {};
     bool initial = true;
+    unsigned retryMS = 0;
     const uint32_t bits[] = {2, 4, 8};
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
         uint32_t seen = __atomic_load_n(&events, __ATOMIC_ACQUIRE), raw = 0;
         int result = sample(raw);
-        if (result) { fail(7, result); break; }
+        if (result) {
+            // A transient SPMI error on resume gives no evidence of release.
+            // Keep the last complete sample and retry with the line masked.
+            if (!retryMS) fail(7, result);
+            if (retryMS < 32) retryMS = retryMS ? retryMS * 2 : 2;
+            waitForSample(seen, retryMS);
+            continue;
+        }
+        if (retryMS) {
+            retryMS = 0;
+            marble_buttons_stats[0] = 3;
+        }
         uint64_t now = milliseconds();
         uint32_t prior = stable;
         unsigned waitMS = 0;
@@ -296,8 +319,11 @@ void worker(void *, wait_result_t) {
                 else if (!waitMS || debounce - elapsed < waitMS) waitMS = unsigned(debounce - elapsed);
             }
         }
-        if (foreignPending()) { fail(9, kIOReturnExclusiveAccess); break; }
-        maskInterrupt(false);
+        // IRQ 513 aggregates PMIC sources. Leave another peripheral's
+        // latch to its owner and rearm once the shared level deasserts.
+        if (foreignPending()) {
+            if (!waitMS || waitMS > 16) waitMS = 16;
+        } else maskInterrupt(false);
         if (initial || stable != prior) {
             for (unsigned key = 0; key < 3; ++key) if ((stable ^ prior) & bits[key]) {
                 unsigned slot = ((stable & bits[key]) ? 16 : 19) + key;
@@ -307,15 +333,7 @@ void worker(void *, wait_result_t) {
             notify(stable);
         }
         initial = false;
-        if (waitMS) {
-            uint64_t deadline;
-            clock_interval_to_deadline(waitMS, kMillisecondScale, &deadline);
-            assert_wait_deadline((event_t)&events, THREAD_UNINT, deadline);
-        } else assert_wait((event_t)&events, THREAD_UNINT);
-        if (__atomic_load_n(&events, __ATOMIC_ACQUIRE) != seen || __atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-            clear_wait(current_thread(), THREAD_AWAKENED);
-        else thread_block(THREAD_CONTINUE_NULL);
-        maskInterrupt(true);
+        waitForSample(seen, waitMS);
     }
     notify(0);
     restore();
@@ -342,7 +360,6 @@ extern "C" void native_buttons_set_sink(void (*callback)(void *, uint32_t), void
 // Remote interaction uses the same HID sink as the physical switches. Release
 // the pulse in this call so a host disconnect cannot leave a held power key.
 extern "C" void native_marble_buttons_pulse(unsigned mask) {
-#ifdef MARBLE_IOS18_GPU
     // RootStage op 5, x=1, y=1 requests a SpringBoard manual lock.
     // Keep the side-key HID pulse (x=2) available as a separate test.
     if (mask == 1 && sinkLock) {
@@ -356,7 +373,6 @@ extern "C" void native_marble_buttons_pulse(unsigned mask) {
         }
         return;
     }
-#endif
     if (!sinkLock || (mask!=2 && mask!=4 && mask!=8)) return;
     IOLockLock(sinkLock);
     if (sink && sinkContext) sink(sinkContext,sinkMask|mask);

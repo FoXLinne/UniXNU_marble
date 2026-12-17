@@ -18,16 +18,13 @@ extern "C" void native_resident_panic_return(void);
 extern "C" void native_resident_restart(void);
 extern "C" void native_root_block_capture_log(void);
 extern "C" void native_marble_display_snapshot(void);
+extern "C" void native_marble_panic_display(void) __attribute__((weak_import));
 extern "C" void native_hid_request_tap(unsigned, unsigned);
-#ifdef MARBLE_IOS18_GPU
 extern "C" void native_hid_type_key(unsigned, unsigned);
-#endif
 extern "C" void native_hid_request_contact(unsigned, unsigned, bool);
 extern "C" void armcpu_complete_active_interrupt(void);
 extern "C" void native_runtime_usb_stop(void);
-#ifdef MARBLE_IOS18
 extern "C" void native_marble_usb_quiesce(void);
-#endif
 extern "C" void native_root_block_export_data(void);
 extern "C" void native_marble_reboot_bootloader(void);
 extern "C" void native_marble_buttons_stop(void);
@@ -36,12 +33,10 @@ extern "C" void native_marble_buttons_pulse(unsigned);
 extern "C" void native_marble_haptics_stop(void);
 extern "C" void native_marble_audio_stop(void);
 extern "C" void native_marble_haptics_restore(void);
-#ifdef MARBLE_IOS18_GPU
 extern "C" int native_marble_adreno_stop(void);
 extern "C" void native_marble_gmu_stop(void);
 extern "C" void native_marble_display_timing_request(void);
 extern "C" void native_marble_panel_refresh_request(unsigned);
-#endif
 extern "C" volatile uint32_t armcpu_smp_step[8], armcpu_smp_mpidr[8];
 extern "C" void native_resident_usb_control(const ROOT_STAGE_TABLE *);
 extern "C" void native_marble_rtc_start(const ROOT_STAGE_TABLE *);
@@ -185,14 +180,12 @@ static void usbControlWorker(void *, wait_result_t)
       if (operation==4) native_marble_display_snapshot();
       if (operation==6) native_marble_rtc_observe();
       if (operation==7) native_marble_rtc_sync();
-#ifdef MARBLE_IOS18_GPU
       if (operation==8) native_hid_type_key(x,y);
       if (operation==5) {
         if (y==1) native_marble_buttons_pulse(x);
         else if (x) native_marble_panel_refresh_request(x==1 ? 0 : x);
         else native_marble_display_timing_request();
       }
-#endif
     }
     if (request==2) {
       usb_kernel->Completed=sequence;
@@ -225,9 +218,7 @@ extern "C" void native_resident_usb_control(const ROOT_STAGE_TABLE *table)
   usb_host=const_cast<ROOT_STAGE_USB_HOST *>(&table->UsbHost);
   usb_kernel=const_cast<ROOT_STAGE_USB_KERNEL *>(&table->UsbKernel);
   refreshUsbHost();
-#ifdef MARBLE_IOS18_GPU
   usbDoorbell=usb_host->Reserved[MARBLE_USB_HOST_DOORBELL]==MARBLE_USB_DOORBELL_TAG;
-#endif
   marble_usb_control_stats[0]=usbDoorbell;
   if (usbDoorbell) usb_kernel->Reserved[MARBLE_USB_KERNEL_DOORBELL]=MARBLE_USB_DOORBELL_TAG;
   usb_kernel->Completed=0;
@@ -268,9 +259,7 @@ static void powerOffSecondary(void *)
 
 static void returnOnBootCpu(void *sender)
 {
-#ifdef MARBLE_IOS18
   native_marble_usb_quiesce();
-#endif
   unsigned requested = 0;
   for (unsigned core = 1; core < 8; ++core) {
     // The startup worker and initCPU publish separate milestones. A running
@@ -294,12 +283,10 @@ static void returnOnBootCpu(void *sender)
     if (now - began > frequency / 2) psci(0x84000009);
   }
   native_runtime_usb_stop();
-#ifdef MARBLE_IOS18_GPU
   native_marble_buttons_restore();
   native_marble_haptics_restore();
   if (native_marble_adreno_stop()) psci(0x84000009);
   native_marble_gmu_stop();
-#endif
   native_resident_return();
 }
 
@@ -310,6 +297,7 @@ void native_resident_configure(uint64_t address)
 
 extern "C" __attribute__((used)) void native_resident_panic_return(void)
 {
+  if (native_marble_panic_display) native_marble_panic_display();
   // The firmware USB CPU owns its controller and watchdog independently.
   // Retain that owner and the kernel mappings when a userspace or kernel
   // panic reaches this entry. Host memory reads and reboot-bootloader remain

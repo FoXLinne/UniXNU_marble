@@ -33,13 +33,6 @@ enum {
     MARBLE_DISPLAY_COLOR_PIPELINE_COMPOSITOR = 1,
 };
 
-enum {
-    MARBLE_DISPLAY_WAKE_NONE = 0,
-    MARBLE_DISPLAY_WAKE_ARM_HOLD = 1,
-    MARBLE_DISPLAY_WAKE_DISPLAY = 2,
-    MARBLE_DISPLAY_WAKE_FORWARD = 3,
-};
-
 typedef struct {
     uint32_t features;
     uint32_t sources;
@@ -52,20 +45,6 @@ typedef struct {
     uint64_t timestamp_ms;
     uint32_t valid;
 } MarbleAmbientLightSample;
-
-static inline uint32_t marble_display_wake_action(
-    uint32_t display_blank,
-    uint32_t power_pressed,
-    uint32_t power_released,
-    uint32_t other_button,
-    uint32_t hold_active,
-    uint32_t hold_expired) {
-    if (display_blank && power_pressed && !other_button) return MARBLE_DISPLAY_WAKE_ARM_HOLD;
-    if (hold_active && (hold_expired || other_button)) return MARBLE_DISPLAY_WAKE_FORWARD;
-    if (hold_active && power_released && !hold_expired && !other_button)
-        return MARBLE_DISPLAY_WAKE_DISPLAY;
-    return MARBLE_DISPLAY_WAKE_NONE;
-}
 
 typedef struct {
     uint64_t began;
