@@ -8,10 +8,11 @@
  #include <IOKit/IOLib.h>
  #include <libkern/c++/OSData.h>
  #include <libkern/c++/OSIterator.h>
-@@ -37,13 +38,104 @@
+@@ -37,12 +38,104 @@
    const char *deleteList (void) override;
    const char *excludeList (void) override;
    bool getModelName (char *name, int maxLength) override;
++  int haltRestart (unsigned int type) override;
 +  long getGMTTimeOfDay (void) override;
 +  void setGMTTimeOfDay (long secs) override;
  private:
@@ -86,7 +87,7 @@
 +  return days * 86400 + hour * 3600 + minute * 60 + second;
 +}
 +}
-
++
 +long
 +ArmDTPlatform::getGMTTimeOfDay (void)
 +{
@@ -109,11 +110,10 @@
 +    set ((uint64_t) secs);
 +  }
 +}
-+
+
  bool ArmDTPlatform::getModelName (char *name, int maxLength)
  {
-   auto *provider = getProvider ();
-@@ -69,6 +161,12 @@
+@@ -69,6 +162,12 @@
 
  bool ArmDTPlatform::hasNVRAMProxy (IOService *provider)
  {
@@ -126,7 +126,27 @@
    IORegistryEntry *chosen = provider->childFromPath ("chosen", gIODTPlane);
    if (chosen == nullptr) {
      return false;
-@@ -152,7 +250,7 @@
+@@ -129,6 +228,19 @@
+   register uint64_t x3 __asm__ ("x3") = 0;
+   __asm__ volatile ("smc #0" : "+r" (x0) : "r" (x1), "r" (x2), "r" (x3) : "memory");
+   for (;;) { __asm__ volatile ("wfe"); }
++}
++
++extern "C" void native_resident_restart(void);
++
++int ArmDTPlatform::haltRestart (unsigned int type)
++{
++  unsigned mode = 0;
++  if (type == kPERestartCPU && PE_parse_boot_argn ("rootstage-runtime-usb", &mode, sizeof (mode)) && mode == 1) {
++    // XNU has completed shutdown notifications. Return USB and the boot CPU to firmware.
++    native_resident_restart ();
++    platformStageReset ();
++  }
++  return IODTPlatformExpert::haltRestart (type);
+ }
+
+ bool ArmDTPlatform::configure (IOService *provider)
+@@ -152,7 +264,7 @@
      return false;
    }
    unsigned platformStage = 0;
@@ -135,10 +155,11 @@
    if (platformStage == 1) {
      platformStageReset ();
    }
-@@ -163,6 +261,16 @@
+@@ -162,6 +274,16 @@
+   // invented here; failure is returned instead of replaced with a stub.
    if (!IODTPlatformExpert::configure (provider)) {
      return false;
-   }
++  }
 +  // XNU's IOKitInitializeTime waits up to 30 s for the "IORTC" resource before it sets the calendar. On a platform whose device
 +  // tree describes no real-time clock (/arm-io/rtc) no driver will ever publish it, and every boot stalled for nearly the whole
 +  // timeout (sheng: 28 s of silence before storage starts, macOS run43/run44/run47). Such a platform says at once that there is
@@ -148,11 +169,10 @@
 +    rtc->release ();
 +  } else {
 +    publishResource ("IORTC");
-+  }
+   }
    if (platformStage == 2) {
      platformStageReset ();
-   }
-@@ -209,7 +317,7 @@
+@@ -209,7 +331,7 @@
    // configuration and panic before publishing the service. The payload's
    // panic-screen probe makes this observable without a serial console.
    unsigned platformProbe = 0;

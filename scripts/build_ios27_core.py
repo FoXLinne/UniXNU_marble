@@ -9,6 +9,26 @@ OUT = k.ROOT/'os27/core-build'
 SRC = k.ROOT/'xnu-work/158a0b91d6d35e17'
 
 
+def prepare_power():
+    # 24B119 has the low-level CPU park/resume hooks. Reuse the shared
+    # root-domain policy and adapt its existing CPU affinity hooks in place.
+    shared = (k.DEVICE/'patches/xnu-11417/marble-retained-sleep.patch').read_text()
+    root = shared.index('--- a/iokit/Kernel/IOPMrootDomain.cpp\n')
+    patches = {
+        'IOPMrootDomain.cpp': shared[root:].split('\n--- a/', 1)[0].rstrip('\n') + '\n',
+        'IOCPU.cpp': (k.DEVICE/'patches/ios27/IOCPU.patch').read_text(),
+    }
+    for name, delta in patches.items():
+        source = SRC/'iokit/Kernel'/name
+        patched = subprocess.run(['patch', '-s', '-f', '-F', '0', '-o', '-', source],
+                                 input=delta, capture_output=True, text=True)
+        if patched.returncode:
+            raise RuntimeError(f'24B119 {name} patch failed: {patched.stderr}')
+        unit = OUT/name
+        if not unit.exists() or unit.read_text() != patched.stdout:
+            unit.write_text(patched.stdout)
+
+
 def prepare_cache():
     # The native-page implementation is shared with the 22H384 kernel patch.
     patch = (k.DEVICE/'patches/xnu-11417/arm64e.patch').read_text()
@@ -39,10 +59,10 @@ def compile_unit(obj):
     dest.parent.mkdir(parents=True, exist_ok=True)
     flags = [k.relocate(s) for s in recipe['arguments']]
     src = folder/k.relocate(recipe['file'])
-    if obj.name == 'ubc_subr.o' and (OUT/'ubc_subr.c').exists():
-        flags[flags.index(str(src))] = str(OUT/'ubc_subr.c')
+    if obj.name in ('ubc_subr.o', 'IOCPU.cpo', 'IOPMrootDomain.cpo'):
+        flags[flags.index(str(src))] = str(OUT/src.name)
         flags.extend(['-iquote', str(src.parent), '-I', str(k.DEVICE/'package/ios27-runtime')])
-        src = OUT/'ubc_subr.c'
+        src = OUT/src.name
     elif obj.name == 'vm_shared_region.o':
         unit = OUT/'vm_shared_region.c'
         text = src.read_text().replace('int shared_region_trace_level = SHARED_REGION_TRACE_DEBUG_LVL;',
@@ -66,6 +86,7 @@ def compile_unit(obj):
 def build():
     OUT.mkdir(exist_ok=True, parents=True)
     prepare_cache()
+    prepare_power()
     inputs = [k.BASE/k.relocate(s) for s in (k.BASE/'ltolink.filelist').read_text().splitlines() if s]
     with ThreadPoolExecutor(max_workers=9) as pool:
         compiled = list(pool.map(compile_unit, inputs))

@@ -15,6 +15,7 @@
 extern "C" void native_resident_configure(uint64_t);
 extern "C" void native_resident_return(void);
 extern "C" void native_resident_panic_return(void);
+extern "C" void native_resident_restart(void);
 extern "C" void native_root_block_capture_log(void);
 extern "C" void native_marble_display_snapshot(void);
 extern "C" void native_hid_request_tap(unsigned, unsigned);
@@ -239,6 +240,13 @@ extern "C" void native_resident_usb_control(const ROOT_STAGE_TABLE *table)
 }
 static uint64_t level1[512] __attribute__((aligned(4096)));
 static uint64_t level2[512] __attribute__((aligned(4096)));
+static constexpr unsigned residentT0sz = 25; // 4 KiB granule, start at L1, 39-bit VA.
+
+static bool residentReturnReady()
+{
+  return return_stub && !(return_stub >> (64 - residentT0sz)) &&
+         ml_static_vtop((vm_offset_t)level1) && ml_static_vtop((vm_offset_t)level2);
+}
 
 static uint64_t psci(uint64_t function, uint64_t argument = 0)
 {
@@ -258,7 +266,7 @@ static void powerOffSecondary(void *)
   for (;;) __asm__ volatile("wfi");
 }
 
-static void returnOnBootCpu(void *)
+static void returnOnBootCpu(void *sender)
 {
 #ifdef MARBLE_IOS18
   native_marble_usb_quiesce();
@@ -269,7 +277,10 @@ static void returnOnBootCpu(void *)
     // CPU can retain the worker's step 3; query PSCI ownership before reuse.
     if (!armcpu_smp_mpidr[core] || psci(0xc4000004, armcpu_smp_mpidr[core]) != 0) continue;
     requested |= 1U << core;
-    if (cpu_immediate_xcall(core, powerOffSecondary, &return_stub) != KERN_SUCCESS)
+    // The initiating secondary powers itself off after signaling the boot CPU.
+    // Wait for its PSCI transition without sending it another interrupt.
+    if (sender == &armcpu_smp_mpidr[core]) continue;
+    if (cpu_immediate_xcall(static_cast<int>(core), powerOffSecondary, &return_stub) != KERN_SUCCESS)
       psci(0x84000009); // PSCI SYSTEM_RESET
   }
   uint64_t began, now, frequency;
@@ -321,19 +332,40 @@ extern "C" __attribute__((used)) void native_resident_panic_return(void)
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
   } while (now - start < frequency * 5);
   // The resident firmware resumes on its boot core after the secondary cores leave the kernel.
-  if (cpu_number() == 0) returnOnBootCpu(nullptr);
-  if (cpu_immediate_xcall(0, returnOnBootCpu, &return_stub) != KERN_SUCCESS)
+  native_resident_restart();
+}
+
+extern "C" void native_resident_restart(void)
+{
+  if (!residentReturnReady()) return;
+  // Pin the initiating CPU through the handoff, including a normal reboot
+  // from a preemptible thread. The panic path can arrive with IRQs masked.
+  const boolean_t interrupts = ml_set_interrupts_enabled(false);
+  const unsigned sender = static_cast<unsigned>(cpu_number());
+  if (!sender) {
+    returnOnBootCpu(nullptr);
     psci(0x84000009);
+    return;
+  }
+  if (sender >= 8 || cpu_immediate_xcall(0, returnOnBootCpu,
+      const_cast<uint32_t *>(&armcpu_smp_mpidr[sender])) != KERN_SUCCESS) {
+    ml_set_interrupts_enabled(interrupts);
+    psci(0x84000009);
+    return;
+  }
   powerOffSecondary(nullptr);
 }
 
 extern "C" void native_resident_return(void)
 {
-  if (!return_stub) return;
+  if (!residentReturnReady()) return;
   uint64_t tcr;
   __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
-  unsigned t0sz = tcr & 63;
-  if (t0sz < 25 || t0sz > 33 || return_stub >> (64 - t0sz)) return;
+  // A 4K arm64e user pmap on 24B119 uses T0SZ=17 (L0). The resident
+  // identity map starts at L1. Switch only TTBR0's geometry, keeping the
+  // kernel mappings and the current stack in TTBR1 throughout the branch.
+  const uint64_t blocked = tcr | (1ULL << 7);
+  const uint64_t resident = (tcr & ~(0x3fULL | (1ULL << 7) | (3ULL << 14))) | residentT0sz;
   level1[return_stub >> 30] = ml_static_vtop((vm_offset_t)level2) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
   level2[(return_stub >> 21) & 511] = (return_stub & ~0x1fffffULL) |
       ARM_TTE_VALID | ARM_TTE_TYPE_BLOCK | ARM_TTE_BLOCK_AF |
@@ -341,19 +373,20 @@ extern "C" void native_resident_return(void)
       ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITEBACK);
   uint64_t table = ml_static_vtop((vm_offset_t)level1);
   armcpu_complete_active_interrupt();
-  tcr &= ~0x80ULL;
   __asm__ volatile(
       "msr daifset, #15\n"
       "msr cntv_ctl_el0, xzr\n"
       "dsb sy\n"
       "msr tcr_el1, %0\n"
+      "isb\n"
       "msr ttbr0_el1, %1\n"
       "isb\n"
       "tlbi vmalle1\n"
       "dsb sy\n"
+      "msr tcr_el1, %4\n"
       "isb\n"
       "mov x0, %3\n"
-      "br %2\n" :: "r"(tcr), "r"(table), "r"(return_stub),
-      "r"(native_resident_panic_message) : "x0", "memory");
+      "br %2\n" :: "r"(blocked), "r"(table), "r"(return_stub),
+      "r"(native_resident_panic_message), "r"(resident) : "x0", "memory");
   __builtin_unreachable();
 }

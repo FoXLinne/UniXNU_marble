@@ -172,7 +172,10 @@ void native_marble_retained_sleep(void *opaque)
         if (!wake_command) wake_command=native_resident_pending_wake_command();
         const _Bool host_power_key=(wake_command >> 24)==0x85 &&
             (wake_command & 0xfff)==1 && (wake_command & (2u << 12));
-        const _Bool user_wake=reason==513 || host_power_key;
+        // 513 is the PMIC side-button interrupt. 240 is the marble touch
+        // controller interrupt on this board. Bluetooth is disabled for this
+        // candidate, so the shared 240 line is a user touch wake here.
+        const _Bool user_wake=reason==513 || reason==240 || host_power_key;
         if (user_wake) wifi_hold_until = 0;
         else if (wifi_batch_enabled && reason == MarbleWifiMsiInterrupt) {
             __asm__ volatile("mrs %0,cntvct_el0":"=r"(now));
@@ -184,7 +187,7 @@ void native_marble_retained_sleep(void *opaque)
         marble_system_sleep[16]+=end-start;
         if (reason==0 || reason==1 || reason==0x10000) ++marble_system_sleep[17];
         else if (reason>=173 && reason<181) ++marble_system_sleep[18]; // WLAN PCIe MSI
-        else if (reason==240) ++marble_system_sleep[19]; // Bluetooth host wake
+        else if (reason==240) ++marble_system_sleep[19]; // touch wake (Bluetooth is disabled)
         else if (reason==261) ++marble_system_sleep[20]; // ADSP/AOP IPCC
         else if (reason==513) ++marble_system_sleep[21]; // PMIC keys
         else ++marble_system_sleep[22];

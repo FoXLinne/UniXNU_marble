@@ -26,7 +26,7 @@ extern "C" char bootsessionuuid_string[];
 extern "C" void marble_usb_static_init(void) __asm__("__GLOBAL__sub_I_MarbleUsb.cpp");
 extern "C" {volatile uint32_t native_usb_stats[54];}
 #ifdef MARBLE_IOS27
-extern "C" volatile uint64_t native_legacy_scaled_latches;
+extern "C" volatile uint32_t marble_display_stage;
 #endif
 namespace {
 constexpr uint64_t kCore=0xa600000,kAppleWindow=kCore+0xc000,kSmmu=0x15000000;
@@ -571,11 +571,21 @@ void cableWorker(void *,wait_result_t) {
 }
 void startWorker(void *,wait_result_t) {
 #ifdef MARBLE_IOS27
-    // Let the compositor take over the panel before publishing the USB
-    // controller. Keep USB available for diagnosis if display startup fails.
-    for (unsigned i = 0; i < 300 && !native_legacy_scaled_latches && !gStopping; ++i)
-        IOSleep(100);
-    if (gStopping) thread_terminate(current_thread());
+    // bsd_autoconf starts the display just after the root device. Wait for
+    // its SMMU setup to finish, independently of userspace and display zoom.
+    // A stalled display must not block the diagnostic transport.
+    for (unsigned i = 0; i < 100 && !gStopping; ++i) {
+        if (__atomic_load_n(&marble_display_stage, __ATOMIC_ACQUIRE) >= 5) break;
+        IOSleep(20);
+    }
+    if (gStopping) { thread_terminate(current_thread()); return; }
+    // The DPU and USB share the apps SMMU. Defer the stream allocation
+    // along with controller publication, before touching the USB hardware.
+    if (!hardwareStart()) {
+        stage(-int(native_usb_stats[0]));
+        thread_terminate(current_thread());
+        return;
+    }
 #endif
     const OSReturn loaded=OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBXDCI");
     native_usb_stats[21]=uint32_t(loaded);
@@ -623,7 +633,10 @@ extern "C" void native_marble_usb_start(void) {
     static unsigned started;
     if(__atomic_exchange_n(&started,1,__ATOMIC_ACQ_REL))return;
     gRoleLock=IOLockAlloc();
-    if(!gRoleLock||!hardwareStart()){stage(-int(native_usb_stats[0]));return;}
+    if (!gRoleLock) { stage(-1); return; }
+#ifndef MARBLE_IOS27
+    if (!hardwareStart()) { stage(-int(native_usb_stats[0])); return; }
+#endif
     thread_t thread;
     if(kernel_thread_start(startWorker,nullptr,&thread)!=KERN_SUCCESS){stage(-17);return;}
     thread_deallocate(thread);

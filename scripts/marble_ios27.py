@@ -12,7 +12,10 @@ from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
-SLOT = OUT / 'apple-usb'
+SLOT = OUT / 'apple-frame'
+APPLE_DISPLAY_SLOTS = ('apple-perf', 'apple-queue', 'apple-restart', 'apple-unified')
+APPLE_SLOTS = ('apple-usb', 'apple-console', 'apple-frame', 'apple-handoff', *APPLE_DISPLAY_SLOTS)
+DISPLAY_SIZES = ((1125, 2436), (960, 2079), (1290, 2796), (1179, 2556))
 
 
 def candidate(folder=None):
@@ -134,7 +137,7 @@ def check(kernel_identity, timeout=300, started=None):
     require(runtime['addon_sha256'] == report['addon_sha256'], '运行包与候选冲突')
     address, identity = kernel_identity(kernel)
     if report['usb_owner'] == 'kernel':
-        from marble_debug import board_udid, check_native
+        from marble_debug import board_udid, check_native, display_properties
         udid = board_udid(SLOT)
         deadline = time.monotonic() + timeout
         previous = None
@@ -143,10 +146,30 @@ def check(kernel_identity, timeout=300, started=None):
                 message = check_native(udid, identity, 8, transport='usb')
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 message = '等待 Apple USB'
+            display = {}
+            if message is None and SLOT.name in APPLE_DISPLAY_SLOTS:
+                try:
+                    display = display_properties(udid, 'usb')
+                except RuntimeError as error:
+                    message = str(error)
+                if message is None:
+                    # Transfers include solid black frames sent when the panel sleeps.
+                    faults = ('NativeCopyPath', 'NativeGPUCopies', 'NativeGPUFailures',
+                              'NativeManifestErrors', 'NativeMapFailures', 'NativeSwapTimeouts',
+                              'NativeSpringBoardExits', 'NativeBackboardExits')
+                    progress = ('NativeDirectFlips', 'NativeScaledLatches', 'NativeManifestSubmissions',
+                                'NativeRetirements', 'NativeScalerWidth', 'NativeScalerHeight')
+                    if any(display.get(key) for key in faults) or (
+                            'NativeBlankFrames' in display and
+                            display.get('NativeTransfers') != display['NativeBlankFrames']):
+                        raise SystemExit('显示运行异常 ' + str(display))
+                    if not all(key in display for key in faults) or not all(display.get(key) for key in progress):
+                        message = '等待 DPU 直出、缩放锁存和 GPU 提交'
             if message is None:
                 save(SLOT/'acceptance.json', dict(image_sha256=report['image_sha256'],
-                     kernel_uuid=str(identity), cpus=8, usb='Apple', processes=['SpringBoard','backboardd']))
-                print('Apple USB、八核、SpringBoard 和 backboardd 验收通过')
+                     kernel_uuid=str(identity), cpus=8, usb='Apple', processes=['SpringBoard','backboardd'],
+                     display=display))
+                print('Apple USB、八核和界面进程在线', display or '')
                 return
             if time.monotonic() >= deadline:
                 raise SystemExit(message)
@@ -229,7 +252,7 @@ def check(kernel_identity, timeout=300, started=None):
                         status['source'] = [src & 65535, src >> 16]
                         status['destination'] = [dst & 65535, dst >> 16]
                         status['scaler_active'] = (version in (0x3001, 0x30010000) and sets > resets
-                                                   and status['source'] in ([1125,2436], [960,2079])
+                                                   and tuple(status['source']) in DISPLAY_SIZES
                                                    and status['destination'] == [1080,2400])
                     if display_ready(status, runtime):
                         if report.get('panel_hz'):
@@ -267,7 +290,7 @@ def build():
         subprocess.run([sys.executable, DEVICE/'scripts'/name, *args], check=True)
 
     OUT.mkdir(parents=True, exist_ok=True)
-    apple = SLOT.name in ('apple-usb', 'apple-console')
+    apple = SLOT.name in APPLE_SLOTS
     board = apple or SLOT.name == 'board-metal'
     aligned = board or SLOT.name == 'aligned-metal'
     kernel_dir = OUT/'board-build' if board else OUT/'aligned-build' if aligned else OUT

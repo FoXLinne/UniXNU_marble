@@ -225,6 +225,41 @@ def bootloader(wait_for=None):
         time.sleep(remaining(0.5))
 
 
+def apple_bootloader(inputs):
+    """Restart a paired marble once, then hand off from RootStage to Fastboot."""
+    from marble_debug import board_udid, routes, usb_properties
+    udid = board_udid(inputs)
+    serial = format(int(udid.split('-')[1], 16), 'x')
+    if routes(udid, 'usb') != ['usb'] or fastboot_devices():
+        raise SystemExit('请检查目标 marble 的 Apple USB 连接和引导加载器状态')
+    state = usb_properties(udid, 'usb')
+    if state.get('NativeCPUCount') != 8 or state.get('NativeUSBStage') != 12 or not state.get('NativeBootSessionUUID'):
+        raise SystemExit('等待八核 Apple USB 完成初始化')
+    print('Apple USB 正常重启', state['NativeBootSessionUUID'], flush=True)
+    try:
+        subprocess.run(['idevicediagnostics', '-u', udid, 'restart'], timeout=10, check=True)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        # USB may disconnect before the reply. Do not replay a power request.
+        pass
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        devices = fastboot_devices()
+        if devices == [serial]:
+            return bootloader(serial)
+        if devices == ['marble'] and not routes(udid, 'usb'):
+            from contextlib import closing
+            from root_control import RootUsb
+            with closing(RootUsb(timeout_ms=5000)) as usb:
+                phase = usb.command('getvar:phase')
+                print('RootStage', phase, flush=True)
+                if phase not in ('firmware', 'kernel'):
+                    raise SystemExit('RootStage 状态异常')
+                usb.command('reboot-bootloader')
+            return bootloader(serial)
+        time.sleep(0.5)
+    raise SystemExit('诊断重启后等待 RootStage 或目标 Fastboot 超时')
+
+
 def boot(slot, wait_for=None):
     report = json.loads((slot / REPORT).read_text())
     if 'boot_sha256' in report:
@@ -344,9 +379,10 @@ def main():
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status')
     os27 = sub.add_parser('os27', help='iOS 27.2 构建、临时启动及真机验收')
-    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', 'apple-usb', 'apple-console'))
+    from marble_ios27 import APPLE_SLOTS
+    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', *APPLE_SLOTS))
     os27.add_argument('task', nargs='?', default='status',
-                       choices=('status', 'build', 'verify', 'boot', 'check'))
+                       choices=('status', 'build', 'verify', 'boot', 'reboot', 'check'))
     b = sub.add_parser('build')
     b.add_argument('name', nargs='?', default=time.strftime('%Y%m%d-%H%M%S'))
     b.add_argument('--only', choices=('kernel', 'metal', 'pack'), default='all')
@@ -393,7 +429,7 @@ def main():
         inputs = INPUTS
         if installed.is_file():
             import marble_ios27 as target
-            inputs = target.OUT / 'apple-usb'
+            inputs = target.SLOT
         return debug(args, inputs, fastboot_devices, fastboot_var)
     lock = Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock'
     with lock.open('a') as stream:
@@ -402,8 +438,11 @@ def main():
             import marble_ios27 as target
             if getattr(args, "slot", None):
                 target.SLOT = target.OUT / args.slot
-            if args.task == 'boot':
-                started = target.boot(bootloader)
+            if args.task in ('boot', 'reboot'):
+                route = bootloader
+                if args.task == 'reboot':
+                    route = lambda: apple_bootloader(target.SLOT)
+                started = target.boot(route)
                 return target.check(kernel_identity, started=started)
             if args.task == 'check':
                 return target.check(kernel_identity)
@@ -428,9 +467,9 @@ def main():
         if args.action == 'sleep' and installed.is_file():
             import marble_ios27 as target
             from marble_debug import board_udid, request_sleep
-            report = target.candidate(target.OUT/'apple-usb')
+            report = target.candidate()
             _, identity = kernel_identity(Path(report['kernel']))
-            return request_sleep(board_udid(target.OUT/'apple-usb'), identity, 8, args.via)
+            return request_sleep(board_udid(target.SLOT), identity, 8, args.via)
         key = 'last-boot' if (ROOT / 'last-boot').is_symlink() else 'current'
         slot = select(key)
         if args.action == 'sleep':

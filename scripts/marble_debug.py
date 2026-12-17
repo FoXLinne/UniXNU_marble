@@ -69,6 +69,16 @@ def usb_properties(udid, route):
     raise RuntimeError('等待 usb-drd0 发布 Apple USB 属性')
 
 
+def display_properties(udid, route):
+    data = query('idevicediagnostics', udid, route, 'ioregentry', 'NativeLegacyDisplay')
+    try:
+        item = plistlib.loads(data)['IORegistry']
+    except (ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError) as error:
+        raise RuntimeError('显示服务属性读取失败') from error
+    return {key: value for key, value in item.items()
+            if key.startswith('Native') and type(value) is int} if isinstance(item, dict) else {}
+
+
 def process_names(udid, route):
     rows = query('idevicesyslog', udid, route, 'pidlist').decode(errors='replace').splitlines()
     names = set()
@@ -307,6 +317,7 @@ def debug(args, inputs, fastboot_devices, fastboot_var):
             info = dict(transport=route, SpringBoard='SpringBoard' in names, backboardd='backboardd' in names)
             try:
                 info.update(usb_properties(udid, route))
+                info.update(display_properties(udid, route))
             except RuntimeError as error:
                 info['diagnostics'] = str(error)
             print(json.dumps(info, ensure_ascii=False, indent=2))

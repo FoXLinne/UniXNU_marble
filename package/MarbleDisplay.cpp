@@ -51,6 +51,7 @@ extern "C" unsigned native_legacy_refresh_hz(void) { return displayRefreshHz; }
 
 extern "C" {
 volatile uint32_t marble_display_stage, marble_display_registered, marble_display_clients;
+static bool consoleReleased;
 volatile uint32_t marble_display_features[4];
 volatile uint32_t marble_display_transfers, marble_display_retirements, marble_display_frames;
 volatile uint32_t marble_display_swap_stage, marble_display_validation, marble_display_rejections;
@@ -90,6 +91,7 @@ __attribute__((noreturn)) void native_legacy_backend_guard(unsigned slot, void *
 
 bool native_legacy_gop_mapping_observed(IOService *, IOMemoryMap *mapping, uint32_t width, uint32_t height)
 {
+    __atomic_store_n(&consoleReleased, false, __ATOMIC_RELEASE);
     marble_display_mapping = mapping->getVirtualAddress();
     marble_display_bytes = mapping->getLength();
     PE_Video video = {};
@@ -211,6 +213,7 @@ void native_legacy_client_observed(IOReturn status, IOUserClient *)
 }
 void native_legacy_pm_observed(unsigned stage, IOReturn status, unsigned long ordinal)
 {
+    if (stage == 3) __atomic_store_n(&consoleReleased, false, __ATOMIC_RELEASE);
     marble_display_pm[0] = stage; marble_display_pm[1] = status; marble_display_pm[2] = static_cast<uint32_t>(ordinal);
 }
 void native_legacy_frame_observed(unsigned kind, uint64_t count, uint64_t minx, uint64_t miny, uint64_t maxx, uint64_t maxy)
@@ -262,14 +265,21 @@ void native_legacy_surface_rejected(uint64_t width, uint64_t height, uint32_t fo
 }
 bool native_legacy_prepare_scanout(void)
 {
-    PE_initialize_console(nullptr, kPEDisableScreen);
+    // Switching the console takes the screen lock. Transfer ownership once
+    // per display power transition, including the first swap after resume.
+    if (!__atomic_load_n(&consoleReleased, __ATOMIC_ACQUIRE)) {
+        PE_initialize_console(nullptr, kPEDisableScreen);
+        __atomic_store_n(&consoleReleased, true, __ATOMIC_RELEASE);
+    }
     return true;
 }
+extern volatile uint32_t native_ufs_dpu_state;
 void native_legacy_transfer_observed(IOReturn status, const void *, uint64_t bytes)
 {
     ++marble_display_transfers; marble_display_transfer_status = status;
     if (status || marble_display_transfers == 1)
-        IOLog("MarbleDisplay: transfer %u status %x bytes %llu\n", marble_display_transfers, status, bytes);
+        IOLog("MarbleDisplay: transfer %u status %x bytes %llu dpu=%x direct=%u fallback=%u\n",
+              marble_display_transfers, status, bytes, native_ufs_dpu_state, native_legacy_direct[0], native_legacy_direct[7]);
 }
 void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t) { marble_display_copy_ticks += ticks; }
 void native_legacy_retirement_observed(IOService *) { ++marble_display_retirements; }
@@ -374,7 +384,7 @@ void native_marble_display_start(void)
     if (display->probe(nub, &score) != display || !display->attach(nub)) panic("MarbleDisplay: probe");
     marble_display_stage = 4;
     if (!display->start(nub)) panic("MarbleDisplay: start");
-    marble_display_stage = 5;
+    __atomic_store_n(&marble_display_stage, 5u, __ATOMIC_RELEASE);
     IOLog("MarbleDisplay: display started\n");
     void *module = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!module) panic("MarbleGPU: presenter registration");

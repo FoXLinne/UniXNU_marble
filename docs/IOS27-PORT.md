@@ -13,7 +13,7 @@
 
 ## 整板移植
 
-`board-metal` 和 `apple-usb` 共用板级源码、24B119 头文件、XNU RELEASE 内核和 NativeMetal。七核调试用 `./marble os27 --slot board-metal boot`，八核使用 `./marble os27 --slot apple-usb boot`。每个槽位保存各自的 `kernel.macho` 和运行包。蓝牙关闭。
+`board-metal` 和 `apple-usb` 共用板级源码、24B119 头文件、XNU RELEASE 内核和 NativeMetal。七核调试用 `./marble os27 --slot board-metal boot`，八核默认使用 `./marble os27 boot`，对应 `apple-frame`。每个槽位保存各自的 `kernel.macho` 和运行包。蓝牙关闭。
 
 - UFS 启用 32 槽队列、中断、零拷贝和自动休眠。SM7475 与 18 保持相同的 SMMU 默认旁路。Data 优先发布，实测挂载 257698037760 字节。
 - 24B119 使用已初始化的 IODTNVRAM 服务，提供物理 MPIDR 中断入口。共用 CPU 电源、休眠、触摸、按键、背光和电池驱动。
@@ -23,9 +23,20 @@
 
 ### 八核 Apple USB
 
+八核 `apple-queue` 镜像 `2092ef08` 修复旧请求被替换后队列停顿与验证表占满时覆盖队首。14:49:06 在 1125×2436 画布观察到 3312 次直出、锁存和回收，2336 次清单提交，拷贝路径、超时、映射和清单错误均为零。缩放模式切换待复测。14:49:22 通过 Apple 诊断服务请求重启，USB 随后离线，90 秒内未见 RootStage 或 Fastboot。
+
+八核 `apple-restart` 镜像 `28141bcd` 接入 24B119 平台的正常重启回调，共用 NativeResident 的处理器与 USB 交还流程。用 `./marble os27 --slot apple-restart boot` 临时启动，`./marble debug probe` 查询直出和超时计数。运行该内核后，`./marble os27 --slot apple-restart reboot` 通过配对的 Apple USB 请求正常重启，等待 RootStage 和目标 Fastboot，临时启动指定镜像。14:54 真机启动后有 1951 次锁存，拷贝和超时均为零。诊断重启再次超过 90 秒，主机未见 RootStage。此路径处于故障排查阶段，暂勿重复调用。
+
+真机卡顿记录。14:31:50 设置应用将画布从 1290×2796 切换为 1125×2436，以 magnify mode 请求重启桌面。backboardd 退出码为 0。14:32:01.813，IOMFB 交换 25077 等待 5 秒超时，SpringBoard 主线程同期停顿 4.83 秒。两个内核日志窗口均未见首次 GOP 传输记录，窗口间隔 4.68 秒。八核验收需分别核对 DPU 锁存、拷贝路径、超时和实际交互。
+
+当前 `apple-frame` 镜像 `16d348f2` 使用 24B119 额外的全屏缩放尺寸，补齐 GPU 显示客户端无法接收缩放帧时的启动画面拷贝和队列完成通知。真机显示服务在内核时间 74.52 秒启动，92.19 秒首次锁存条件满足后 USB 开始初始化，92.25 秒进入阶段 12。主机配对通过，内核 UUID 为 `f4fb36c9-7dda-371c-9d0d-3e78769a2e54`，八核、SpringBoard、backboardd 通过核对。IOMFBDisplayRefresh 上下限均为 35791394，对应 120 Hz。该轮未测应用帧率。
+
+
 24B119 的 AppleUSBXDCI 采用独立寄存器布局。原生成头从槽位 168 开始声明，引导时调用通用 IOService 初始化导致控制器的工作循环和事件源为空。版本专用方法转发至原控制器，恢复初始化、电源管理和工作循环。主机从候选设备树读取芯片标识，匹配 24B119 的 USB 地址。
 
-镜像 `7f937dec` 的 USB 枚举通过，主机读到 27.2 和 24B119，桌面启动受阻。后续候选 `a9e6c33e` 在显示缩放首次锁存后发布控制器，最长等待 30 秒，真机验收待完成。七核镜像的显示数据独立记录。
+镜像 `7f937dec` 的 USB 枚举通过，主机读到 27.2 和 24B119，桌面启动受阻。候选 `a9e6c33e` 在显示缩放首次锁存后发布控制器，最长等待 30 秒。真机诊断服务报告八核，SpringBoard PID 30、backboardd PID 65。内核时间 104.06 秒 USB 硬件就绪，104.59 秒显示服务启动。123.22 到 128.27 秒三次传输返回 `kIOReturnNotReady`，字节数均为零，134.33 秒 Apple USB 控制器发布。主机通过 USB 读取内核日志，桌面验收失败。
+
+`apple-handoff` 候选 `d2f5b1ba` 将 USB 硬件初始化与控制器发布一起放入启动线程。显示传输失败时在原错误行中附带 DPU 状态、直出次数和回退次数。真机在 USB 硬件初始化前出现三次 kIOReturnNotReady，DPU 状态 0x80000003，直出与回退计数均为零。七核镜像的显示数据独立记录。
 
 ### 启动耗时
 

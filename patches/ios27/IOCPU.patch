@@ -1,0 +1,46 @@
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -54,6 +54,7 @@
+ extern "C" void console_suspend();
+ extern "C" void console_resume();
+ #if XNU_ARMCPU
++extern "C" int native_marble_cpu_sleep_ready(void) __attribute__((weak_import));
+ extern "C" void *native_marble_suspend_bind_boot(void) __attribute__((weak_import));
+ extern "C" void native_marble_suspend_restore_binding(void *) __attribute__((weak_import));
+ #endif
+@@ -268,7 +269,12 @@
+ 	IOCPU *bootCPU = NULL;
+ 	IOPMrootDomain  *rootDomain = IOService::getPMRootDomain();
+ 
+-	printf("IOCPUSleepKernel enter\n");
++#if XNU_ARMCPU
++	const bool retained_sleep = native_marble_cpu_sleep_ready && native_marble_cpu_sleep_ready() &&
++	    native_marble_suspend_bind_boot && native_marble_suspend_restore_binding;
++	if (!retained_sleep)
++#endif
++		printf("IOCPUSleepKernel enter\n");
+ 	sched_override_available_cores_for_sleep();
+ 
+ 	rootDomain->tracePoint( kIOPMTracePointSleepPlatformActions );
+@@ -285,7 +291,7 @@
+ #if XNU_ARMCPU
+ 	/* Hold the coordinator on the boot CPU while secondary CPUs park. */
+ 	void *sleep_binding = nullptr;
+-	if (native_marble_suspend_bind_boot) sleep_binding = native_marble_suspend_bind_boot();
++	if (retained_sleep) sleep_binding = native_marble_suspend_bind_boot();
+ #endif
+ 
+ 	/*
+@@ -375,9 +381,10 @@
+ 
+ 	thread_kern_set_pri(self, old_pri);
+ #if XNU_ARMCPU
+-	if (native_marble_suspend_restore_binding) native_marble_suspend_restore_binding(sleep_binding);
++	if (retained_sleep) native_marble_suspend_restore_binding(sleep_binding);
++	else
+ #endif
+-	printf("IOCPUSleepKernel exit\n");
++		printf("IOCPUSleepKernel exit\n");
+ }
+ 
+ static bool

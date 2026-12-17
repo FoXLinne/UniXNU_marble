@@ -374,16 +374,15 @@ static IOReturn panelControl(uint32_t operation,uint32_t value) {
     if (!native_marble_panel_control_available()) return kIOReturnUnsupported;
     IOLockLock(scanoutLock);
     unsigned native=0;PE_parse_boot_argn("marble-native-services",&native,sizeof(native));
-    if (native) {
-        const IOReturn result=native_marble_kernel_panel_control(operation,value,mailbox);
-        IOLockUnlock(scanoutLock);
-        return result;
-    }
     const bool panelPower = operation == MARBLE_PANEL_POWER;
-    bool resumed = false;
-    if (panelPower && value) resumed = resumeScanout();
-    mailbox->reserved[0]=value;
-    const IOReturn result=flip(operation,operation==MARBLE_PANEL_REFRESH?1000000000:500000000);
+    const bool resumed = panelPower && value && resumeScanout();
+    IOReturn result;
+    if (native) {
+        result = native_marble_kernel_panel_control(operation, value, mailbox);
+    } else {
+        mailbox->reserved[0] = value;
+        result = flip(operation, operation == MARBLE_PANEL_REFRESH ? 1000000000 : 500000000);
+    }
     if (!result && panelPower && !value) parkScanout();
     IOLockUnlock(scanoutLock);
     if (resumed && &native_legacy_direct_resumed) native_legacy_direct_resumed();
@@ -491,7 +490,11 @@ extern "C" bool native_gop_direct_scale(uint32_t width, uint32_t height);
 bool native_gop_direct_scale_supported(uint32_t width, uint32_t height)
 {
     // The two iOS 18 display zoom modes in profiles/marble-display.toml.
-    const bool displayMode = (width == 1125 && height == 2436) || (width == 960 && height == 2079);
+    bool displayMode = (width == 1125 && height == 2436) || (width == 960 && height == 2079);
+#ifdef MARBLE_IOS27
+    // 24B119 can select the native or zoomed iPhone16,2 compositor size.
+    displayMode |= (width == 1290 && height == 2796) || (width == 1179 && height == 2556);
+#endif
     return displayMode && ready && mailbox->pipe_mask == 1 &&
            mailbox->width == 1080 && mailbox->height == 2400 &&
            marble_scanout_registers[0][1] == 0 &&

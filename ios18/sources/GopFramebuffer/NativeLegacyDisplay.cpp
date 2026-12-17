@@ -166,6 +166,14 @@ class NativeLegacyDisplay;
 static NativeLegacyDisplay *gDirectDisplay=nullptr;
 extern "C" void native_legacy_direct_snapshot(void);
 extern "C" void native_legacy_direct_resumed(void);
+#ifdef MARBLE_IOS27
+extern "C" {
+extern volatile uint32_t marble_scanout_scaler[5], marble_display_transfers;
+extern volatile uint64_t native_gop_gpu_completions, native_gop_gpu_failures;
+extern unsigned marble_primary_ui_exit_count[2];
+extern volatile uint32_t native_adreno_method_stats[22][4];
+}
+#endif
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
     IOMemoryMap *bootMapping=nullptr;
@@ -242,16 +250,19 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
         }
     }
-    void addValidated(const OriginalLegacySwapRequest *request) {
-        if(isValidated(request))return;
-        unsigned slot=0;
+    bool addValidated(const OriginalLegacySwapRequest *request) {
+        if(isValidated(request))return true;
+        unsigned slot=8;
         for(unsigned i=0;i<8;++i)if(!validated[i]){slot=i;break;}
+        // Never overwrite a live queue head when the client fills every slot.
+        if(slot==8)return false;
         validated[slot]=request;validatedAt[slot]=nowUs();traceRequestIds[slot]=0;
         validatedOwners[slot]=proc_selfpid();validatedFences[slot]=0;
         uint32_t retired=0;
         validatedFenceCaptured[slot]=validatedOwners[slot]>0 && &native_adreno_owner_fences &&
             native_adreno_owner_fences(validatedOwners[slot],&validatedFences[slot],&retired,nullptr) &&
             validatedFences[slot]!=0;
+        return true;
     }
     const OriginalLegacySwapRequest *gpuRequest=nullptr;
     uint64_t gpuTraceRequest=0;
@@ -283,6 +294,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint64_t *directPages=nullptr;
     IOTimerEventSource *latchTimer=nullptr;
     const OriginalLegacySwapRequest *latchRequest=nullptr;
+    uint64_t latchRequestId=0;
     uint64_t latchStart=0,directClock=0;
     bool latchSlow=false;
     int shownSlot=-1,pendingSlot=-1;
@@ -464,7 +476,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&ns);
         const bool parked=&native_gop_scanout_is_parked && native_gop_scanout_is_parked();
         const uint32_t pending=parked ? 0 : (mdp[kCtlFlush/4]&directFlush);
-        gpuTraceEvent(GpuTraceDisplayLatch,0,latchRequest?traceId(latchRequest):0,pending,ns,shownSlot,pendingSlot);
+        gpuTraceEvent(GpuTraceDisplayLatch,0,latchRequest?latchRequestId:0,pending,ns,shownSlot,pendingSlot);
         if(pending) {
             if(ns>=50000000ull && !latchSlow) {latchSlow=true;native_legacy_direct[3]=native_legacy_direct[3]+1;}
             latchTimer->setTimeoutUS(latchSlow?8000:500);return;
@@ -481,10 +493,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         shownSlot=pendingSlot;pendingSlot=-1;
         shownSize=pendingSize;
         if (shownSize.width) ++native_legacy_scaled_latches;
-        stat(10);if(latchRequest)note(5,shownSlot,latchRequest);
+        stat(10);
         const OriginalLegacySwapRequest *request=latchRequest;latchRequest=nullptr;
-        if(request)finishTransfer(request,true);
-        else {transferred=false;kickSwapQueue();}
+        // The family can recycle a canceled request's address before the
+        // previous hardware flush completes. Match its validation generation.
+        if(request && traceId(request)==latchRequestId) {
+            if(pendingSwapRequest()==request)note(5,shownSlot,request);
+            finishTransfer(request,true);
+        } else {transferred=false;kickSwapQueue();}
     }
     // Back to the boot loader's memory (the blank frame and the copy are drawn there).
     void directToBoot() {
@@ -544,6 +560,30 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         OSSafeReleaseNULL(vsyncTimer);vsyncArmed=false;
     }
 public:
+#ifdef MARBLE_IOS27
+    bool serializeProperties(OSSerialize *serializer) const override {
+        auto *self = const_cast<NativeLegacyDisplay *>(this);
+        const uint32_t size = marble_scanout_scaler[1];
+        self->setProperty("NativeScalerWidth", size & 65535u, 32);
+        self->setProperty("NativeScalerHeight", size >> 16, 32);
+        self->setProperty("NativeScaledLatches", native_legacy_scaled_latches, 64);
+        self->setProperty("NativeDirectFlips", native_legacy_direct[0], 32);
+        self->setProperty("NativeMapFailures", native_legacy_direct[2], 32);
+        self->setProperty("NativeCopyPath", native_legacy_swapstat[7], 32);
+        self->setProperty("NativeBlankFrames", native_legacy_swapstat[8], 32);
+        self->setProperty("NativeTransfers", marble_display_transfers, 32);
+        self->setProperty("NativeGPUCopies", native_gop_gpu_completions, 64);
+        self->setProperty("NativeGPUFailures", native_gop_gpu_failures, 64);
+        self->setProperty("NativeSwapTimeouts", native_legacy_swap_timeouts, 64);
+        self->setProperty("NativeRetirements", native_legacy_swapstat[11], 32);
+        self->setProperty("NativeSlowFlips", native_legacy_swapstat[12], 32);
+        self->setProperty("NativeManifestSubmissions", native_adreno_method_stats[19][0] + native_adreno_method_stats[21][0], 32);
+        self->setProperty("NativeManifestErrors", native_adreno_method_stats[19][1] + native_adreno_method_stats[21][1], 32);
+        self->setProperty("NativeSpringBoardExits", __atomic_load_n(&marble_primary_ui_exit_count[0], __ATOMIC_ACQUIRE), 32);
+        self->setProperty("NativeBackboardExits", __atomic_load_n(&marble_primary_ui_exit_count[1], __ATOMIC_ACQUIRE), 32);
+        return IOMobileFramebufferLegacy::serializeProperties(serializer);
+    }
+#endif
     void gpuCopied(uint64_t tag) {
         struct Args {NativeLegacyDisplay *display;uint64_t tag;} args={this,tag};
         auto action=[](OSObject *,void *a0,void *,void *,void *)->IOReturn {
@@ -794,7 +834,7 @@ public:
                     stat(9);note(4,slot,request);noteFlipDelay(request);
                     shadowValid=false;pendingSlot=slot;
                     pendingSize=nextSize;
-                    latchRequest=request;transferred=true;
+                    latchRequest=request;latchRequestId=traceId(request);transferred=true;
                     latchStart=mach_absolute_time();latchSlow=false;latchTimer->setTimeoutUS(500);
                     return;
                 }
@@ -820,7 +860,8 @@ public:
             }
             return;
         }
-        if(scaled) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+        // A validated scaled swap can arrive before the GPU presenter opens.
+        // Finish that swap on the boot plane so the queue can accept the next one.
         // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
         // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
         IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
@@ -828,6 +869,43 @@ public:
             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
         }
         flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
+        if (scaled) {
+            const unsigned pixelBytes = half ? 8 : 4;
+            const uint8_t *table = half ? halfTable() : nullptr;
+            if ((half && !table) || sourceStride < uint64_t(sourceWidth) * pixelBytes ||
+                (video.v_rowBytes & 3) || !native_legacy_prepare_scanout()) {
+                OSSafeReleaseNULL(source);
+                native_legacy_transfer_observed(kIOReturnBadArgument, request, 0);
+                return;
+            }
+            const auto *base = reinterpret_cast<const uint8_t *>(source->getVirtualAddress());
+            auto *destination = reinterpret_cast<volatile uint8_t *>(bootMapping->getVirtualAddress());
+            for (uint32_t y = 0; y < height; ++y) {
+                const auto *row = base + (uint64_t(y) * sourceHeight / height) * sourceStride;
+                auto *out = reinterpret_cast<volatile uint32_t *>(destination + y * video.v_rowBytes);
+                for (uint32_t x = 0; x < width; ++x) {
+                    const auto *pixel = row + (uint64_t(x) * sourceWidth / width) * pixelBytes;
+                    uint32_t color;
+                    if (half) {
+                        uint16_t rgb[3];
+                        memcpy(rgb, pixel, sizeof(rgb));
+                        color = 0xff000000u;
+                        for (unsigned c = 0; c < 3; ++c)
+                            if (rgb[c] < 0x8000) color |= uint32_t(table[rgb[c]]) << (16 - 8 * c);
+                    } else {
+                        memcpy(&color, pixel, sizeof(color));
+                    }
+                    out[x] = color;
+                }
+            }
+            __asm__ volatile("dsb sy" ::: "memory");
+            OSSafeReleaseNULL(source);
+            shadowValid = false;
+            transferred = true;
+            native_legacy_transfer_observed(kIOReturnSuccess, request, length);
+            finishTransfer(request);
+            return;
+        }
         if(half) {
             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
@@ -923,7 +1001,16 @@ public:
     void finishTransfer(const OriginalLegacySwapRequest *request,bool force=false) {
         // Only after the real copy and store barrier: select the actual pending head and let the unchanged family release it and wake
         // waiters. This reports memory scanout completion, not a panel vblank or hardware fence.
-        if(!retireSwap(request,force))return;
+        if(!retireSwap(request,force)) {
+            // The family can drop the old head while its DPU flush is pending
+            // during a compositor restart. Never complete the replacement here.
+            if (pendingSwapRequest() != request) {
+                removeValidated(request);
+                transferred = false;
+                kickSwapQueue();
+            }
+            return;
+        }
         // The unchanged family has retired this generation and released its current reference. Permit the next independently validated
         // single pending frame. Keep the latch set while completion can reenter this method, and whenever retirement remains disabled.
         transferred=false;
@@ -1003,7 +1090,8 @@ public:
                 reason=5;accepted=true;
             }
         }
-        if(accepted){addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
+        if(accepted && !addValidated(request)){accepted=false;reason=6;}
+        if(accepted){stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
         else removeValidated(request);
         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;
     }

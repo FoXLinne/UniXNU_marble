@@ -111,8 +111,9 @@ struct Gmu {
             if(fastPolls) {--fastPolls;IODelay(10);}
             else {++elapsed;IOSleep(1);}
         }
-        IOLog("MarbleGPU: HFI command=%u header=%x status=%u error=%x reply_words=%lu elapsed=%u skipped=%x/%x/%x\n",
-            command, header, status, error, replyWords, elapsed, hfi.skipped_header, hfi.skipped_ret, hfi.skipped_code);
+        if (!quick || status || error)
+            IOLog("MarbleGPU: HFI command=%u header=%x status=%u error=%x reply_words=%lu elapsed=%u skipped=%x/%x/%x\n",
+                command, header, status, error, replyWords, elapsed, hfi.skipped_header, hfi.skipped_ret, hfi.skipped_code);
         if(firmwareError)*firmwareError=error;
         if (status) {
             volatile uint32_t *queues = hfi.shared;
