@@ -191,7 +191,7 @@ time.sleep(10)'''}
             tool.write_text(f'#!{sys.executable}\n' + source)
             tool.chmod(0o700)
         command = [sys.executable, '-c',
-                   'import marble, pathlib; marble.INPUTS = pathlib.Path.cwd(); marble.main()',
+                   'import marble, pathlib; marble.WORKSPACE = marble.INPUTS = pathlib.Path.cwd(); marble.main()',
                    'debug', 'follow', '--seconds', '6']
         env = dict(os.environ, PATH=str(self.root), PYTHONPATH=str(marble.SCRIPTS))
         for sig in (signal.SIGHUP, signal.SIGTERM):
