@@ -10,7 +10,16 @@
 | `./marble os27 check` | 通过配对的 Apple USB 核对内核、八核和界面进程 |
 | `./marble os27 --slot apple-console boot` | 八核 Apple USB，屏幕显示 XNU 启动输出 |
 | `./marble os27 --slot board-metal boot` | 七核 RootStage，核对 Data、界面进程、GPU 和面板时钟 |
-| `./marble os27 --slot apple-native boot` | 原生 1080×2400 画布，八核 Apple USB，验证画布与 DPU 直出 |
+| `./marble os27 --slot apple-native boot` | 八核 Apple USB，按当前目标配置画布与 DPU 直出 |
+
+## 24B119 界面和无线网络修复
+
+本轮源码采用 1179×2556 画布。以下为实现进度，实机效果待确认。下文的 1080×2400 数据属于早期镜像。
+
+- NativeMetal 在 A725 上按实际采样数分配纹理和堆，着色器缓存保留采样掩码。允许更换像素格式的视图使用可重解释的布局。三次滤波交给纹理单元。无边记日志中加载多个颜色附件时，绘制提交返回错误，符合条件的单采样通道改用系统内存绘制。
+- 编译队列保存调用时的描述符，完成回调在队列外运行。DPU 等待的写入完成后，由 GPU 退役事件唤醒显示服务。合成器反复使用的独占整帧缓冲区使用合并写入，释放前恢复缓存属性。
+- Wi-Fi 按无线电扫描开始和完成事件管理请求，补扫新请求中的频道。Apple80211 扫描结果与信标缓存分别维护每个调用进程的读取位置。设置首页使用 WiFiKit 的 CoreWiFi 状态监视器。
+- locationd 启动期间出现队列重定向崩溃，改用 LocationSupport 的独立服务队列。maild 初始化 CloudKit 镜像时因 SecTask 查询失败退出，邮件会话标记同步改用 EmailDaemon 的 iCloud 键值存储，保留磁盘上的镜像。
 
 原生画布 `apple-native` 从当前工作区构建，镜像摘要 `30135505`，内核 UUID `493c7cfe-5587-3f99-b350-52e9917649be`。按 [分辨率调研](DISPLAY-ADAPTATION.md) 清理屏幕分类、状态栏、圆角、传感器区域及应用界面覆盖；保留单画面显示合成和面板休眠。启动前迁移画布偏好并刷新 MobileGestalt 缓存，迁移测试覆盖写入失败、旧偏好备份和重复启动。真机通过 Apple USB、八核和界面进程核对；实际画布 1080×2400，DPU 直出 1034 次，GPU 清单提交 1408 次，缩放锁存、拷贝、GPU 错误和界面进程退出均为零。默认入口从 `os27/current` 续接通过验收的候选。用户报告可见布局异常，具体表现待补充；后续围绕原生显示参数定位。
 
