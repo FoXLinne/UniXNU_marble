@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoVm.h"
 #include "NativeAdrenoVmAlias.h"
+#include "NativeAdrenoGlobalImportIndex.h"
 extern "C" volatile uint32_t native_adreno_diag;
 extern "C" {int (*native_adreno_dram_read32)(uint64_t,uint32_t *);int (*native_adreno_cached_read32)(uint64_t,uint32_t *);
     int (*native_adreno_line_audit)(uint64_t,size_t,uint32_t *,uint32_t *);}
@@ -698,7 +699,8 @@ IOReturn NativeAdrenoVm::acquireImported(const uint64_t *retiring_vm_next,size_t
     native_adreno_coherent_skips[3]=native_adreno_coherent_skips[3]+(uint32_t)complete_skips_;
     return kIOReturnSuccess;
 }
-IOReturn NativeAdrenoVm::publishMappedScoped(const NativeAdrenoSubmitManifest *resolved,bool is_ws)
+IOReturn NativeAdrenoVm::publishMappedScoped(const NativeAdrenoSubmitManifest *resolved,bool is_ws,
+                                             NativeAdrenoGlobalImportIndex *imports)
 {
     if(!resolved || !resolved->complete || !maintainScoped())return publishMapped();
     if(!attached_ || poisoned_)return kIOReturnNotReady;
@@ -755,13 +757,22 @@ IOReturn NativeAdrenoVm::publishMappedScoped(const NativeAdrenoSubmitManifest *r
         const bool seed_eligible=(seed_mode>=2u) || (seed_mode==1u && !gpu_writes);
         const bool range_covered=(cpu_tag!=0 && cpu_tag==m.last_cleaned_cpu_tag &&
                                   lo_p>=m.cleaned_lo_page && hi_p<=m.cleaned_hi_page);
-        if(gpu_writes && (m.work&WorkComplete))++m.gpu_write_jobs;
         if(seed_eligible && range_covered) {
+            // A reused full-frame compositor target with the same CPU seed
+            // can stay write-combined for the duration of the import.
+            if(is_ws && gpu_writes && min_lo==0 && max_hi==bo_bytes && bo_bytes>=(8ULL<<20) &&
+               !m.gpu_write_jobs && !m.maint_pins && !m.alias_peers && !m.alias_flags &&
+               !alias_degraded_ && imports && imports->promoteExclusive(*m.memory)) {
+                delist(&m);
+                enlist(&m);
+                --i; // delist moved the last care entry to this position
+            } else if(gpu_writes && (m.work&WorkComplete))++m.gpu_write_jobs;
             ++seed_skip_calls;
             seed_skip_bytes+=sub_bytes;
             native_adreno_maint_kind[m.kind][2]=native_adreno_maint_kind[m.kind][2]+1;
             continue;
         }
+        if(gpu_writes && (m.work&WorkComplete))++m.gpu_write_jobs;
         if(m.memory->publishForDevice((size_t)min_lo,sub_bytes,gpu_writes,distrust_write_combined_,NativeAdrenoPhaseSubmit))
             return fail(ArmSmmu4KIoError);
         noteKind(m.kind,sub_bytes);

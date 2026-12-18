@@ -987,7 +987,7 @@ IOReturn NativeAdrenoSubmit::submit(NativeAdrenoVm *vm,const NativeAdrenoSubmitB
     const bool sample=auditsWanted() && !(coherence_turn++&63);
     if(sample)(void)vm_->sampleWord(buffers[0].iova,&cached,&before);
     vm_->obs3AuditSubmit(manifest,&pending_manifest_,next_owner_,is_ws);
-    IOReturn status=vm_->publishMappedScoped(&pending_manifest_,is_ws);
+    IOReturn status=vm_->publishMappedScoped(&pending_manifest_,is_ws,&global_imports_);
     if(!status && sample) {
         (void)vm_->sampleWord(buffers[0].iova,&ignored,&after);
         native_adreno_coherence[0]=native_adreno_coherence[0]+1;

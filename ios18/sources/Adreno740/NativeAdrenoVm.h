@@ -6,6 +6,7 @@
 #include "ArmSmmu4KStreams.h"
 #include "NativeAdrenoHandleIndex.h"
 #include "NativeAdrenoPhysPageIndex.h"
+class NativeAdrenoGlobalImportIndex;
 struct NativeAdrenoVmRegion {
     NativeAdrenoTablePages *tables;
     ArmSmmu4KLiveArena *arena;
@@ -241,7 +242,8 @@ public:
     bool maintainScopedEnabled() const;
     /* OPT-A1: manifest-scoped cache maintenance (falls back to full publishMapped/acquireImported
      * whenever !complete, gpu-maint-scoped=0, or gpu-maint-all=1; owned BOs are never skipped). */
-    IOReturn publishMappedScoped(const NativeAdrenoSubmitManifest *resolved,bool is_ws);
+    IOReturn publishMappedScoped(const NativeAdrenoSubmitManifest *resolved,bool is_ws,
+                                 NativeAdrenoGlobalImportIndex *imports=nullptr);
     IOReturn acquireImportedScoped(const NativeAdrenoSubmitManifest &manifest,bool is_ws);
     /* Two-phase completion cache maintenance: collect & pin mappings under g.lock, run dc civac unlocked,
      * then unpin & finish accounting back under g.lock (never holds g.lock across multi-MiB dc civac). */

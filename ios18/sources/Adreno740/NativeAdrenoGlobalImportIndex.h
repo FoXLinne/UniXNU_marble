@@ -26,10 +26,11 @@ class NativeAdrenoGlobalImportIndex final {
     Cell *cells_ = nullptr;
     size_t size_ = 0, count_ = 0;
     size_t live_imports_ = 0;
-    size_t partial_alias_pages_ = 0;
+    size_t partial_alias_pages_ = 0, temporary_wc_pages_ = 0;
     bool degraded_ = false;
 
     static constexpr uint64_t kPfnMask = (UINT64_C(1) << 36) - 1;
+    static constexpr uint64_t kTemporaryWC = UINT64_C(1) << 36;
     static constexpr unsigned kCountShift = 56;
 
     static uint64_t pack(uint64_t pfn4, uint32_t cnt) {
@@ -109,7 +110,7 @@ class NativeAdrenoGlobalImportIndex final {
                 cells_[i].sig_hash = 0;
                 ++partial_alias_pages_;
             }
-            cells_[i].pfn_and_count = pack(pfn4, cnt + 1u);
+            cells_[i].pfn_and_count = pack(pfn4, cnt + 1u) | (v & kTemporaryWC);
             return true;
         }
         return false;
@@ -124,9 +125,10 @@ class NativeAdrenoGlobalImportIndex final {
         }
         const uint32_t cnt = countOf(cells_[i].pfn_and_count);
         if (cnt > 1u) {
-            cells_[i].pfn_and_count = pack(pfn4, cnt - 1u);
+            cells_[i].pfn_and_count -= UINT64_C(1) << kCountShift;
             return;
         }
+        if (cells_[i].pfn_and_count & kTemporaryWC) --temporary_wc_pages_;
         if (cells_[i].sig_hash == 0 && partial_alias_pages_ > 0) --partial_alias_pages_;
         for (size_t j = i;;) {
             j = (j + 1) & mask;
@@ -149,7 +151,7 @@ public:
         size_ = 0;
         count_ = 0;
         live_imports_ = 0;
-        partial_alias_pages_ = 0;
+        partial_alias_pages_ = temporary_wc_pages_ = 0;
         degraded_ = false;
     }
 
@@ -157,6 +159,51 @@ public:
     size_t partialAliasPages() const { return partial_alias_pages_; }
     bool degraded() const { return degraded_; }
     size_t liveImports() const { return live_imports_; }
+
+private:
+    size_t findPage(uint64_t page) const {
+        const size_t mask = size_ - 1;
+        size_t slot = home(page);
+        while (cells_[slot].pfn_and_count && pfnOf(cells_[slot].pfn_and_count) != page)
+            slot = (slot + 1) & mask;
+        return slot;
+    }
+public:
+    // A second import can outlive the compositor's WC mapping. Keep that
+    // import on the cache-maintained path until its own last unmap.
+    bool overlapsTemporaryWC(const NativeAdrenoMemory &memory) const {
+        if (!temporary_wc_pages_) return false;
+        if (degraded_) return true;
+        if (!cells_) return false;
+        for (size_t i = 0; i < memory.spanCount(); ++i) {
+            const auto &span = memory.spans()[i];
+            for (size_t off = 0; off < span.bytes; off += 4096)
+                if (cells_[findPage((span.physical + off) >> 12)].pfn_and_count & kTemporaryWC)
+                    return true;
+        }
+        return false;
+    }
+    // The submission gate serializes promotion with every import and map.
+    bool promoteExclusive(NativeAdrenoMemory &memory) {
+        if (degraded_ || !cells_ || !memory.spans() || !memory.spanCount()) return false;
+        for (size_t i = 0; i < memory.spanCount(); ++i) {
+            const auto &span = memory.spans()[i];
+            for (size_t off = 0; off < span.bytes; off += 4096) {
+                const size_t slot = findPage((span.physical + off) >> 12);
+                if (countOf(cells_[slot].pfn_and_count) != 1 || !cells_[slot].sig_hash) return false;
+            }
+        }
+        if (memory.promoteImportedWriteCombined() != kIOReturnSuccess) return false;
+        for (size_t i = 0; i < memory.spanCount(); ++i) {
+            const auto &span = memory.spans()[i];
+            for (size_t off = 0; off < span.bytes; off += 4096) {
+                auto &bits = cells_[findPage((span.physical + off) >> 12)].pfn_and_count;
+                if (!(bits & kTemporaryWC)) ++temporary_wc_pages_;
+                bits |= kTemporaryWC;
+            }
+        }
+        return true;
+    }
 
     void trackMap(const NativeAdrenoMemory *memory) {
         if (!memory || !memory->imported()) return;

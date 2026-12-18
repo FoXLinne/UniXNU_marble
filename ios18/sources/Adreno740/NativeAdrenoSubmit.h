@@ -351,6 +351,7 @@ public:
     uint64_t querySurfaceGen(uint64_t first_pa,uint64_t mid_pa,uint64_t last_pa,uint64_t byte_len=0) const;
     /* M4.9 #767 Fix #4: device-global partial imported alias tracking across all client VMs. */
     void trackImportedSurfaceMap(const NativeAdrenoMemory *memory) {global_imports_.trackMap(memory);}
+    bool overlapsTemporaryWC(const NativeAdrenoMemory &memory) const {return global_imports_.overlapsTemporaryWC(memory);}
     void trackImportedSurfaceUnmap(const NativeAdrenoMemory *memory) {global_imports_.trackUnmap(memory);}
     bool hasPartialImportedAlias() const {return global_imports_.hasPartialAlias();}
     size_t partialImportedAliasPages() const {return global_imports_.partialAliasPages();}

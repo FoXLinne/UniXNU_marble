@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoMemory.h"
 #include "NativeAdrenoPool.h"
+#include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/cpu_data.h>
 #include <vm/vm_map.h>
@@ -17,6 +18,14 @@ extern "C" boolean_t pmap_valid_address(uint64_t physical);
 static inline bool kernelPage(uint64_t physical) {return pmap_valid_address(physical)!=0;}
 extern "C" void pmap_set_cache_attributes(ppnum_t pn,unsigned int cacheattr);
 extern "C" unsigned int pmap_cache_attributes(ppnum_t pn);
+// XNU 12377 unified_page_list_t with type UNIFIED_PAGE_LIST_TYPE_UPL_ARRAY.
+// The driver SDK exposes the page numbers but hides the VM-private iterator.
+struct NativeAdrenoUplPageInfo { ppnum_t phys_addr; uint32_t flags; };
+struct NativeAdrenoUnifiedPageList {
+    struct { NativeAdrenoUplPageInfo *upl_info; unsigned int upl_size; } upl;
+    uint8_t type;
+};
+extern "C" void pmap_batch_set_cache_attributes(const NativeAdrenoUnifiedPageList *,unsigned int);
 /* Time and bytes of every CPU cache maintenance pass (the board page shows them per submission), and the pages user BOs made
  * write-combined: [0] ticks, [1] bytes, [2] longest pass in ticks, [3] passes, [4] write-combined pages now. */
 extern "C" {volatile uint64_t native_adreno_cache_stats[5];}
@@ -275,6 +284,7 @@ IOReturn NativeAdrenoMaintainPhysicalSpans(const NativeAdrenoPhysicalSpan *spans
 IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,size_t count,bool write_combined)
 {
     if(!spans || !count)return kIOReturnBadArgument;
+    if(get_preemption_level() || ml_at_interrupt_context())return kIOReturnNotReady;
     uint64_t pages=0;
     for(size_t i=0;i<count;++i) {
         const NativeAdrenoPhysicalSpan &span=spans[i];
@@ -282,9 +292,33 @@ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,siz
             !kernelPage(span.physical) || !kernelPage(span.physical+span.bytes-4096))return kIOReturnBadArgument;
         pages+=span.bytes/4096;
     }
-    for(size_t i=0;i<count;++i)
-        for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096)
-            pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)>>12),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
+    if(pages>UINT32_MAX)return kIOReturnBadArgument;
+    // Validate every page before changing the first mapping. A buffer with
+    // mixed CPU cache modes must keep its original page attributes.
+    if(write_combined) {
+        for(size_t i=0;i<count;++i)
+            for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096) {
+                const auto page=(ppnum_t)((spans[i].physical+offset)>>12);
+                if((pmap_cache_attributes(page)&VM_WIMG_MASK)!=VM_WIMG_DEFAULT)return kIOReturnUnsupported;
+            }
+    }
+    const unsigned int attr=write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT;
+    NativeAdrenoUplPageInfo *list=IONewData(NativeAdrenoUplPageInfo,(size_t)pages);
+    if(list) {
+        size_t n=0;
+        for(size_t i=0;i<count;++i)
+            for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096)
+                list[n++]={(ppnum_t)((spans[i].physical+offset)>>12),0};
+        const NativeAdrenoUnifiedPageList batch={{list,(unsigned int)pages},0};
+        pmap_batch_set_cache_attributes(&batch,attr);
+        IODeleteData(list,NativeAdrenoUplPageInfo,(size_t)pages);
+    } else {
+        // Restoration must also work when releasing a buffer under pressure.
+        if(write_combined)return kIOReturnNoMemory;
+        for(size_t i=0;i<count;++i)
+            for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096)
+                pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)>>12),attr);
+    }
     if(write_combined)__atomic_fetch_add(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
     else __atomic_fetch_sub(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
     return kIOReturnSuccess;

@@ -314,6 +314,8 @@ IOReturn NativeAdrenoUserClient::importBo(const NativeAdrenoAbiBoImport *request
         if(entry->memory.release()!=kIOReturnSuccess) {entry->used=true;entry->unreleasable=true;++live_;}
         return status;
     }
+    if(entry->memory.ownerUncached() && submit_->overlapsTemporaryWC(entry->memory))
+        entry->memory.maintainImportedAlias();
     publish(*entry);
     entry->mapped=0;entry->iova=0;entry->mapped_state=false;entry->imported=true;entry->imported_pid=proc_selfpid();
     reply->handle=entry->handle;
@@ -382,7 +384,10 @@ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
         if(!importRwCoherentAllowed() || entry->memory.ownerUncached() || eff_shareability!=3u)
             return kIOReturnBadArgument;
     }
-    const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u) && !entry->memory.ownerUncached()) || (!entry->memory.imported() && ownedCoherent());
+    // The compositor may have changed the CPU attribute between import and map.
+    const bool temporary_wc=entry->memory.imported() && submit_->overlapsTemporaryWC(entry->memory);
+    if(temporary_wc) {eff_writeback=0u;eff_shareability=2u;}
+    const bool coherent=(entry->memory.imported() && !temporary_wc && native_adreno_io_coherent && !(permissions&2u) && !entry->memory.ownerUncached()) || (!entry->memory.imported() && ownedCoherent());
     const IOReturn status=vm_->map(&entry->memory,0,request->iova,permissions,
         coherent?1u:eff_writeback,coherent?3u:eff_shareability,&handle);
     if(status)return status;
@@ -615,7 +620,7 @@ IOReturn NativeAdrenoUserClient::submitInner(const NativeAdrenoAbiSubmit *reques
     used_=true;
     ring_->useContext(context_);
     submit_->nextOwner(proc_selfpid());
-    submit_->nextIsCompositor(stats_slot_==0);
+    submit_->nextIsCompositor(render_server_);
     submit_->nextPriority(submitPriority());
     submit_->nextRole(task_get_gpu_role(current_task()));
     const IOReturn status=submit_->submit(vm_,buffers,request->buffer_count,

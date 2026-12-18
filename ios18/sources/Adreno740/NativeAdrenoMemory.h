@@ -61,6 +61,7 @@ class NativeAdrenoMemory final {
     bool read_only_=false;
     /* An import whose every page the pmap holds non-cacheable (iPadOS 27's display surfaces are write-combined): nothing to maintain. */
     bool owner_uncached_=false;
+    bool imported_wc_promoted_=false;
     void *mapping_=nullptr;
     NativeAdrenoPhysicalSpan *spans_=nullptr;
     size_t bytes_=0,span_count_=0,span_capacity_=0;
@@ -127,6 +128,8 @@ public:
     /* An import of memory the owner maps read-only (the kernel could pin it for reading only): the GPU may read it, never write it. */
     bool readOnly() const {return read_only_;}
     bool ownerUncached() const {return owner_uncached_;}
+    void maintainImportedAlias() {owner_uncached_=false;}
+    IOReturn promoteImportedWriteCombined();
     /* After allocate(), before any device or client mapping: cleans and invalidates the pages and makes every CPU mapping of them
      * write-combined, so publishForDevice/acquireDeviceWrites have nothing left to do. release() restores the default attribute. */
     IOReturn makeWriteCombined();

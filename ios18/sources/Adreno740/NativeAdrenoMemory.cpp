@@ -433,6 +433,16 @@ IOReturn NativeAdrenoMemory::borrow(void *mapping,uint64_t physical,size_t bytes
     bzero(mapping_,bytes);
     return kIOReturnSuccess;
 }
+IOReturn NativeAdrenoMemory::promoteImportedWriteCombined()
+{
+    if(!imported_ || !prepared_ || read_only_ || quarantined_ || owner_uncached_ ||
+       !span_count_ || !spans_)return kIOReturnNotReady;
+    const IOReturn status=NativeAdrenoSetPagesCacheMode(spans_,span_count_,true);
+    if(status)return status;
+    imported_wc_promoted_=true;
+    owner_uncached_=true;
+    return kIOReturnSuccess;
+}
 IOReturn NativeAdrenoMemory::makeWriteCombined()
 {
     if(!descriptor_ || system_ || imported_ || !prepared_ || quarantined_ || device_references_ || write_combined_ || !mapping_ || !span_count_)
@@ -467,6 +477,12 @@ IOReturn NativeAdrenoMemory::release()
         write_combined_=false;
     }
     if(imported_) {
+        if(imported_wc_promoted_) {
+            const IOReturn status=NativeAdrenoSetPagesCacheMode(spans_,span_count_,false);
+            if(status) {quarantined_=true;return status;}
+            imported_wc_promoted_=false;
+            owner_uncached_=false;
+        }
         if(prepared_) {
             IOReturn status=imported_->complete();
             if(status!=kIOReturnSuccess) {quarantined_=true;return status;}
