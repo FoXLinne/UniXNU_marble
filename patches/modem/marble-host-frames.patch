@@ -1,0 +1,43 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -20,4 +20,7 @@
+
+ #include "coachz_bb_qmux.h"
++#include "MarbleHostFrames.h"
++#include "MarbleNasDelivery.h"
++extern "C" { volatile uint32_t native_xigua_frames[12],native_xigua_signal_delivery[2][20]; }
+ #include "coachz_bb_sahara.h"
+ #include "coachz_bb_control.h"
+@@ -212,4 +215,6 @@
+ static void bb_enqueue_owned(uint32_t channel,uint8_t *copy,uint32_t len)
+ {
++  if (channel==CBH_QMUX1 || channel==CBH_QMUX2)
++    marbleNasDelivery(copy,len,native_xigua_signal_delivery[channel==CBH_QMUX2]);
+   bb_channel *c=&bb_ch[channel];
+   c->frames[(c->head + c->count++) % BB_QUEUE] = { len, copy };
+@@ -220,5 +225,10 @@
+ static void bb_push(uint32_t channel, const uint8_t *data, uint32_t len)
+ {
+-  if (channel == CBH_QMUX1 || channel == CBH_QMUX2) bb_trace_frame("to-host", channel == CBH_QMUX1 ? 1u : 2u, data, len);
++  if (channel == CBH_QMUX1 || channel == CBH_QMUX2) {
++    if (!marbleHostFrame(data,len)) { ++native_xigua_frames[2]; return; }
++    ++native_xigua_frames[channel==CBH_QMUX2];
++    if (data[4]==3 && data[6]==2 && cbq_rd16(data+9)==0x4d) ++native_xigua_frames[3];
++    bb_trace_frame("to-host", channel == CBH_QMUX1 ? 1u : 2u, data, len);
++  }
+   bb_channel *c = &bb_ch[channel];
+   uint8_t *copy = len && len <= BB_FRAME_MAX ? static_cast<uint8_t *>(IOMallocData(len)) : nullptr;
+--- a/MarbleSimState.inc
++++ b/MarbleSimState.inc
+@@ -56,4 +56,5 @@
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu)
+ {
++  mlObserve(r,sdu,r.len);
+   if (r.service != CBD_SVC_UIM || r.channel >= CBQ_CHANNELS || !sdu ||
+       r.len < 7 || cbd_rd16(sdu+5) != r.len-7 || !mcClient(r)) return;
+@@ -72,4 +73,5 @@
+ static void bb_sim_answer(const struct cbq_result &r, const uint8_t *sdu, uint32_t n)
+ {
++  mlObserve(r,sdu,n);
+   if (r.service != CBD_SVC_UIM || !sdu || n < 7u || sdu[0] != 2u ||
+       cbd_rd16(sdu + 3) != CBD_UIM_READ_TRANSPARENT || cbd_rd16(sdu+5) != n-7) return;

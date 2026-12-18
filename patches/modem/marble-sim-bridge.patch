@@ -1,0 +1,110 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -394,5 +394,4 @@
+   if (marbleNasHost(r, sdu)) return;
+   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+-  bb_sim_request(r, sdu);
+   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
+     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_INTERNAL, nullptr, 0, bb_out, BB_FRAME_MAX);
+@@ -417,6 +416,8 @@
+   const struct cbd_fix f = cbd_endpoint_fix(r.service, sdu, r.len, bb_fix, sizeof bb_fix);
+   if (!f.len) {
+-    if (bb_queue_tx(r.local_port, r.node, r.port, sdu, r.len))
++    if (bb_queue_tx(r.local_port, r.node, r.port, sdu, r.len)) {
++      bb_sim_request(r, sdu);
+       bb_voice_bind_sent(r, sdu, sdu);
++    }
+     return;
+   }
+@@ -444,4 +445,8 @@
+     if (index < CBQ_MAX_CLIENTS && bb_qmux.client[index].used && bb_qmux.client[index].service == CBE_SVC_UIM &&
+         bb_qmux.generation[index]==held.generation && bb_qmux.client[index].cid == bb_uim_cid[bb_uim_head]) {
++      const auto &client = bb_qmux.client[index];
++      const cbq_result request = {CBQ_TO_MODEM, held.len, held.node, held.port, held.local_port,
++                                  client.channel, client.service, client.cid};
++      bb_sim_request(request, held.data);
+       bb_pending_add(held);
+     } else IOFreeData(held.data, held.len);
+@@ -484,54 +489,5 @@
+ }
+
+-// The activation indication (coachz_bb_data.h) to the BSP client that registered, with slot one's ICCID and IMSI once the card gave them.
+-static uint8_t bb_iccid[CBD_ICCID_BYTES], bb_imsi[CBD_IMSI_BYTES], bb_iccid_known, bb_imsi_known, bb_act_channel, bb_act_cid;
+-static void bb_activation_indicate(void)
+-{
+-  if (!bb_act_known) return;
+-  uint8_t tlvs[CBD_ACTIVATION_SIM_TLVS];
+-  const uint32_t t = cbd_activation_state(tlvs, sizeof tlvs, bb_iccid_known ? bb_iccid : nullptr, bb_imsi_known ? bb_imsi : nullptr);
+-  const uint32_t n = cbq_private_indication(CBD_BSP_ACTIVATION_REGISTER, CBD_SVC_BSP, bb_act_cid, tlvs, t, bb_out, BB_FRAME_MAX);
+-  if (n) bb_push(bb_act_channel, bb_out, n);
+-}
+-
+-// CommCenter's own EF_ICCID and EF_IMSI reads: the request's client, transaction and file, so the answer can be recognized. Never logged.
+-struct bb_sim_read { uint8_t used, channel, cid; uint16_t txn, file; };
+-static bb_sim_read bb_sim_reads[8];
+-static uint32_t bb_sim_next;
+-static void bb_carrier_reset()
+-{
+-  bb_iccid_known=bb_imsi_known=bb_act_channel=bb_act_cid=0;
+-  memset(bb_iccid,0,sizeof bb_iccid);
+-  memset(bb_imsi,0,sizeof bb_imsi);
+-  memset(bb_sim_reads,0,sizeof bb_sim_reads);
+-  bb_sim_next=0;
+-}
+-static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu)
+-{
+-  if (r.service != CBD_SVC_UIM) return;
+-  const uint32_t file = cbd_uim_read_file(sdu, r.len);
+-  if (file != CBD_EF_ICCID && file != CBD_EF_IMSI) return;
+-  bb_sim_reads[bb_sim_next++ % 8] = { 1, r.channel, r.cid, cbd_rd16(sdu + 1), (uint16_t)file };
+-}
+-static void bb_sim_answer(const struct cbq_result &r, const uint8_t *sdu, uint32_t n)
+-{
+-  if (r.service != CBD_SVC_UIM || n < 7u || sdu[0] != 2u || cbd_rd16(sdu + 3) != CBD_UIM_READ_TRANSPARENT) return;
+-  for (auto &q : bb_sim_reads) {
+-    if (!q.used || q.channel != r.channel || q.cid != r.cid || q.txn != cbd_rd16(sdu + 1)) continue;
+-    q.used = 0;
+-    uint8_t ef[16], value[CBD_ICCID_BYTES];
+-    const uint32_t len = cbd_uim_read_content(sdu, n, ef, sizeof ef);
+-    const bool iccid = q.file == CBD_EF_ICCID;
+-    if (iccid ? !cbd_iccid_from_ef(ef, len, value) : !cbd_imsi_from_ef(ef, len, value)) return;
+-    uint8_t *have = iccid ? bb_iccid : bb_imsi, *known = iccid ? &bb_iccid_known : &bb_imsi_known;
+-    const uint32_t size = iccid ? CBD_ICCID_BYTES : CBD_IMSI_BYTES;
+-    if (*known && !memcmp(value, have, size)) return;
+-    memcpy(have, value, size); *known = 1;
+-    printf("COACHZ baseband: slot one %s read from the card, activation indication %s\n", iccid ? "ICCID" : "IMSI",
+-           bb_act_known ? "sent again with it" : "waits for registration");
+-    bb_activation_indicate();
+-    return;
+-  }
+-}
++#include "MarbleCarrier.inc"
+
+ // A private request the bridge answers itself: 1 when it did.
+@@ -581,9 +537,5 @@
+     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, 0, 0, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+-    bb_act_known = 1; bb_act_channel = (uint8_t)channel; bb_act_cid = r.cid;
+-    bb_activation_indicate();
+-    if (bb_activations++ < 4)
+-      printf("COACHZ baseband: activation register answered, state activated, slot one ICCID %s, IMSI %s\n", bb_iccid_known ? "included" : "not read yet",
+-             bb_imsi_known ? "included" : "not read yet");
++    if (n) mcRegister(channel, r);
+     return 1;
+   }
+@@ -1516,4 +1468,8 @@
+   IOLockLock(bb_lock);
+   if (service==9) bb_voice_peer_removed(node,port);
++  if (service == CBD_SVC_UIM) {
++    const auto *server=cbq_server_find(&bb_qmux, service);
++    if (server && server->node==node && server->port==port) mcUimGone();
++  }
+   marbleNasServiceGone(service, node, port);
+   cbq_server_del(&bb_qmux, service, node, port);
+@@ -1582,5 +1538,5 @@
+   IOLockLock(bb_lock);
+   const unsigned reset_message=maPoll();
+-  if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
++  if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); mcPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
+   if (native_xigua_voice2[0]) mvPoll();
+   const unsigned boot_message=bb_native_boot_event();

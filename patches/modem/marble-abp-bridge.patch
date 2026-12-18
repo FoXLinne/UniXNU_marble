@@ -1,0 +1,119 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -208,4 +208,14 @@
+ }
+
++static void bb_enqueue_owned(uint32_t channel,uint8_t *copy,uint32_t len)
++{
++  bb_channel *c=&bb_ch[channel];
++  c->frames[(c->head + c->count++) % BB_QUEUE] = { len, copy };
++  c->frames_out++;
++  c->bytes_out += len;
++  IOLockWakeup(bb_lock, c, false);
++  if (c->reads_waiting && bb_complete_call) thread_call_enter(bb_complete_call);
++}
++
+ static void bb_push(uint32_t channel, const uint8_t *data, uint32_t len)
+ {
+@@ -224,9 +234,5 @@
+   }
+   memcpy(copy, data, len);
+-  c->frames[(c->head + c->count++) % BB_QUEUE] = { len, copy };
+-  c->frames_out++;
+-  c->bytes_out += len;
+-  IOLockWakeup(bb_lock, c, false);
+-  if (c->reads_waiting && bb_complete_call) thread_call_enter(bb_complete_call);
++  bb_enqueue_owned(channel,copy,len);
+ }
+
+@@ -378,4 +384,5 @@
+ {
+   if (bb_native_power_block_radio_request(r,sdu)) return;
++  if (maHostReset(r,sdu)) return;
+   if (!cbd_board_request_allowed(r.service,sdu,r.len) || !bb_embedded_host_allowed(r.service,sdu,r.len)) {
+     const uint32_t n=cbq_private_answer(sdu,r.service,r.cid,CBQ_ERR_NOT_SUPPORTED,nullptr,0,bb_out,sizeof bb_out);
+@@ -476,5 +483,5 @@
+
+ // The activation indication (coachz_bb_data.h) to the BSP client that registered, with slot one's ICCID and IMSI once the card gave them.
+-static uint8_t bb_iccid[CBD_ICCID_BYTES], bb_imsi[CBD_IMSI_BYTES], bb_iccid_known, bb_imsi_known, bb_act_known, bb_act_channel, bb_act_cid;
++static uint8_t bb_iccid[CBD_ICCID_BYTES], bb_imsi[CBD_IMSI_BYTES], bb_iccid_known, bb_imsi_known, bb_act_channel, bb_act_cid;
+ static void bb_activation_indicate(void)
+ {
+@@ -490,4 +497,12 @@
+ static bb_sim_read bb_sim_reads[8];
+ static uint32_t bb_sim_next;
++static void bb_carrier_reset()
++{
++  bb_iccid_known=bb_imsi_known=bb_act_channel=bb_act_cid=0;
++  memset(bb_iccid,0,sizeof bb_iccid);
++  memset(bb_imsi,0,sizeof bb_imsi);
++  memset(bb_sim_reads,0,sizeof bb_sim_reads);
++  bb_sim_next=0;
++}
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu)
+ {
+@@ -1296,12 +1311,26 @@
+     IOLockLock(bb_lock);
+     const int result = cbc_call(&bb_control, selector, args->scalarInput, args->scalarInputCount, out, &nout);
+-    if (!result && bb_native_control.epoch) {
++    const bool reset=selector==CBC_RESET_MODEM || selector==CBC_POWERCYCLE;
++    auto *abp=native_xigua_abp;
++    if (abp[0]) {
++      if (selector==CBC_RESET_MODEM) maCount(1);
++      if (selector==CBC_POWERCYCLE) maCount(2);
++      if (selector==CBC_POWER) maCount(3);
++      if (selector==CBC_GET_RESET) maCount(4);
++      abp[16]=bb_control.resets;abp[17]=bb_control.calls;
++      abp[18]=bb_control.unsupported;abp[19]=bb_control.last_unsupported;
++    }
++    if (!result && bb_native_control.epoch && (reset || selector==CBC_POWER)) {
++      if (abp[0]) bb_native_boot_retire();
++      else if (reset || !bb_control.powered) bb_native_boot_mode_event(0xff);
+       bb_native_power_request(selector);
+-      if (selector==CBC_RESET_MODEM || selector==CBC_POWERCYCLE ||
+-          (selector==CBC_POWER && !bb_control.powered)) bb_native_boot_mode_event(0xff);
+-    }
+-    // A reset or power-on goes back to before SendImage: nothing greets until the next one.
+-    if (!result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE || (selector == CBC_POWER && args->scalarInputCount && args->scalarInput[0]))) {
+-      bb_boot_image_sent = false;
++      if (reset) maReset();
++    }
++    if (!result && selector==CBC_GET_RESET && bb_abp_reset.pending && nout) {
++      out[0]=1;maCount(20);
++    }
++    if (!result && (reset || (selector==CBC_POWER && args->scalarInputCount && args->scalarInput[0])) &&
++        !bb_abp_reset.pending) {
++      bb_boot_image_sent=false;
+       bb_flush(CBH_SAHARA);
+     }
+@@ -1497,5 +1526,6 @@
+   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
+     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
+-    if (bb_nas_state_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
++    if (maReply(r,static_cast<const uint8_t *>(body),size) ||
++        bb_nas_state_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+         mtReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) || bb_embedded_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+         bb_native_boot_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+@@ -1539,4 +1569,5 @@
+   uint32_t n = 0, released[16], r = 0, port;
+   IOLockLock(bb_lock);
++  const unsigned reset_message=maPoll();
+   if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
+   if (native_xigua_voice2[0]) mvPoll();
+@@ -1557,8 +1588,12 @@
+   }
+   IOLockUnlock(bb_lock);
+-  if (boot_message && reset_service) {
+-    const auto result=reset_service->messageClients(boot_message);
+-    native_xigua_control[12]=native_xigua_control[12]+1;
+-    native_xigua_control[13]=unsigned(result);
++  if ((reset_message || boot_message) && reset_service) {
++    const unsigned msg=reset_message?reset_message:boot_message;
++    const auto result=reset_service->messageClients(msg);
++    if (msg==kAbpAliveDetected) {
++      native_xigua_control[12]=native_xigua_control[12]+1;
++      native_xigua_control[13]=unsigned(result);
++    }
++    if (reset_message) native_xigua_abp[msg==kAbpResetDetected?8:12]=unsigned(result);
+   }
+   for (uint32_t i=0; i<r; i++) bb_del_client(released[i]);

@@ -1,0 +1,35 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -369,4 +369,5 @@
+ #include "MarbleDataOwner.inc"
+ #include "MarbleWdsOwner.inc"
++#include "MarbleNasBridge.inc"
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
+
+@@ -380,4 +381,5 @@
+     return;
+   }
++  if (marbleNasHost(r, sdu)) return;
+   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+   bb_sim_request(r, sdu);
+@@ -1468,4 +1470,5 @@
+   if (!bb_lock) return;
+   IOLockLock(bb_lock);
++  marbleNasServiceGone(service, node, port);
+   cbq_server_del(&bb_qmux, service, node, port);
+   if (service==CBD_SVC_DPM || service==CBD_SVC_WDA) marble_data_retire();
+@@ -1489,5 +1492,6 @@
+   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
+     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
+-    if (mtReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) || bb_embedded_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
++    if (bb_nas_state_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
++        mtReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) || bb_embedded_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+         bb_native_boot_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+         bb_native_power_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size)) {
+@@ -1529,5 +1533,5 @@
+   uint32_t n = 0, released[16], r = 0, port;
+   IOLockLock(bb_lock);
+-  if (bb_native_control.epoch) { marble_control_poll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
++  if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
+   const unsigned boot_message=bb_native_boot_event();
+   IOService *reset_service=bb_baseband_service;
