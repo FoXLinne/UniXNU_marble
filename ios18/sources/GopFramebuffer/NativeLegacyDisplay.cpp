@@ -11,6 +11,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/clock.h>
 #include <sys/proc.h>
@@ -63,6 +64,9 @@ extern "C" {volatile uint32_t native_legacy_owner_idle_swaps;}
 extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
 extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 extern "C" bool native_adreno_owner_fences(int32_t,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+extern "C" void native_adreno_register_display_wake(void (*)(void *),void *) __attribute__((weak_import));
+extern "C" void native_adreno_arm_display_watch(uint32_t,uint32_t,uint32_t,bool) __attribute__((weak_import));
+extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
 // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
 // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
 // begun, 3 fence passed, 4 flipped to a slot, 5 latched, 6 retired, 7 offered to the GPU copy, 8 blank frame. native_legacy_snap is the 64
@@ -313,6 +317,43 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint64_t fenceSince=0;
     bool fenceCaptured=false,fenceSlow=false;
     IOTimerEventSource *fenceTimer=nullptr;
+    IOInterruptEventSource *fenceWakeSource=nullptr;
+    const OriginalLegacySwapRequest *observedFenceFor=nullptr;
+    // The retirement callback can run under the GPU submit lock. It only
+    // signals the display work loop, which owns all swap and timer state.
+    static void onGpuFencePass(void *cookie) {
+        static_cast<IOInterruptEventSource *>(cookie)->interruptOccurred(nullptr,nullptr,0);
+    }
+    static void fenceWakeFired(OSObject *owner,IOInterruptEventSource *,int) {
+        static_cast<NativeLegacyDisplay *>(owner)->fenceTick();
+    }
+    void startFenceWake() {
+        IOWorkLoop *loop=getWorkLoop();
+        if(!primary || !loop || !fenceTimer || !&native_adreno_register_display_wake ||
+           !&native_adreno_arm_display_watch || !&native_adreno_disarm_display_watch)return;
+        fenceWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::fenceWakeFired);
+        if(!fenceWakeSource)return;
+        if(loop->addEventSource(fenceWakeSource)!=kIOReturnSuccess) {
+            OSSafeReleaseNULL(fenceWakeSource);
+            return;
+        }
+        fenceWakeSource->enable();
+        native_adreno_register_display_wake(&NativeLegacyDisplay::onGpuFencePass,fenceWakeSource);
+    }
+    void cancelFenceWait() {
+        if(fenceWakeSource)native_adreno_disarm_display_watch();
+        if(fenceTimer)fenceTimer->cancelTimeout();
+        fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+        observedFenceFor=nullptr;
+    }
+    void stopFenceWake() {
+        if(!fenceWakeSource)return;
+        // Unregistration drains in-flight callbacks before source release.
+        native_adreno_register_display_wake(nullptr,nullptr);
+        fenceWakeSource->disable();
+        if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceWakeSource);
+        OSSafeReleaseNULL(fenceWakeSource);
+    }
     bool directOn=false,directScale=false;
     static constexpr uint32_t kCtlFlush=0x15018;
     uint32_t directPipes[8]={0x4000,0x6000},directOffsets[8]={};
@@ -467,8 +508,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const bool ownerIdle=known && owner>0 && &native_adreno_owner_fences && submitted==0;
         // The owner query reports zero both before submission and after all of
         // the owner's jobs have been reaped. Only wait briefly for a submission.
-        static constexpr uint64_t kOwnerSubmitGraceNs=2000000;
-        if(known && !fenceCaptured && (!ownerIdle || elapsedNs>=kOwnerSubmitGraceNs)) {
+        static constexpr uint64_t kOwnerSubmitGraceUs=2000;
+        const uint64_t ownerAgeUs=ownerIdle && !fenceCaptured?sinceValidated(request):0;
+        if(known && !fenceCaptured && (!ownerIdle || ownerAgeUs>=kOwnerSubmitGraceUs)) {
             fenceTarget=submitted;fenceCaptured=true;
             if(ownerIdle)++native_legacy_owner_idle_swaps;
         }
@@ -483,7 +525,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                 if(us>native_legacy_direct[11])native_legacy_direct[11]=us;
                 if(us>=8000)native_legacy_direct[13]=native_legacy_direct[13]+1;
             }
-            fenceFor=nullptr;return true;
+            cancelFenceWait();return true;
         }
         if(!fenceSince) {fenceSince=mach_absolute_time();native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);}
         const uint64_t ns=elapsedNs;
@@ -494,15 +536,30 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),known?3:4,fenceTarget,submitted,retired,ns,detail[0],detail[1],detail[2]);
         if(ownerIdle && !fenceCaptured) {
-            const uint64_t remainingNs=kOwnerSubmitGraceNs-elapsedNs;
-            fenceTimer->setTimeoutUS(uint32_t((remainingNs+999)/1000));
+            fenceTimer->setTimeoutUS(uint32_t(kOwnerSubmitGraceUs-ownerAgeUs));
         } else {
+            // Global retirement wakes the work loop early. The owner query
+            // remains authoritative when unrelated work holds the other ring.
+            if(fenceWakeSource && known && fenceCaptured && fenceTarget)
+                native_adreno_arm_display_watch(0,0,fenceTarget,false);
             fenceTimer->setTimeoutUS(fenceSlow?8000:200);
         }
         return false;
     }
     static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick();}
-    void fenceTick() {transferred=false;kickSwapQueue();}
+    void fenceTick() {
+        // Timer and interrupt notifications can arrive for the same frame.
+        // Only the pending head may release the transfer gate.
+        const OriginalLegacySwapRequest *request=fenceFor;
+        if(!request)return;
+        if(pendingSwapRequest()==request && isValidated(request)) {
+            if(!gpuWrote(request))return;
+            observedFenceFor=request;
+        } else cancelFenceWait();
+        transferred=false;
+        kickSwapQueue();
+        observedFenceFor=nullptr;
+    }
     static void latchFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->latchTick();}
     void latchTick() {
         if (!armed.valid()) {
@@ -648,8 +705,10 @@ public:
         };
         if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
     }
-    void free() override {stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
+    void free() override {stopFenceWake();stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
     void stop(IOService *provider) override {
+        cancelFenceWait();
+        stopFenceWake();
         stopVsync();
         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
         directToBoot();latchRequest=nullptr;armed={};deferred={};
@@ -680,6 +739,7 @@ public:
             fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
             if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);
         }
+        startFenceWake();
         return true;
     }
     // CoreAnimation reads how many layers the display scans out from IOMFBNumLayers (MaxNumLayers). Without the property it may hand a
@@ -852,7 +912,8 @@ public:
             uint64_t(sourceWidth) | (uint64_t(sourceHeight) << 32), __ATOMIC_RELEASE);
         noteSurface(surface,memory);
         const bool half=nativeHalf(native_legacy_surface_format(surface),native_legacy_surface_planes(surface));
-        if(!gpuBypass && fenceTimer && !gpuWrote(request)) {transferred=true;return;}
+        if(!gpuBypass && fenceTimer && observedFenceFor!=request && !gpuWrote(request)) {transferred=true;return;}
+        observedFenceFor=nullptr;
         const bool canScanDirect = directOn && !half && !gpuBypass && sourceStride <= UINT16_MAX &&
             (!scaled || (directScale && native_gop_direct_scale_supported(sourceWidth, sourceHeight)));
         if (canScanDirect) {
@@ -1021,9 +1082,7 @@ public:
         if(!activateOnlyPendingSwap(request))return false;
         stat(11);note(6,-1,request);
         removeValidated(request);
-        if(fenceFor==request) {
-            fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
-        }
+        if(fenceFor==request)cancelFenceWait();
         if(&native_marble_input_swap_presented)native_marble_input_swap_presented(request);
         IOMobileFramebufferLegacy::completeCurrentSwap();
         native_legacy_retirement_observed(this);
@@ -1059,8 +1118,7 @@ public:
         // Hardware owns the pending slot until CTL acknowledges it. Detach the
         // canceled request; the latch timer releases page ownership on acknowledgment.
         latchRequest=nullptr;
-        if(fenceTimer)fenceTimer->cancelTimeout();
-        fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;traceGpuComplete=false;
+        cancelFenceWait();traceGpuComplete=false;
         for(auto &entry: validated)entry=nullptr;
         gpuRequest=nullptr;gpuRetired=false;transferred=false;
         return true;
