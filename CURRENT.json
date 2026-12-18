@@ -1,5 +1,6 @@
 {
   "schema_version": 2,
+  "cellular_host_validation": "records/ios27-24B119/cellular-host.json",
   "updated_at": "2026-11-18T07:33:29.186351+08:00",
   "device": "marble",
   "work_focus": "iOS 27.2 / 24B119 全硬件迁移",
