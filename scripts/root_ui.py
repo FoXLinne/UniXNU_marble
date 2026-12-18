@@ -2,6 +2,7 @@
 """Control live iOS input and capture scanout through the resident RootStage service."""
 import argparse
 import json
+import re
 from pathlib import Path
 import struct
 import time
@@ -15,12 +16,17 @@ def memory_for(channel, symbols):
     if channel.command('getvar:phase') == 'firmware':
         return RetainedKernel(channel)
     base, size = (int(v, 16) for v in channel.command('getvar:kernel-memory').split(':'))
-    address = base + 0x4000 + symbols['_cpu_ttep'] - 0xfffffff006e04000
-    channel.command(f'oem memory-read:{address:016x}:00000008')
     memory = object.__new__(RetainedKernel)
     memory.channel, memory.base, memory.size = channel, base, size
-    memory.ttbr1 = int.from_bytes(channel.read_back(), 'little')
-    memory.bits, memory.tcr, memory.tables = 39, 25 | (25 << 16), {}
+    channel.command('oem firmware-log')
+    log = channel.read_back().decode('utf-16-le', errors='replace').split('\0')[0]
+    matches = re.findall(r'args=0x([0-9A-Fa-f]+)', log)
+    if not matches:
+        raise RuntimeError('Missing kernel boot arguments')
+    virtual, physical = struct.unpack('<QQ', memory.physical(int(matches[-1], 16) + 8, 16))
+    address = physical + symbols['_cpu_ttep'] - virtual
+    memory.ttbr1 = int.from_bytes(memory.physical(address, 8), 'little')
+    memory.bits, memory.tcr, memory.tables = 38, 17 | (26 << 16), {}
     if not memory.ttbr1:
         raise RuntimeError('Live kernel translation root is zero')
     return memory
