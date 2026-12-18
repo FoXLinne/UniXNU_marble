@@ -69,6 +69,9 @@ constexpr unsigned kRingFrames = 131072;
 int32_t *speakerRing;
 uint64_t ringRead, ringWritten;
 bool endpointOpened, wanted, playing, graphsReady;
+bool fadeInPending, fadeOutPending;
+int32_t lastLeft, lastRight;
+uint64_t warmStopDeadline;
 uint32_t requestGeneration, playbackGeneration, healthRestartCount;
 // Pad sampling performs 8192 MMIO reads and 16 amplifier reads per probe.
 unsigned audioProbeEnabled;
@@ -91,6 +94,15 @@ bool command(const uint8_t *packet, unsigned bytes, uint32_t opcode) {
             IOLockUnlock(lock);
             ArAnswer answer = {};
             int parsed = ar_parse(message.data, message.size, &answer);
+            if (parsed != ArBad && answer.opcode == AR_OP_WRITE_DONE &&
+                answer.token < kSlots && slotInFlight[answer.token]) {
+                slotInFlight[answer.token] = false;
+                if (inFlight) --inFlight;
+                ++marble_audio_stats[51];
+                marble_audio_stats[57] = answer.status;
+                IOLockLock(lock);
+                continue;
+            }
             marble_audio_stats[31] = answer.opcode;
             marble_audio_stats[32] = answer.status;
             marble_audio_stats[33] = answer.result_opcode;
@@ -338,28 +350,37 @@ void startOutput() {
     uint8_t packet[512];
     unsigned bytes = ar_prm_clock(packet, sizeof(packet), 0x3001, ++token, 0x204, 96000 * 4 * 32);
     if (!command(packet, bytes, AR_OP_PRM_REQUEST)) { fail(13, int(marble_audio_stats[32])); muteAmps(); return; }
+    auto releaseClock = [&]() {
+        uint8_t rel[512];
+        unsigned relBytes = ar_prm_clock(rel, sizeof(rel), 0x3001, ++token, 0x204, 0);
+        command(rel, relBytes, AR_OP_PRM_RELEASE);
+    };
     if (!graphControl(AR_OP_GRAPH_PREPARE) || !graphControl(AR_OP_GRAPH_START)) {
-        fail(14, int(marble_audio_stats[32])); muteAmps(); return;
+        fail(14, int(marble_audio_stats[32])); muteAmps(); releaseClock(); return;
     }
     // Feed silence before unmuting: the endpoint clocks need to lock first.
     bzero(reinterpret_cast<void *>(marble_audio_dma_virtual), 65536);
     inFlight = nextSlot = loudHistory = 0;
+    lastLeft = lastRight = 0;
     bzero(slotInFlight, sizeof(slotInFlight));
     for (unsigned slot = 0; slot < 4; ++slot) {
         unsigned size = ar_write(packet, sizeof(packet), 0x3001, slot,
             uint64_t(kAudioIova + slot * kPeriodBytes) | (1ULL << 32), memoryHandle, kPeriodBytes);
         if (!size || marble_adsp_send(channel, packet, size)) {
-            fail(14, -1); muteAmps(); graphControl(AR_OP_GRAPH_STOP); return;
+            fail(14, -1); muteAmps(); graphControl(AR_OP_GRAPH_STOP); releaseClock(); return;
         }
         slotInFlight[slot] = true; ++inFlight; ++nextSlot;
         ++marble_audio_stats[50];
     }
     if (!startAmps()) {
         if (!reinitI2cAndAmps() || !configureAmps() || !startAmps()) {
-            fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); return;
+            fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); releaseClock(); return;
         }
     }
     playing = true;
+    fadeInPending = true;
+    fadeOutPending = false;
+    warmStopDeadline = 0;
     snapshotSmmu();
     marble_audio_stats[0] = 16;
     ++marble_audio_stats[48];
@@ -369,8 +390,33 @@ void stopOutput() {
     if (!playing) return;
     muteAmps();
     graphControl(AR_OP_GRAPH_STOP);
+    uint64_t drainDeadline;
+    clock_interval_to_deadline(150, kMillisecondScale, &drainDeadline);
+    IOLockLock(lock);
+    while (inFlight && up && !stopping) {
+        if (count) {
+            Message message = inbox[head]; head = (head + 1) % 16; --count;
+            IOLockUnlock(lock);
+            ArAnswer answer = {};
+            if (ar_parse(message.data, message.size, &answer) != ArBad &&
+                answer.opcode == AR_OP_WRITE_DONE && answer.token < kSlots && slotInFlight[answer.token]) {
+                slotInFlight[answer.token] = false;
+                if (inFlight) --inFlight;
+                ++marble_audio_stats[51];
+                marble_audio_stats[57] = answer.status;
+            }
+            IOLockLock(lock);
+            continue;
+        }
+        if (IOLockSleepDeadline(lock, &count, drainDeadline, THREAD_UNINT) == THREAD_TIMED_OUT) break;
+    }
+    IOLockUnlock(lock);
     snapshotSmmu();
     playing = false;
+    fadeInPending = false;
+    fadeOutPending = false;
+    warmStopDeadline = 0;
+    lastLeft = lastRight = 0;
     inFlight = 0;
     bzero(slotInFlight, sizeof(slotInFlight));
     uint8_t packet[512];
@@ -380,21 +426,51 @@ void stopOutput() {
     IOLog("MarbleAudio: output stopped %u wanted=%d up=%d\n", marble_audio_stats[49], wanted, up);
 }
 void submitPeriods() {
+    constexpr unsigned kRampFrames = 480; // 5 ms at 96 kHz
     while (playing && inFlight < 4) {
         unsigned slot = nextSlot++ % kSlots;
         if (slotInFlight[slot]) break;
         auto *destination = reinterpret_cast<int32_t *>(marble_audio_dma_virtual + slot * kPeriodBytes);
         IOLockLock(lock);
+        const bool active = wanted && requestGeneration == playbackGeneration;
         int32_t peak = 0;
-        for (unsigned frame = 0; frame < kPeriodFrames; ++frame) {
-            bool available = ringRead < ringWritten;
-            unsigned index = unsigned(ringRead % kRingFrames) * 2;
-            destination[frame * 2] = available ? speakerRing[index] : 0;
-            destination[frame * 2 + 1] = available ? speakerRing[index + 1] : 0;
-            if (available) ++ringRead;
-            else ++marble_audio_stats[52];
-            const int32_t left = destination[frame * 2];
-            if (left > peak) peak = left;
+        if (!active) {
+            if (fadeOutPending && (lastLeft || lastRight)) {
+                for (unsigned frame = 0; frame < kPeriodFrames; ++frame) {
+                    if (frame < kRampFrames) {
+                        const int64_t scale = int64_t(kRampFrames - frame);
+                        destination[frame * 2] = int32_t((int64_t(lastLeft) * scale) / kRampFrames);
+                        destination[frame * 2 + 1] = int32_t((int64_t(lastRight) * scale) / kRampFrames);
+                    } else {
+                        destination[frame * 2] = 0;
+                        destination[frame * 2 + 1] = 0;
+                    }
+                }
+            } else {
+                bzero(destination, kPeriodBytes);
+            }
+            lastLeft = lastRight = 0;
+            fadeOutPending = false;
+        } else {
+            const bool doFadeIn = fadeInPending && ringRead < ringWritten;
+            for (unsigned frame = 0; frame < kPeriodFrames; ++frame) {
+                bool available = ringRead < ringWritten;
+                unsigned index = unsigned(ringRead % kRingFrames) * 2;
+                int32_t left = available ? speakerRing[index] : 0;
+                int32_t right = available ? speakerRing[index + 1] : 0;
+                if (doFadeIn && frame < kRampFrames) {
+                    left = int32_t((int64_t(left) * frame) / kRampFrames);
+                    right = int32_t((int64_t(right) * frame) / kRampFrames);
+                }
+                destination[frame * 2] = left;
+                destination[frame * 2 + 1] = right;
+                lastLeft = left;
+                lastRight = right;
+                if (available) ++ringRead;
+                else ++marble_audio_stats[52];
+                if (left > peak) peak = left;
+            }
+            if (doFadeIn) fadeInPending = false;
         }
         IOLockUnlock(lock);
         loudHistory = loudHistory << 1 | (peak > (1 << 24));
@@ -586,18 +662,44 @@ void worker(void *, wait_result_t) {
             }
             IOLockLock(lock);
         }
-        if (graphsReady && (wanted != playing || (wanted && requestGeneration != playbackGeneration))) {
-            bool start = wanted;
-            const uint32_t generation = requestGeneration;
-            if (generation != playbackGeneration) healthRestartCount = 0;
-            IOLockUnlock(lock);
-            stopOutput();
-            if (start) startOutput();
-            IOLockLock(lock);
-            playbackGeneration = generation;
-            if (start && !playing && generation == requestGeneration) wanted = false;
+        if (graphsReady) {
+            if (wanted) {
+                warmStopDeadline = 0;
+                fadeOutPending = false;
+                if (playing) {
+                    // Warm resume / generation change: keep ADSP graph and AW88263 amps running.
+                    if (requestGeneration != playbackGeneration) {
+                        playbackGeneration = requestGeneration;
+                        healthRestartCount = 0;
+                        fadeInPending = true;
+                    }
+                } else {
+                    const uint32_t generation = requestGeneration;
+                    if (generation != playbackGeneration) healthRestartCount = 0;
+                    IOLockUnlock(lock);
+                    startOutput();
+                    IOLockLock(lock);
+                    playbackGeneration = generation;
+                    if (!playing && generation == requestGeneration) wanted = false;
+                }
+            } else if (playing) {
+                const uint64_t nowTick = mach_absolute_time();
+                if (!up || stopping) {
+                    IOLockUnlock(lock);
+                    stopOutput();
+                    IOLockLock(lock);
+                } else if (!warmStopDeadline) {
+                    // Keep AW88263 amps warm for 2.5s between sounds to avoid power-cycle clicks.
+                    clock_interval_to_deadline(2500, kMillisecondScale, &warmStopDeadline);
+                    fadeOutPending = true;
+                } else if (nowTick >= warmStopDeadline) {
+                    IOLockUnlock(lock);
+                    stopOutput();
+                    IOLockLock(lock);
+                }
+            }
         }
-        if (playing && wanted && requestGeneration == playbackGeneration) {
+        if (playing) {
             IOLockUnlock(lock); submitPeriods(); IOLockLock(lock);
         }
         uint64_t now = mach_absolute_time();
@@ -611,7 +713,9 @@ void worker(void *, wait_result_t) {
         }
         // Callbacks can queue replies while graph/amplifier work releases the
         // lock. Their wakeups precede this point, so drain that work before sleep.
-        if (count || (graphsReady && (wanted != playing || (wanted && requestGeneration != playbackGeneration)))) continue;
+        if (count || (graphsReady && ((wanted && (!playing || requestGeneration != playbackGeneration)) ||
+                                      (!wanted && playing && (!up || (warmStopDeadline && mach_absolute_time() >= warmStopDeadline))))))
+            continue;
         if (probe.state == SpfWaiting) {
             int result = IOLockSleepDeadline(lock, &count, deadline, THREAD_UNINT);
             if (result == THREAD_TIMED_OUT) {
@@ -619,6 +723,7 @@ void worker(void *, wait_result_t) {
                 clock_interval_to_deadline(1000, kMillisecondScale, &retryAt);
             }
         } else if (up && probe.state == SpfIdle && retryAt) IOLockSleepDeadline(lock, &count, retryAt, THREAD_UNINT);
+        else if (playing && !wanted && warmStopDeadline) IOLockSleepDeadline(lock, &count, warmStopDeadline, THREAD_UNINT);
         else IOLockSleep(lock, &count, THREAD_UNINT);
     }
     IOLockUnlock(lock);
