@@ -18,6 +18,64 @@
 #include "MarbleMicrosecondDelay.h"
 #include "MarbleHapticsAbi.h"
 #include "audio/MarbleSpeakerAbi.h"
+#if MARBLE_VOICE_INPUTS
+#include "audio/MarbleVoiceGraph.h"
+#include "audio/MarbleInputDma.h"
+#include "audio/MarbleMemoFilter.h"
+#include "MarbleRadioStage.h"
+#include "audio/MarbleVoiceEndpoints.h"
+#include "audio/MarbleVoicePower.h"
+#include "audio/MarbleVoiceLpass.h"
+#include "audio/MarbleVoiceSwr.h"
+#include "audio/MarbleVoicePorts.h"
+#include "audio/MarbleVoiceReceiver.h"
+#include "audio/MarbleRingback.h"
+#include "MarbleWcnPower.h"
+#include "audio/MarbleVoiceRpc.h"
+#include "MarbleAppsSmmu.h"
+#include "ArmSmmu4KProgram.h"
+#include "xigua/XiguaFastrpcChannel.h"
+#include "xigua/XiguaVoiceAmdbLoad.h"
+#include "xigua/XiguaVoiceAmdbQuery.h"
+#include "xigua/XiguaVoiceCallState.h"
+extern "C" { volatile int32_t native_xigua_graph[24], native_xigua_txgraph[32], native_xigua_procgraph[88]; }
+extern "C" { volatile int32_t native_xigua_amdb[24]; XiguaFastrpcChannelState native_xigua_fastrpc; }
+extern "C" {
+volatile int32_t native_xigua_rpc[28];
+volatile int32_t native_xigua_rpc_layout[16];
+volatile int32_t native_xigua_voice_power[24];
+volatile uint32_t native_xigua_lpass[24];
+volatile uint32_t native_xigua_swr[24];
+volatile uint32_t native_xigua_swr_idle[16];
+volatile uint32_t native_xigua_swr_repeat[40];
+volatile uint32_t native_xigua_receiver[8];
+volatile int32_t native_xigua_forte[32];
+volatile uint32_t native_xigua_dual[16];
+volatile uint32_t native_xigua_gain[32];
+volatile int32_t native_xigua_prepare[8];
+volatile int32_t native_xigua_handset[36],native_xigua_session[16];
+volatile int32_t native_xigua_tdm[32];
+volatile int32_t native_xigua_slots[8];
+volatile uint32_t native_xigua_ports[24];
+volatile uint32_t native_xigua_wcd[12];
+volatile uint32_t native_xigua_master[24];
+volatile uint32_t native_xigua_front[10];
+volatile uint32_t native_xigua_duplex[48];
+volatile uint32_t native_xigua_mic_frames[3][16];
+volatile uint32_t native_xigua_mic_clocks[3][12];
+volatile uint32_t native_xigua_memo_probe[24],native_xigua_memo_frame[16];
+volatile uint32_t native_xigua_mic_link[3][24],native_xigua_input_marker[4];
+volatile uint32_t native_xigua_live_ports[24],native_xigua_live_front[10];
+volatile uint32_t native_xigua_input[40],native_xigua_input_mics[48];
+volatile uint32_t native_xigua_input_ports[24],native_xigua_input_front[10];
+bool marble_input_publish(void);
+int marble_input_read(void *,int16_t *,unsigned,unsigned *);
+void marble_input_close(void *);
+volatile int32_t native_xigua_endpoints[16];
+int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
+}
+#endif
 extern "C" {
 #include "GeniI2c.h"
 #include "MarbleAdsp.h"
@@ -68,14 +126,17 @@ constexpr unsigned kPeriodFrames = 960, kPeriodBytes = kPeriodFrames * 8, kSlots
 constexpr unsigned kRingFrames = 131072;
 int32_t *speakerRing;
 uint64_t ringRead, ringWritten;
-bool endpointOpened, wanted, playing, graphsReady;
-uint32_t requestGeneration, playbackGeneration;
+bool endpointOpened, wanted, playing, graphsReady, handsetBusy;
+uint32_t requestGeneration, playbackGeneration, healthRestartCount;
+// Pad sampling performs 8192 MMIO reads and 16 amplifier reads per probe.
+unsigned audioProbeEnabled;
 uint32_t memoryHandle, inFlight, nextSlot, loudHistory;
 bool slotInFlight[kSlots];
 int speakerMajor = -1;
 void *speakerNode;
 void stopOutput();
 void fail(unsigned, int);
+bool reinitI2cAndAmps();
 bool command(const uint8_t *packet, unsigned bytes, uint32_t opcode) {
     if (!bytes || marble_adsp_send(channel, packet, bytes)) return false;
     ++marble_audio_stats[30];
@@ -155,6 +216,11 @@ void snapshotSmmu() {
     marble_audio_smmu[5] = read(0x30);
     ++marble_audio_smmu[7];
 }
+#if MARBLE_VOICE_INPUTS
+#include "audio/MarbleVoiceDma.inc"
+#include "audio/MarbleVoiceRpc.inc"
+#include "audio/MarbleVoiceProbe.inc"
+#endif
 int transaction() {
     for (unsigned i = 0; i < 500; ++i) {
         int result = geni_i2c_poll(&bus);
@@ -215,8 +281,28 @@ bool configureAmps() {
     }
     return true;
 }
-bool startAmps() {
-    for (unsigned amp = 0; amp < 2; ++amp) {
+#if MARBLE_VOICE_INPUTS
+static void testReceiver() {
+    using namespace marble_voice;
+    unsigned stage=0;
+    if (!PE_parse_boot_argn("marble-ipa-stage",&stage,sizeof stage) || stage<49 || stage>kLastIpaStage ||
+        !native_xigua_lpass[22] || !native_xigua_voice_power[7] || playing || inFlight || graphsReady || stopping || !up ||
+        (tlmm.read(kReceiverPin*4096)&0x3ff)!=0x201 || !configureAmps()) return;
+    struct ReceiverIo {
+        bool read(unsigned ch,unsigned reg,uint16_t &out) { return !readAmp(0x34+ch,uint8_t(reg),out); }
+        unsigned route() { return tlmm.read(kReceiverPin*4096+4)&3; }
+        bool gain(uint16_t value) { return !writeAmp(0x34,5,value); }
+        void select(bool use) { pin(kReceiverPin,0x201,use);IOSleep(1); }
+    } io;
+    if (!receiverSwitchTest(io,native_xigua_receiver)) {
+        muteAmps();
+        pin(kReceiverPin,0x201,0);
+    }
+}
+#endif
+bool startAmps(unsigned channels=2,bool keepMuted=false) {
+    if (channels!=1 && channels!=2) return false;
+    for (unsigned amp = 0; amp < channels; ++amp) {
         if (!updateAmp(amp, 4, 1, 0)) { muteAmps(); return false; }
         bool locked = false;
         for (unsigned i = 0; i < 20; ++i) {
@@ -242,7 +328,7 @@ bool startAmps() {
             muteAmps(); return false;
         }
         marble_audio_stats[46 + amp] = status;
-        if (!updateAmp(amp, 5, 0x10, 0)) { muteAmps(); return false; }
+        if (!keepMuted && !updateAmp(amp, 5, 0x10, 0)) { muteAmps(); return false; }
         for (unsigned reg = 1; reg < 16; ++reg) {
             uint16_t value = 0;
             if (!readAmp(0x34 + amp, uint8_t(reg), value)) marble_audio_amp_registers[amp][reg] = value;
@@ -299,6 +385,31 @@ bool graphControl(uint32_t opcode) {
     bytes = ar_graph_command(packet, sizeof(packet), 0x3001, ++token, opcode, second);
     return command(packet, bytes, opcode) && success;
 }
+bool reinitI2cAndAmps() {
+    gcc.write(0x62010, gcc.read(0x62010) | (1u << 4) | (1u << 2) | (1u << 1));
+    for (unsigned i = 0; i < 100 && (gcc.read(0x2e00c) & 0x80000000); ++i) IOSleep(1);
+    pin(56, 3u | (1u << 2), -1); pin(57, 3u | (1u << 2), -1);
+    // Stock Music keeps the receiver/speaker switch low.
+    pin(52, (1u << 9) | 1u, 0);
+    pin(1, (1u << 9) | 1u, 0); pin(120, (1u << 9) | 1u, 0);
+    IOSleep(2);
+    pin(1, (1u << 9) | 1u, 1); pin(120, (1u << 9) | 1u, 1);
+    IOSleep(5);
+    se.write(GENI_CLK_CFG, (2u << 4) | 1u);
+    se.write(GENI_SCL_COUNTERS, (5u << 20) | (11u << 10) | 22u);
+    GeniIo io = {.read = regRead, .write = regWrite, .ctx = &se}; uint32_t config = 0;
+    if (geni_i2c_prepare(&bus, &io, 0x34, &config)) { marble_audio_stats[5] = config; return false; }
+    marble_audio_stats[5] = config;
+    bool ok = true;
+    for (unsigned amp = 0; amp < 2; ++amp) {
+        uint16_t value = 0;
+        int result = readAmp(0x34 + amp, 0, value);
+        marble_audio_stats[6 + amp] = value;
+        marble_audio_stats[8 + amp] = uint32_t(result);
+        if (result || value != 0x2032) ok = false;
+    }
+    return ok;
+}
 void startOutput() {
     if (!graphsReady || !memoryHandle || marble_audio_stats[40] != 8) return;
     // tert_tdm: 121=mi2s2_sck, 122=mi2s2_data0 (amp feedback in),
@@ -306,7 +417,7 @@ void startOutput() {
     const unsigned pins[] = {121u, 122u, 123u};
     for (unsigned gpio : pins) pin(gpio, (1u << 2) | (3u << 6), -1);
     pin(124, (1u << 2) | (3u << 6) | 1u, -1);
-    if (!configureAmps()) { fail(12, -1); return; }
+    if (!configureAmps() && (!reinitI2cAndAmps() || !configureAmps())) { fail(12, -1); return; }
     uint8_t packet[512];
     unsigned bytes = ar_prm_clock(packet, sizeof(packet), 0x3001, ++token, 0x204, 96000 * 4 * 32);
     if (!command(packet, bytes, AR_OP_PRM_REQUEST)) { fail(13, int(marble_audio_stats[32])); muteAmps(); return; }
@@ -326,7 +437,11 @@ void startOutput() {
         slotInFlight[slot] = true; ++inFlight; ++nextSlot;
         ++marble_audio_stats[50];
     }
-    if (!startAmps()) { fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); return; }
+    if (!startAmps()) {
+        if (!reinitI2cAndAmps() || !configureAmps() || !startAmps()) {
+            fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); return;
+        }
+    }
     playing = true;
     snapshotSmmu();
     marble_audio_stats[0] = 16;
@@ -375,9 +490,13 @@ void submitPeriods() {
         ++inFlight; ++marble_audio_stats[50];
     }
 }
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+#include "audio/MarbleVoiceMedia.inc"
+#include "audio/MarbleAudioInput.inc"
+#endif
 int speakerOpen(dev_t, int, int, struct proc *) {
     IOLockLock(lock);
-    int error = !graphsReady ? ENXIO : endpointOpened ? EBUSY : 0;
+    int error = (!handsetBusy && !graphsReady) ? ENXIO : endpointOpened ? EBUSY : 0;
     if (!error) { endpointOpened = true; ++marble_audio_stats[53]; }
     IOLockUnlock(lock);
     return error;
@@ -400,12 +519,18 @@ int speakerWrite(dev_t, struct uio *uio, int) {
         size != int(32 + packet->frames * 8) || packet->flags > 2 || (packet->flags && packet->frames))) error = EINVAL;
     if (!error) {
         IOLockLock(lock);
-        if (!endpointOpened || !graphsReady || stopping) error = ENXIO;
+        if (!endpointOpened || (!handsetBusy && !graphsReady) || stopping) error = ENXIO;
         else if (packet->flags) {
             wanted = packet->flags == MARBLE_HAPTICS_START;
             ++requestGeneration;
             ringRead = ringWritten = 0;
-        } else if (ringWritten - ringRead + packet->frames > kRingFrames) error = EWOULDBLOCK;
+        }
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+        // VirtualAudio keeps the companion mix running for the Codec
+        // recording route. Do not queue that mix for delayed playback.
+        else if (input::busy) { ringRead=ringWritten=0; }
+#endif
+        else if (handsetBusy || ringWritten - ringRead + packet->frames > kRingFrames) error = EWOULDBLOCK;
         else {
             const auto *samples = reinterpret_cast<const int32_t *>(packet + 1);
             for (unsigned frame = 0; frame < packet->frames; ++frame) {
@@ -504,17 +629,31 @@ void worker(void *, wait_result_t) {
                 if (inFlight) --inFlight;
                 ++marble_audio_stats[51];
                 marble_audio_stats[57] = answer.status;
-                if (playing && !(marble_audio_stats[51] % 5)) probeSample();
+                if (audioProbeEnabled && playing && !(marble_audio_stats[51] % 5)) probeSample();
                 if (playing && !(marble_audio_stats[51] % 20)) {
-                    snapshotSmmu();
-                    bool healthy = true;
-                    for (unsigned amp = 0; amp < 2; ++amp) {
-                        uint16_t status = 0;
-                        if (readAmp(0x34 + amp, 1, status) || (status & 0x480a) || (status & 0x11) != 0x11)
-                            healthy = false;
-                        marble_audio_stats[46 + amp] = status;
+                    if (audioProbeEnabled) snapshotSmmu();
+                    auto checkAmps = [&]() {
+                        bool ok = true;
+                        for (unsigned amp = 0; amp < 2; ++amp) {
+                            uint16_t status = 0;
+                            if (readAmp(0x34 + amp, 1, status) || (status & 0x480a) || (status & 0x11) != 0x11)
+                                ok = false;
+                            marble_audio_stats[46 + amp] = status;
+                        }
+                        return ok;
+                    };
+                    bool healthy = checkAmps();
+                    if (!healthy) {
+                        IOSleep(2);
+                        healthy = checkAmps();
                     }
-                    if (!healthy) { fail(17, int(marble_audio_stats[46])); wanted = false; stopOutput(); }
+                    if (!healthy) {
+                        fail(17, int(marble_audio_stats[46]));
+                        stopOutput();
+                        if (++healthRestartCount > 2) wanted = false;
+                    } else {
+                        healthRestartCount = 0;
+                    }
                 }
             }
             const bool wasReady = probe.state == SpfReady;
@@ -529,8 +668,26 @@ void worker(void *, wait_result_t) {
         if (up && !graphsAttempted && (probe.state == SpfReady || probe.state == SpfGaveUp)) {
             graphsAttempted = true;
             IOLockUnlock(lock);
-            openGraphs();
+#if MARBLE_VOICE_INPUTS
+            if (probe.state==SpfReady) {
+                vgProbe();testReceiver();
+#if MARBLE_VOICE_ALTERNATES
+                if (!native_xigua_graph[5] && !native_xigua_forte[7]) vgCheckTdm();
+#endif
+            }
+#endif
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+            // Never overlap PCM with a voice mapping or a clock vote whose
+            // ownership could not be resolved after a missing acknowledgement.
+            if (!native_xigua_tdm[3] && !native_xigua_graph[5] &&
+                (!native_xigua_forte[0] || native_xigua_forte[14]))
+#endif
+                openGraphs();
             if (graphsReady) {
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+                vgEnableMedia();
+                input::publish();
+#endif
                 speakerRing = reinterpret_cast<int32_t *>(marble_audio_dma_virtual + 65536);
                 bzero(speakerRing, kRingFrames * 8);
                 speakerMajor = cdevsw_add(-1, &speakerSwitch);
@@ -540,9 +697,26 @@ void worker(void *, wait_result_t) {
             }
             IOLockLock(lock);
         }
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+        if (vgPending()) {
+            const auto call=xigua_voice_unpack(__atomic_load_n(&vgDemand,__ATOMIC_ACQUIRE));
+            const bool early=call.state==5;
+            if (early) vgEarlyLast[call.sub]=call.epoch;
+            else vgLast[call.sub]=call.epoch;
+            handsetBusy=true;
+            IOLockUnlock(lock);
+            vgHandset(call,early);
+            IOLockLock(lock);
+            ringRead=ringWritten=0;
+            handsetBusy=false;
+            continue;
+        }
+        if (input::pending()) {input::serve();continue;}
+#endif
         if (graphsReady && (wanted != playing || (wanted && requestGeneration != playbackGeneration))) {
             bool start = wanted;
             const uint32_t generation = requestGeneration;
+            if (generation != playbackGeneration) healthRestartCount = 0;
             IOLockUnlock(lock);
             stopOutput();
             if (start) startOutput();
@@ -564,6 +738,9 @@ void worker(void *, wait_result_t) {
         }
         // Callbacks can queue replies while graph/amplifier work releases the
         // lock. Their wakeups precede this point, so drain that work before sleep.
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+        if (vgPending() || input::pending()) continue;
+#endif
         if (count || (graphsReady && (wanted != playing || (wanted && requestGeneration != playbackGeneration)))) continue;
         if (probe.state == SpfWaiting) {
             int result = IOLockSleepDeadline(lock, &count, deadline, THREAD_UNINT);
@@ -580,9 +757,30 @@ void worker(void *, wait_result_t) {
     running = false;
 }
 }
+#if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES
+// The modem owner reports occupancy independently of voice media demand.
+// Ringing, hold and calls which did not originate here also preempt input.
+extern "C" void marble_voice_occupied(bool occupied) {
+    if (!lock) return;
+    IOLockLock(lock);
+    input::occupied=occupied;native_xigua_input[12]=occupied;
+    if (occupied && input::client && !input::revoked) {
+        input::revoked=true;input::cancelLocked(3);
+    }
+    IOLockUnlock(lock);
+}
+extern "C" void marble_voice_demand(uint64_t value) {
+    if (!lock || !__atomic_load_n(native_xigua_handset,__ATOMIC_ACQUIRE)) return;
+    IOLockLock(lock);
+    if (__atomic_exchange_n(&vgDemand,value,__ATOMIC_ACQ_REL)!=value)
+        IOLockWakeup(lock,&count,false);
+    IOLockUnlock(lock);
+}
+#endif
 extern "C" void native_marble_audio_start(void) {
     unsigned enabled = 0; PE_parse_boot_argn("marble-audio", &enabled, sizeof(enabled));
     if (!enabled || running) return;
+    PE_parse_boot_argn("marble-audio-probe", &audioProbeEnabled, sizeof(audioProbeEnabled));
     lock = IOLockAlloc(); if (!lock) return;
     running = true; stopping = false;
     thread_t thread = nullptr;
@@ -590,9 +788,15 @@ extern "C" void native_marble_audio_start(void) {
     else thread_deallocate(thread);
 }
 extern "C" void native_marble_audio_stop(void) {
+#if MARBLE_VOICE_INPUTS
+    if (!lock) vgRpcStop();
+#endif
     if (!lock) return;
     IOLockLock(lock); stopping = true; IOLockWakeup(lock, &count, false); IOLockUnlock(lock);
     for (unsigned i = 0; i < 40 && __atomic_load_n(&running, __ATOMIC_ACQUIRE); ++i) IOSleep(5);
+#if MARBLE_VOICE_INPUTS
+    vgRpcStop();
+#endif
     // Block the DSP stream before resident firmware can reuse kernel memory.
     if (dmaSmmu) {
         *reinterpret_cast<volatile uint32_t *>(dmaSmmu + 0xc00 + 4 * dmaSlot) =
@@ -688,5 +892,10 @@ extern "C" void native_marble_audio_dma_prepare(uintptr_t smmu) {
     marble_audio_dma_physical = physical;
     marble_audio_dma_virtual = dmaMapping->getVirtualAddress();
     marble_audio_stats[40] = 8;
+#if MARBLE_VOICE_INPUTS
+    unsigned stage=0;
+    if (PE_parse_boot_argn("marble-ipa-stage",&stage,sizeof stage) && stage>=42 && stage<=51)
+        native_xigua_rpc[1]=vgRpcPrepare();
+#endif
     IOLog("MarbleAudio: DMA stream=1801 IOVA=%x PA=%llx bank=%d ATOS=%llx\n", kAudioIova, physical, bank, translated);
 }

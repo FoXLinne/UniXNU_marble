@@ -156,6 +156,11 @@ def main():
         overlays['debug-xpc'] = add_directory(files, signed_cache.parent, 'xpc')
         debug_hashes = [debug_record['cdhash'], signature['cdhash']]
         debug_record.update(launchd_cache=merged, launchd_signature=signature)
+    cellular = None
+    if report.get('cellular'):
+        from ios27_cellular import add_service
+        active_cache = signed_cache if args.debug_agent else cache
+        cellular = add_service(files, output, active_cache)
     firmware = json.loads((DEVICE / 'profiles/wifi-wcn6855-hw21.json').read_text())
     prefix = 'firmware/ath11k/WCN6855/hw2.1'
     for item in firmware['files']:
@@ -169,6 +174,7 @@ def main():
     # the actual signed payload executables and target launchd-cache signature.
     hashes = set()
     collect_hashes(report, hashes)
+    collect_hashes(cellular, hashes)
     gpu = json.loads((root / 'gpu/userspace.json').read_text())
     collect_hashes(gpu, hashes)
     hashes.update(bytes.fromhex(value) for value in debug_hashes)
@@ -185,6 +191,7 @@ def main():
                                            for name, (mode, data) in files.items()},
                                  'overlays': overlays, 'runtime_report_sha256': digest(runtime / 'runtime.json'),
                                  'usb_debug_agent': debug_record,
+                                 **({'cellular': cellular} if cellular else {}),
                                  'device_result': 'pending'})
     record_stage('runtime_payload', 'assembled', report=str(output / 'report.json'), addon_sha256=digest(addon),
                  trust_cache_sha256=digest(owner))

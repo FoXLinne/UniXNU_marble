@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -151,7 +152,7 @@ def build_wifi(components, os_root, output):
 
 # ---------- haptics ----------
 
-def build_haptics(os_root, output, profile):
+def build_haptics(os_root, output, profile, cellular=False):
     """ios27 variant of build_marble_haptics.py: N104 tunings, ios27 SDK target."""
     sdk = iphoneos_sdk()
     mac = Path(run('xcrun', '--sdk', 'macosx', '--show-sdk-path', capture=True).strip())
@@ -173,6 +174,7 @@ def build_haptics(os_root, output, profile):
                 mac / 'System/Library/Frameworks/CoreAudio.framework/Headers' / name)
         run('xcrun', 'clang', '-target', IOS27_TARGET, '-isysroot', sdk,
             '-I', temporary, '-I', REPO / 'package', '-O2', '-g0',
+            *(['-DMARBLE_CELLULAR=1'] if cellular else []),
             '-Wall', '-Wextra', '-Werror', '-bundle', '-fvisibility=hidden',
             '-framework', 'CoreFoundation',
             REPO / 'hal/MarbleHapticsPlugIn.c', '-o', binary)
@@ -591,10 +593,15 @@ def main():
         report['steps']['launchd'] = dict(
             status='skipped', reason='wifi runtime did not produce a launchd cache')
 
+    cellular = os.environ.get('MARBLE_CELLULAR') == '1'
+    if cellular and args.skip_haptics:
+        raise ValueError('Cellular requires the matching HAL')
+    if cellular:
+        report['cellular'] = True
     if not args.skip_haptics:
         try:
             report['steps']['haptics'] = build_haptics(args.os_root,
-                                                       args.output / 'haptics', profile)
+                                                       args.output / 'haptics', profile, cellular=cellular)
         except Exception as error:
             report['steps']['haptics'] = dict(status='failed', error=str(error))
     if args.gpu_addon:

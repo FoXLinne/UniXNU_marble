@@ -41,6 +41,10 @@ const char *native_marble_cellular_text_fixup(unsigned index)
          * skip the matched retain/update/release window, borrowing the +0
          * value and landing on the same continuation as the tbnz skip. */
         "dyld_shared_cache_arm64e.59,76ae0e4,c7be1894f80300aae00316aae20318aac75b1894f6be1894,c00000b4f80300aae00316aae20318aac75b18941f2003d5",
+    };
+    // These seven offline responses suppress the system call list, refresh
+    // and SpringBoard state. A live modem uses the original 24B119 code.
+    static const char *const offline[] = {
         /* TUCallCenter currentCallCount / currentCalls. */
         "dyld_shared_cache_arm64e.07,6999300,7f2303d5f44fbea9fd7b01a9,7f2303d5000080d2ff0f5fd6",
         "dyld_shared_cache_arm64e.07,69c7bc0,7f2303d5f44fbea9fd7b01a9,7f2303d5000080d2ff0f5fd6",
@@ -52,8 +56,15 @@ const char *native_marble_cellular_text_fixup(unsigned index)
         "dyld_shared_cache_arm64e.36,6da0468,7f2303d5f657bda9f44f01a9,7f2303d5000080d2ff0f5fd6",
         "dyld_shared_cache_arm64e.36,6d9c590,7f2303d5f657bda9f44f01a9,7f2303d5000080d2ff0f5fd6",
     };
-    const unsigned count = sizeof(entries) / sizeof(entries[0]);
+    unsigned count = sizeof(entries) / sizeof(entries[0]);
     if (index < count) return entries[index];
+    unsigned modem = 0;
+    PE_parse_boot_argn("marble-modem", &modem, sizeof(modem));
+    if (modem != 1) {
+        const unsigned extra = sizeof(offline) / sizeof(offline[0]);
+        if (index - count < extra) return offline[index - count];
+        count += extra;
+    }
     unsigned audio = 0, haptics = 0;
     PE_parse_boot_argn("marble-audio", &audio, sizeof(audio));
     PE_parse_boot_argn("marble-haptics", &haptics, sizeof(haptics));

@@ -157,6 +157,8 @@ def main():
         key = value.split('=', 1)[0] + '='
         arguments = ' '.join(token for token in arguments.split() if not token.startswith(key))
         arguments += ' ' + value
+    from ios27_cellular import boot_arguments
+    arguments = boot_arguments(arguments, runtime, native, args.ram_boot_limit)
     if args.retained_sleep:
         arguments += ' marble-sleep=1'
         board['adt']['defaults']['u32']['sleep-disabled'] = 0
@@ -245,6 +247,9 @@ def main():
                     'oled-display': struct.pack('<I', int(identity_profile['oled_display'])),
                     'udid-version': struct.pack('<I', identity_profile['udid_version'])})
     chosen = next(node for node in tree[1] if node[0]['name'] == b'chosen\0')
+    if runtime.get('cellular'):
+        from ios27_cellular import add_baseband
+        add_baseband(tree, product, chosen[0], (out / 'root_manifest.bin').read_bytes())
     affinities = list(range(0, 0x800, 0x100))
     if args.resident_usb:
         cpus = next(node for node in tree[1] if node[0]['name'] == b'cpus\0')
