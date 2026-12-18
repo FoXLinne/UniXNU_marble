@@ -19,8 +19,11 @@ struct ui_request { unsigned operation, frequency; u8 ssid[32], ssid_length, bss
 static struct ui_request ui;
 static struct { bool pending, enabled; unsigned revision; } radio;
 static struct { struct nw_power_save_status state; unsigned revision; u64 retry_at; } power_save;
-static u64 scan_deadline;
-static bool scan_waiting;
+/* Keep the submitted channel list until the matching hardware completion.
+ * CoreWiFi can request the next band while the first is still off-channel. */
+static struct ui_request next_scan;
+static u64 scan_deadline, scan_retry_at;
+static bool scan_sent, scan_started;
 static u64 join_deadline;
 static bool join_waiting, disconnect_waiting;
 struct tx_packet { struct tx_packet *next; unsigned length, epoch; void *context; nw_packet_reader reader; void (*release)(void *); u8 bytes[]; };
@@ -28,6 +31,30 @@ static struct tx_packet *tx_head, *tx_tail;
 static unsigned tx_count, tx_bytes, epoch;
 static bool stopping;
 static bool scan_ack_pending;
+/* All scan state transitions run under boundary_lock. */
+static void cancel_scan(void) {
+  if (ui.operation == NW_CONTROL_SCAN_REQUEST) {
+    memset(&ui, 0, sizeof(ui));
+    scan_ack_pending = true;
+  }
+  memset(&next_scan, 0, sizeof(next_scan));
+  scan_sent = scan_started = false;
+  scan_retry_at = scan_deadline = 0;
+  if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE;
+}
+static void finish_scan(void) {
+  ui = next_scan;
+  memset(&next_scan, 0, sizeof(next_scan));
+  scan_sent = scan_started = false;
+  scan_retry_at = 0;
+  if (ui.operation) {
+    scan_deadline = lx_now_ms() + 12000;
+  } else {
+    scan_deadline = 0;
+    scan_ack_pending = true;
+    if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE;
+  }
+}
 static struct work_struct transmit_work;
 static void transmit(void);
 static void transmit_run(struct work_struct *work) {
@@ -47,12 +74,27 @@ static int status_result(int result) {
 static void scan_snapshot(struct net_device *dev) {
   struct cfg80211_registered_device *rdev = wiphy_to_rdev(dev->ieee80211_ptr->wiphy);
   struct cfg80211_internal_bss *entry;
-  rcu_read_lock(); spin_lock_bh(&rdev->bss_lock); lx_shared_spin_lock(&boundary_lock);
-  bss_count = 0;
+  /* cfg80211 keeps older BSSes at the head. Select the freshest entries
+   * before truncation so a full cache can still discover a new network. */
+  struct cfg80211_internal_bss *fresh[UI_BSS_MAX];
+  unsigned count = 0;
+  rcu_read_lock(); spin_lock_bh(&rdev->bss_lock);
   list_for_each_entry(entry, &rdev->bss_list, list) {
-    if (bss_count == UI_BSS_MAX) break;
+    if (!entry->pub.channel || !rcu_dereference(entry->pub.ies)) continue;
+    unsigned pos = count;
+    while (pos && time_after_eq(entry->ts, fresh[pos - 1]->ts)) {
+      if (pos < UI_BSS_MAX) fresh[pos] = fresh[pos - 1];
+      --pos;
+    }
+    if (pos == UI_BSS_MAX) continue;
+    fresh[pos] = entry;
+    if (count < UI_BSS_MAX) ++count;
+  }
+  lx_shared_spin_lock(&boundary_lock);
+  bss_count = 0;
+  for (unsigned i = 0; radio.enabled && i < count; ++i) {
+    entry = fresh[i];
     const struct cfg80211_bss_ies *ies = rcu_dereference(entry->pub.ies);
-    if (!ies || !entry->pub.channel) continue;
     struct nw_bss_info *out = &bsses[bss_count++]; memset(out, 0, sizeof(*out));
     memcpy(out->bssid, entry->pub.bssid, ETH_ALEN);
     out->freq_mhz = entry->pub.channel->center_freq;
@@ -120,8 +162,11 @@ static void event(unsigned operation, int result, const struct nw_control_view *
   uint32_t value; size_t length;
   if (operation == NW_CONTROL_SCAN_DONE) {
     if (dev) scan_snapshot(dev);
-    lx_shared_spin_lock(&boundary_lock); scan_waiting = false; if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE; lx_shared_spin_unlock(&boundary_lock);
-    nw_wifi_stats.scans++; if (nw_events.scan_done) nw_events.scan_done(); return;
+    lx_shared_spin_lock(&boundary_lock);
+    if (scan_started) finish_scan();
+    lx_shared_spin_unlock(&boundary_lock);
+    nw_wifi_stats.scans++;
+    return;
   }
   lx_shared_spin_lock(&boundary_lock);
   const bool detach_complete = operation == NW_CONTROL_DISCONNECTED && disconnect_waiting;
@@ -130,6 +175,9 @@ static void event(unsigned operation, int result, const struct nw_control_view *
     lx_shared_spin_unlock(&boundary_lock); return;
   }
   switch (operation) {
+  case NW_CONTROL_SCAN_STARTED:
+    if (scan_sent) scan_started = true;
+    break;
   case NW_CONTROL_AUTHENTICATE: {
     status.state = NW_STA_AUTH;
     const void *ssid = nw_control_get(view, NW_CONTROL_ATTR_SSID, &length);
@@ -194,8 +242,14 @@ static void event(unsigned operation, int result, const struct nw_control_view *
   }
   case NW_CONTROL_REPORT_RESULT:
     if (!nw_control_get_u32(view, NW_CONTROL_ATTR_REASON, &value) && value == NW_CONTROL_SCAN_REQUEST) {
-      scan_waiting = false; if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE;
-      lx_shared_spin_unlock(&boundary_lock); if (nw_events.scan_done) nw_events.scan_done(); return;
+      if (scan_sent && !scan_started) {
+        if (result == NW_CONTROL_BUSY) {
+          // The supplicant is still consuming results from its previous scan.
+          scan_sent = false;
+          scan_retry_at = lx_now_ms() + 100;
+        } else finish_scan();
+      }
+      break;
     }
     if (result) {
       join_waiting = false;
@@ -210,7 +264,7 @@ static void event(unsigned operation, int result, const struct nw_control_view *
 int nw_mainline_init(void) {
   spin_lock_init(&boundary_lock); memset(&status, 0, sizeof(status)); stopping = false;
   memzero_explicit(&ui, sizeof(ui)); bss_count = rx_drops = 0; scan_ack_pending = false;
-  memset(&radio, 0, sizeof(radio)); radio.enabled = true; disconnect_waiting = false; scan_waiting = false; scan_deadline = 0;
+  memset(&radio, 0, sizeof(radio)); radio.enabled = true; disconnect_waiting = false; cancel_scan();
   memset(&power_save, 0, sizeof(power_save)); power_save.state.requested = 2; power_save.state.pending = true;
   join_waiting = false; join_deadline = 0;
   INIT_WORK(&transmit_work, transmit_run);
@@ -223,23 +277,54 @@ int nw_mainline_init(void) {
 int nw_wifi_scan(const u8 *ssid, size_t length) {
   return nw_wifi_scan_channels(ssid, length, NULL, 0);
 }
+static bool same_scan_ssid(const struct ui_request *request, const u8 *ssid, size_t length) {
+  return request->ssid_length == length && (!length || !memcmp(request->ssid, ssid, length));
+}
+static bool scans_frequency(const struct ui_request *request, u32 frequency) {
+  for (unsigned i = 0; i < request->scan_count; ++i)
+    if (request->scan_frequencies[i] == frequency) return true;
+  return false;
+}
 int nw_wifi_scan_channels(const u8 *ssid, size_t length, const u32 *frequencies, size_t count) {
   if (length > 32 || (length && !ssid) || count > 256 || (count && !frequencies)) return -EINVAL;
   lx_shared_spin_lock(&boundary_lock);
   if (stopping || !radio.enabled) { lx_shared_spin_unlock(&boundary_lock); return -ENETDOWN; }
+  if (ui.operation && ui.operation != NW_CONTROL_SCAN_REQUEST) {
+    scan_ack_pending = true;
+    lx_shared_spin_unlock(&boundary_lock);
+    return 0;
+  }
+  const bool matching = ui.operation && same_scan_ssid(&ui, ssid, length);
+  /* A zero-length channel list covers all enabled channels. */
+  if (matching && !ui.scan_count) { lx_shared_spin_unlock(&boundary_lock); return 0; }
+  u32 filtered[256];
+  size_t filtered_count = 0;
   for (size_t i = 0; i < count; i++) {
     bool supported = false;
     for (unsigned c = 0; c < channel_count; c++)
       if (channel_snapshot[c].frequency == frequencies[i] && !(channel_snapshot[c].flags & 1)) { supported = true; break; }
-    if (!supported) { lx_shared_spin_unlock(&boundary_lock); return -EINVAL; }
+    if (supported && !(matching && scans_frequency(&ui, frequencies[i])))
+      filtered[filtered_count++] = frequencies[i];
   }
-  if (scan_waiting) { lx_shared_spin_unlock(&boundary_lock); lx_log(6, "wifi: UI scan coalesced with pending scan"); return 0; } /* Coalesce duplicate UI scan requests. */
-  if (!ui.operation || ui.operation == NW_CONTROL_SCAN_REQUEST) {
-    memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_SCAN_REQUEST;
-    ui.ssid_length = length; if (length) memcpy(ui.ssid, ssid, length);
-    ui.scan_count = count; if (count) memcpy(ui.scan_frequencies, frequencies, count * sizeof(*frequencies));
-    scan_waiting = true; scan_deadline = lx_now_ms() + 12000;
-  } else scan_ack_pending = true;
+  if (matching && count && !filtered_count) { lx_shared_spin_unlock(&boundary_lock); return 0; }
+  struct ui_request *request = !ui.operation || (matching && !scan_sent) ? &ui : &next_scan;
+  if (request->operation && !same_scan_ssid(request, ssid, length)) {
+    lx_shared_spin_unlock(&boundary_lock); return -EBUSY;
+  }
+  if (!request->operation) {
+    request->operation = NW_CONTROL_SCAN_REQUEST;
+    request->ssid_length = length;
+    if (length) memcpy(request->ssid, ssid, length);
+    if (request == &ui) {
+      scan_ack_pending = false;
+      scan_deadline = lx_now_ms() + 12000;
+    }
+  } else if (!request->scan_count) { lx_shared_spin_unlock(&boundary_lock); return 0; }
+  if (!filtered_count) request->scan_count = 0;
+  for (size_t i = 0; i < filtered_count; ++i) {
+    if (!scans_frequency(request, filtered[i]) && request->scan_count < ARRAY_SIZE(request->scan_frequencies))
+      request->scan_frequencies[request->scan_count++] = filtered[i];
+  }
   lx_shared_spin_unlock(&boundary_lock); return 0;
 }
 int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char *password, size_t password_length) {
@@ -247,7 +332,7 @@ int nw_wifi_connect(const u8 *ssid, size_t length, const u8 *address, const char
       (password && password_length < 8) || (!password && password_length)) return -EINVAL;
   lx_shared_spin_lock(&boundary_lock);
   if (stopping || !radio.enabled) { lx_shared_spin_unlock(&boundary_lock); return -ENETDOWN; }
-  if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }
+  cancel_scan();
   memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_JOIN_REQUEST;
   memcpy(ui.ssid, ssid, length); ui.ssid_length = length;
   if (address) { ui.has_bssid = 1; memcpy(ui.bssid, address, ETH_ALEN); }
@@ -274,20 +359,22 @@ void nw_wifi_disconnect(void) {
     return;
   }
   disconnect_waiting = true;
+  cancel_scan();
   memzero_explicit(&ui, sizeof(ui));
   ui.operation = NW_CONTROL_DISCONNECT_REQUEST;
   join_waiting = false;
-  if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }
   if (!radio.enabled) clear_connection(NW_STA_OFF);
   epoch++; lx_shared_spin_unlock(&boundary_lock);
 }
 void nw_wifi_power(int enabled) {
-  lx_shared_spin_lock(&boundary_lock); disconnect_waiting = false; memzero_explicit(&ui, sizeof(ui));
+  lx_shared_spin_lock(&boundary_lock); disconnect_waiting = false; cancel_scan(); memzero_explicit(&ui, sizeof(ui));
   radio.pending = true; radio.enabled = !!enabled; radio.revision++;
   power_save.revision++; power_save.state.pending = !!enabled; power_save.state.attempts = 0; power_save.state.error = 0; power_save.retry_at = 0;
-  if (!enabled) power_save.state.applied = 0;
+  if (!enabled) {
+    power_save.state.applied = 0;
+    bss_count = 0; bss_snapshot_ms = 0; nw_wifi_stats.bss_seen = 0;
+  }
   join_waiting = false;
-  if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }
   clear_connection(enabled ? NW_STA_IDLE : NW_STA_OFF); epoch++; lx_shared_spin_unlock(&boundary_lock);
 }
 int nw_wifi_power_save(unsigned mode) {
@@ -397,6 +484,7 @@ void nw_mainline_run(void) {
   lx_shared_spin_lock(&boundary_lock);
   if (join_waiting && lx_now_ms() >= join_deadline) {
     join_waiting = false; timed_out = true;
+    cancel_scan();
     memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_DISCONNECT_REQUEST;
     clear_connection(NW_STA_IDLE); status.result = NW_RES_TIMEOUT; epoch++;
   }
@@ -415,9 +503,11 @@ void nw_mainline_run(void) {
     } else {
       nw_wifi_stats.last_err = result;
       /* An unsuccessful enable remains off; a new UI request can retry it. */
-      lx_shared_spin_lock(&boundary_lock); if (radio.revision == power_revision) { radio.pending = false; radio.enabled = false; clear_connection(NW_STA_OFF); }
+      lx_shared_spin_lock(&boundary_lock); if (radio.revision == power_revision) { radio.pending = false; radio.enabled = false; cancel_scan(); clear_connection(NW_STA_OFF); }
       lx_shared_spin_unlock(&boundary_lock); lx_log(4, "wifi: radio request failed: %d", result);
     }
+    nw_mainline_poll();
+    return;
   }
   struct nw_power_save_status ps; unsigned ps_revision;
   lx_shared_spin_lock(&boundary_lock);
@@ -439,13 +529,16 @@ void nw_mainline_run(void) {
   }
   struct ui_request pending;
   lx_shared_spin_lock(&boundary_lock);
-  if (scan_waiting && lx_now_ms() >= scan_deadline) {
-    scan_waiting = false; scan_ack_pending = true;
-    if (ui.operation == NW_CONTROL_SCAN_REQUEST) memzero_explicit(&ui, sizeof(ui));
-    if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE;
-  }
+  const u64 now = lx_now_ms();
+  if (ui.operation == NW_CONTROL_SCAN_REQUEST && now >= scan_deadline) finish_scan();
   bool scan_ack = scan_ack_pending; scan_ack_pending = false;
-  pending = ui; bool power_changing = radio.pending; lx_shared_spin_unlock(&boundary_lock);
+  bool power_changing = radio.pending;
+  pending = ui;
+  if (ui.operation == NW_CONTROL_SCAN_REQUEST) {
+    if (scan_sent || now < scan_retry_at || power_changing) pending.operation = 0;
+    else scan_sent = true;
+  }
+  lx_shared_spin_unlock(&boundary_lock);
   if (scan_ack && nw_events.scan_done) nw_events.scan_done();
   if (power_changing) { memzero_explicit(&pending, sizeof(pending)); nw_mainline_poll(); return; }
   if (pending.operation) {
@@ -472,18 +565,18 @@ void nw_mainline_run(void) {
     }
     if (!result) result = nw_cfg80211_event_send(&b);
     if (pending.operation == NW_CONTROL_SCAN_REQUEST) {
-      static u64 last_dispatch_log;
-      u64 now = lx_now_ms();
-      if (!result || now >= last_dispatch_log + 1000) {
-        last_dispatch_log = now;
-        lx_log(6, "wifi: UI scan dispatch channels=%u result=%d", pending.scan_count, result);
+      lx_shared_spin_lock(&boundary_lock);
+      if (scan_sent && !memcmp(&ui, &pending, sizeof(ui))) {
+        if (result) {
+          scan_sent = false;
+          scan_retry_at = lx_now_ms() + 100;
+        } else if (status.state == NW_STA_IDLE) status.state = NW_STA_SCANNING;
       }
-    }
-    if (!result) {
+      lx_shared_spin_unlock(&boundary_lock);
+    } else if (!result) {
       lx_shared_spin_lock(&boundary_lock);
       if (!memcmp(&ui, &pending, sizeof(ui))) {
         memzero_explicit(&ui, sizeof(ui));
-        if (pending.operation == NW_CONTROL_SCAN_REQUEST && status.state == NW_STA_IDLE) status.state = NW_STA_SCANNING;
         if (pending.operation == NW_CONTROL_JOIN_REQUEST) { status.state = NW_STA_AUTH; status.result = NW_RES_OK; epoch++; }
       }
       lx_shared_spin_unlock(&boundary_lock);
@@ -492,13 +585,26 @@ void nw_mainline_run(void) {
   }
   memzero_explicit(&pending, sizeof(pending)); nw_mainline_poll();
 }
+unsigned nw_mainline_wait_ms(unsigned maximum) {
+  const u64 now = lx_now_ms();
+  u64 deadline = now + maximum;
+  lx_shared_spin_lock(&boundary_lock);
+  if (radio.pending || scan_ack_pending) deadline = now;
+  if (ui.operation == NW_CONTROL_SCAN_REQUEST) {
+    if (scan_deadline < deadline) deadline = scan_deadline;
+    if (!scan_sent && scan_retry_at < deadline) deadline = scan_retry_at;
+  }
+  if (join_waiting && join_deadline < deadline) deadline = join_deadline;
+  lx_shared_spin_unlock(&boundary_lock);
+  return deadline > now ? deadline - now : 0;
+}
 void nw_mainline_poll(void) {
   /* ndo_start_xmit is a nonblocking softirq entry in Linux. Let data move
    * through firmware/control waits; it never acquires the wiphy mutex. */
   if (nw_mainline_pending() && !stopping) queue_work(system_bh_wq, &transmit_work);
 }
 void nw_mainline_shutdown(void) {
-  lx_shared_spin_lock(&boundary_lock); stopping = true; join_waiting = false; memzero_explicit(&ui, sizeof(ui)); clear_connection(NW_STA_OFF); epoch++;
+  lx_shared_spin_lock(&boundary_lock); stopping = true; join_waiting = false; cancel_scan(); memzero_explicit(&ui, sizeof(ui)); clear_connection(NW_STA_OFF); epoch++;
   lx_shared_spin_unlock(&boundary_lock);
   cancel_work_sync(&transmit_work);
   while (nw_mainline_pending()) transmit();
