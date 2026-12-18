@@ -1,6 +1,7 @@
 """Precompile the installed 24B119 system Metal libraries for marble's A725."""
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,9 +18,13 @@ def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS
     name = 'air-cache-system' if full else 'air-cache'
     output = root/(name + '.nmpack')
     report = root/(name + '.json')
+    # The installed precompiler predates native A725 multisampling. Select
+    # the same AIR semantics as the phone, including sample-mask reads.
+    compiler_env = dict(os.environ, NATIVE_METAL_SINGLE_SAMPLE='0')
     if output.exists() and report.exists():
         prior = json.loads(report.read_text())
-        if prior['build'] == '24B119' and prior['sha256'] == digest(output) and prior['compiler'] == digest(compiler):
+        if (prior.get('native_msaa') and prior['build'] == '24B119' and
+                prior['sha256'] == digest(output) and prior['compiler'] == digest(compiler)):
             return output
     # Historical GOP packages keep their smaller UI cache.
     folders = ('Frameworks/QuartzCore.framework', 'Frameworks/CoreImage.framework',
@@ -34,7 +39,8 @@ def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS
         def compile_one(path):
             try:
                 result = subprocess.run([compiler, path, '--cache-dir', staging, '--chip', 'a725', '--fs-desc-set-1'],
-                                        capture_output=True, text=True, errors='replace', timeout=240 if full else 120)
+                                        env=compiler_env, capture_output=True, text=True, errors='replace',
+                                        timeout=240 if full else 120)
             except subprocess.TimeoutExpired:
                 # The compiler publishes complete entries atomically. Keep those for large libraries.
                 return str(path.relative_to(system)), dict(timeout=True)
@@ -46,7 +52,8 @@ def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS
         if not quartz.get('cache_stores'):
             raise ValueError('QuartzCore produced no cached shaders')
         subprocess.run([sys.executable, TOOLS/'pack_air_cache.py', '--stage-dir', staging, '--out', output], check=True)
-    save(report, dict(build='24B119', compiler=digest(compiler), sha256=digest(output), libraries=results))
+    save(report, dict(build='24B119', native_msaa=True, compiler=digest(compiler),
+                      sha256=digest(output), libraries=results))
     return output
 
 
