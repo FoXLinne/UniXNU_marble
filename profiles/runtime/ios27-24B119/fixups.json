@@ -9,6 +9,16 @@
   "notes": "Every entry was re-derived from the 24B119 SystemOS cryptex dyld cache. Offsets are file offsets inside the named subcache. Original bytes were read back from the mounted cache at the listed offset and verified on 2026-02; the kernel validated-page fixup path checks them again before patching.",
   "entries": [
     {
+      "group": "mail",
+      "entry": "dyld_shared_cache_arm64e.30,333cf0,48e22f9000c543f922c8e595,48e22f9000d543f922c8e595",
+      "image": "/System/Library/PrivateFrameworks/EmailDaemon.framework/EmailDaemon",
+      "subcache_uuid": "6E457787-CB50-373B-AA50-B62767A6DEF8",
+      "symbol": "-[EDUbiquitousConversationManager performInitialSync]",
+      "va": "0x208733cf0",
+      "file_offset": "0x333cf0",
+      "reason": "Select EDConversationRemoteKVSStorage for conversation flags. The dual store starts a CloudKit mirror that aborts maild on a failed SecTask query. Mail continues using its native ubiquitous key-value store and leaves the mirror on disk."
+    },
+    {
       "group": "powerlog",
       "entry": "dyld_shared_cache_arm64e.36,27660fc,1800781e9c3657950803621e0039691e1b00781e,1800789e9c3657950803629e0039691e1b00789e",
       "image": "/System/Library/PrivateFrameworks/PowerlogCore.framework/PowerlogCore",

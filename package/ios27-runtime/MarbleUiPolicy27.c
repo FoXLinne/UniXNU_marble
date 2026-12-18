@@ -20,6 +20,12 @@ const char *native_marble_cellular_text_fixup(unsigned index);
 const char *native_marble_cellular_text_fixup(unsigned index)
 {
     static const char *const entries[] = {
+        /* 24B119 EmailDaemon. The CloudKit mirror aborts maild during
+         * conversation flag import when the sandbox denies its SecTask
+         * query. Select Mail's own EDConversationRemoteKVSStorage at the
+         * EDConversationRemoteStorage construction site. Both stores use
+         * initWithDelegate: and the same conversation change protocol. */
+        "dyld_shared_cache_arm64e.30,333cf0,48e22f9000c543f922c8e595,48e22f9000d543f922c8e595",
         /* 24B119 PowerlogCore stores persistent monotonic dates beyond
          * INT32_MAX. Keep bucketNSDate, bucketTimeStampForDate and their
          * callers in signed 64-bit seconds. The 32-bit conversions saturate
@@ -154,6 +160,15 @@ const char *native_marble_ui_environment(vnode_t executable)
     char path[MAXPATHLEN];
     int length = sizeof(path);
     if (!executable || vn_getpath(executable, path, &length)) return NULL;
+    // On 24B119 locationd retargets live queues while its motion, Wi-Fi and
+    // client services make synchronous calls. Use LocationSupport's separate
+    // service queues from process start, before the first CLClient request.
+    if (!strcmp(path, "/usr/libexec/locationd"))
+        return "FEATUREFLAGS_DISABLED=CoreLocation/CLAutoCohort";
+    // Use WiFiKit's CoreWiFi monitor for the primary Settings list. It
+    // updates the display name and power state together on the main actor.
+    if (!strcmp(path, "/Applications/Preferences.app/Preferences"))
+        return "FEATUREFLAGS_ENABLED=WiFiKit/WiFiUIStatus";
     if (launch_services_executable(path))
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleSystemContent.dylib";
     if (!strcmp(path, "/usr/libexec/audiomxd"))
