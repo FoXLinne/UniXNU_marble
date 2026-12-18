@@ -1,0 +1,54 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -273,8 +273,14 @@
+ // 21 last image size, 22 last async reply status, 23 SAHARA HELLO count.
+ static uint32_t bb_pbl_stats[24] __attribute__((used));
++extern "C" { volatile uint32_t native_xigua_transport[32]; }
++static inline void marble_transport_count(unsigned i)
++{
++  __atomic_fetch_add(&native_xigua_transport[i], 1u, __ATOMIC_RELAXED);
++}
+
+ static void bb_sahara_restart(void)
+ {
+   struct cbs_out o;
++  __atomic_fetch_add(&native_xigua_transport[16], bb_ch[CBH_SAHARA].count, __ATOMIC_RELAXED);
+   bb_flush(CBH_SAHARA);
+   cbs_init(&bb_sahara, bb_sahara_images, sizeof bb_sahara_images / sizeof bb_sahara_images[0], 0x10000);
+@@ -282,4 +288,5 @@
+   cbs_start(&bb_sahara, &o);
+   for (uint32_t i = 0; i < o.count; i++) bb_push(CBH_SAHARA, o.data[i], o.len[i]);
++  if (bb_ch[CBH_SAHARA].count) marble_transport_count(17);
+   printf("COACHZ baseband: sahara hello\n");
+ }
+@@ -656,4 +663,7 @@
+
+     const IOReturn sent = CoachzBasebandAsync::send(completion.reference, completion.status, nullptr, 0);
++    marble_transport_count(18 + completion.direction);
++    if (completion.status) marble_transport_count(20);
++    if (sent) marble_transport_count(21);
+     IOUserClient::releaseAsyncReference64(completion.reference);
+     static unsigned seen;
+@@ -732,4 +742,5 @@
+       memmove(&ch->reads[0], &ch->reads[1], (--ch->reads_waiting) * sizeof ch->reads[0]);
+       frame = bb_pop(c);
++      if (c == CBH_SAHARA) marble_transport_count(22);
+       found = true;
+     }
+@@ -896,4 +907,5 @@
+     waited = IOLockSleepDeadline(bb_lock, ch, deadline, THREAD_INTERRUPTIBLE);
+   bb_frame frame = bb_pop(fChannel);
++  if (fChannel == CBH_SAHARA && frame.data) marble_transport_count(23);
+   IOLockUnlock(bb_lock);
+   if (!frame.data) return waited == THREAD_TIMED_OUT ? kIOReturnTimeout : kIOReturnAborted;
+@@ -961,4 +973,10 @@
+ {
+   if (!args) return kIOReturnBadArgument;
++  if (fChannel == CBH_SAHARA) {
++    marble_transport_count(selector < 13 ? selector : 13);
++    if (selector == 3) marble_transport_count(bb_async(args) ? 14 : 15);
++  } else if (fChannel == CBH_QMUX1 || fChannel == CBH_QMUX2) {
++    if (selector < 4) marble_transport_count(24 + 4 * (fChannel == CBH_QMUX2) + selector);
++  }
+   if (fChannel == CBH_PBL)
+     __atomic_fetch_add(&bb_pbl_stats[selector < 13 ? selector : 13], 1u, __ATOMIC_RELAXED);

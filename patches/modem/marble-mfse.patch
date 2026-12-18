@@ -1,0 +1,61 @@
+--- a/coachz_bb_qmux.h
++++ b/coachz_bb_qmux.h
+@@ -58,5 +58,5 @@
+ #define CBQ_PORT_BASE XIGUA_BB_QMUX_PORT_BASE          /* local QRTR ports: base + client slot (Wi-Fi and IPA use 0x4000..0x4003) */
+
+-static inline int cbq_private_service(uint32_t service) { return service >= 0xe1u && service <= 0xeau; }
++static inline int cbq_private_service(uint32_t service) { return service == 0x2cu || (service >= 0xe1u && service <= 0xeau); }
+
+ struct cbq_server { uint32_t service, version, instance, node, port; uint8_t present; };
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -497,4 +497,6 @@
+
+ #include "MarbleCarrier.inc"
++#include "MarbleMfse.h"
++extern "C" { volatile uint32_t native_xigua_mfse[8]; }
+
+ // A private request the bridge answers itself: 1 when it did.
+@@ -502,4 +504,11 @@
+ {
+   const uint32_t message = (uint32_t)(sdu[3] | sdu[4] << 8);
++  if (r.service==0x2cu) {
++    const uint32_t n=marbleMfse(r,sdu,bb_out,BB_FRAME_MAX);
++    ++native_xigua_mfse[n?(message==0x20?1:2):3];
++    if (!n) return 0;
++    bb_push(channel,bb_out,n);
++    return 1;
++  }
+   if (r.service == CBE_SVC_VINYL) {
+     const uint32_t n = bb_esim_in && bb_esim_resp ?
+@@ -514,4 +523,5 @@
+     struct cbd_file_segment f;
+     if (!cbd_bsp_file_segment(sdu, r.len, &f)) return 0;
++    ++native_xigua_mfse[4];
+     uint8_t tlvs[8];
+     const uint32_t t = cbd_bsp_file_answer(&f, tlvs, sizeof tlvs);
+@@ -520,4 +530,5 @@
+     if (f.segment + 1u == f.count) {
+       // The file is complete: report it received as an Apple modem does (FileTransferStatus), or CommCenter times out after 22 s.
++      ++native_xigua_mfse[5];
+       uint8_t done[12];
+       const uint32_t d = cbd_bsp_file_done(&f, done, sizeof done);
+@@ -536,4 +547,5 @@
+   }
+   if (r.service == CBD_SVC_BSP && message == CBD_BSP_SET_CONFIG) {
++    ++native_xigua_mfse[6];
+     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, nullptr, 0, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+@@ -584,4 +596,5 @@
+     return;
+   }
++  if (channel==CBH_REFS) ++native_xigua_mfse[7];
+   if (channel != CBH_QMUX1 && channel != CBH_QMUX2) return;   // counted above, nothing behind it yet
+   const uint32_t qmux = channel == CBH_QMUX1 ? 0 : 1;
+@@ -591,4 +604,6 @@
+   case CBQ_TO_HOST:
+     bb_push(channel, bb_out, r.len);
++    if (r.service==0x2cu && r.local_port && cbq_rd16(data+CBQ_HDR+2)==CBQ_CTL_GET_CLIENT_ID)
++      ++native_xigua_mfse[0];
+     // The first WDS client ABM takes: set the data port up as ModemManager does before its first bind.
+     if (r.service == CBD_SVC_WDS && r.local_port && cbq_rd16(data + CBQ_HDR + 2) == CBQ_CTL_GET_CLIENT_ID) bb_data_start();

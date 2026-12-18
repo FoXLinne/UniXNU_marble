@@ -240,9 +240,15 @@ extern "C" unsigned native_root_runtime_read(unsigned kind, unsigned offset, voi
     return count;
 }
 
+#if MARBLE_CELLULAR
+#include "MarbleModem.h"
+#endif
 extern "C" void marble_runtime18_start(void)
 {
     marble_wifi_start();
+#if MARBLE_CELLULAR
+    marble_modem_start();
+#endif
     unsigned reboot = 0;
     if (PE_parse_boot_argn("marble-reboot-bootloader", &reboot, sizeof(reboot)) && reboot)
         native_marble_reboot_bootloader();

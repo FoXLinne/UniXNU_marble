@@ -61,7 +61,8 @@ def ui_identity_adt(identity, output):
                         '-o', str(decoded)], check=True)
         data = decoded.read_bytes()
     tree, end = read_adt(data)
-    if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != identity['product']:
+    expected_model = identity.get('device_tree_product', identity['product'])
+    if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != expected_model:
         raise ValueError('UI identity model differs from the selected device tree')
     return tree
 
@@ -183,6 +184,8 @@ def main():
         key = value.split('=', 1)[0] + '='
         arguments = ' '.join(token for token in arguments.split() if not token.startswith(key))
         arguments += ' ' + value
+    from ios27_cellular import boot_arguments
+    arguments = boot_arguments(arguments, runtime, native, args.ram_boot_limit)
     if args.retained_sleep:
         arguments += ' marble-sleep=1'
         board['adt']['defaults']['u32']['sleep-disabled'] = 0
@@ -274,11 +277,16 @@ def main():
         product.pop(key, None)
         if key in identity_product:
             product[key] = identity_product[key]
+    product['product-name'] = identity_profile['name'].encode() + b'\0'
+    product['product-description'] = identity_profile['name'].encode() + b'\0'
     tree[0]['model'] = identity_profile['product'].encode() + b'\0'
     tree[0]['target-type'] = identity_profile['target_type'].encode() + b'\0'
     tree[0]['ui-hardware-model'] = identity_profile['hardware_model'].encode() + b'\0'
     product['model'] = identity_profile['product'].encode() + b'\0'
     chosen = next(node for node in tree[1] if node[0]['name'] == b'chosen\0')
+    if runtime.get('cellular'):
+        from ios27_cellular import add_baseband
+        add_baseband(tree, product, chosen[0], (out/'root_manifest.bin').read_bytes())
     affinities = list(range(0, 0x800, 0x100))
     if args.resident_usb:
         cpus = next(node for node in tree[1] if node[0]['name'] == b'cpus\0')

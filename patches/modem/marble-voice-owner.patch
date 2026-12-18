@@ -1,0 +1,195 @@
+--- a/MarbleVoiceBindings.inc
++++ b/MarbleVoiceBindings.inc
+@@ -9,14 +9,82 @@
+     uint8_t sub;
+     VoiceBindingState state;
++    uint32_t generation, route;
++    uint64_t epoch;
+ };
+
+-static VoiceBinding bb_voice_bindings[XIGUA_BB_QRTR_LIFETIME_PORTS];
++static VoiceBinding bb_voice_bindings[CBQ_MAX_CLIENTS];
+ static uint32_t bb_voice_sub_calls[2][16 * 3];
+ static unsigned bb_voice_sub_count[2];
+
++static XiguaVoiceCallTable mvHostTable;
++static uint32_t mvSource[2]; // source QRTR slot + 1, zero when withdrawn
++static void mvCount(unsigned sub,unsigned i) {
++    auto *p=native_xigua_voice_host[sub]+i;
++    *p=*p+1;
++}
++static void mvMerge() {
++    if (bb_voice_sub_count[0]+bb_voice_sub_count[1]>16) {
++        xigua_voice_calls_reset(mvHostTable);
++        mvCount(0,11);mvCount(1,11);
++        return;
++    }
++    uint32_t merged[16 * 3] = {};
++    unsigned total = 0;
++    for (unsigned s = 0; s < 2 && total < 16; ++s) {
++        for (unsigned i = 0; i < bb_voice_sub_count[s] && total < 16; ++i) {
++            merged[total * 3] = bb_voice_sub_calls[s][i * 3];
++            merged[total * 3 + 1] = bb_voice_sub_calls[s][i * 3 + 1];
++            merged[total * 3 + 2] = bb_voice_sub_calls[s][i * 3 + 2];
++            ++total;
++        }
++    }
++    if (!xigua_voice_calls_snapshot(mvHostTable,merged,total))
++        xigua_voice_calls_reset(mvHostTable);
++}
++static void mvDrop(unsigned slot) {
++    auto &b=bb_voice_bindings[slot];
++    if (b.state==VoiceBindingState::Unbound) return;
++    const unsigned sub=b.sub;
++    if (b.state==VoiceBindingState::Confirmed) {
++        auto *v=native_xigua_voice_host[sub];
++        if (v[5]) v[5]=v[5]-1;
++        mvCount(sub,4);
++        if (mvSource[sub]==slot+1) {
++            mvSource[sub]=0;
++            bb_voice_sub_count[sub]=0;
++            memset(bb_voice_sub_calls[sub],0,sizeof bb_voice_sub_calls[sub]);
++            v[8]=v[9]=v[10]=0;
++            mvMerge();
++        }
++    }
++    b={};
++}
++static bool mvCurrent(unsigned slot) {
++    auto &b=bb_voice_bindings[slot];
++    const auto &c=bb_qmux.client[slot];
++    const auto *peer=cbq_server_find(&bb_qmux,9);
++    if (!c.used || c.service!=9 || c.channel>=CBQ_CHANNELS || b.generation!=bb_qmux.generation[slot] ||
++        !peer || peer->node!=b.node || peer->port!=b.port || b.epoch!=bb_native_control.epoch ||
++        !xigua_baseband_control_context_ready(bb_native_control,bb_now_ms())) return false;
++    const unsigned route=mtRoute(b.sub);
++    // CommCenter may bind its client before the UIM snapshot arrives.
++    if (!b.route) b.route=route;
++    return b.route==route;
++}
++static void mvPoll() {
++    const auto now=bb_now_ms();
++    for (unsigned i=0;i<CBQ_MAX_CLIENTS;++i) {
++        auto &b=bb_voice_bindings[i];
++        if (b.state==VoiceBindingState::Unbound) continue;
++        if (!mvCurrent(i)) mvDrop(i);
++        else if (b.state==VoiceBindingState::Pending && int32_t(now-b.deadline_ms)>=0) {
++            mvCount(b.sub,3);mvDrop(i);
++        }
++    }
++}
+ static VoiceBinding *bb_voice_binding(const cbq_result &r)
+ {
+     const unsigned slot = r.local_port - CBQ_PORT_BASE;
+-    return r.service == 9 && r.channel != CBQ_INTERNAL && slot < XIGUA_BB_QRTR_LIFETIME_PORTS
++    return r.service == 9 && r.channel != CBQ_INTERNAL && slot < CBQ_MAX_CLIENTS
+         ? &bb_voice_bindings[slot] : nullptr;
+ }
+@@ -26,9 +94,11 @@
+     auto *binding = bb_voice_binding(r);
+     if (!binding || r.len < CBQ_SDU_HDR || cbd_rd16(original + 3) != 0x44) return;
+-    *binding = {};
+-    static int enabled = -1;
+-    if (enabled < 0) enabled = bb_telephony_flag("xigua-modem-owned-voice-status");
+-    if (enabled && r.len == 11 && wire[7] == 1 && cbd_rd16(wire + 8) == 1 && wire[10] <= 1) {
+-        *binding = {r.node, r.port, bb_now_ms() + 2000, cbd_rd16(wire + 1), wire[10], VoiceBindingState::Pending};
++    const unsigned slot=r.local_port-CBQ_PORT_BASE;
++    mvDrop(slot);
++    if (native_xigua_voice2[0] && r.len == 11 && wire[0]==CBQ_QMI_REQUEST &&
++        cbd_rd16(wire+5)==4 && cbd_rd16(wire+3)==0x44 && wire[7] == 1 && cbd_rd16(wire + 8) == 1 && wire[10] <= 1) {
++        *binding = {r.node, r.port, bb_now_ms() + 2000, cbd_rd16(wire + 1), wire[10], VoiceBindingState::Pending,
++                    bb_qmux.generation[slot],mtRoute(wire[10]),bb_native_control.epoch};
++        mvCount(wire[10],0);
+     }
+ }
+@@ -36,21 +106,13 @@
+ static void bb_voice_peer_removed(uint32_t node, uint32_t port)
+ {
+-    bool confirmed = false;
+-    for (auto &binding : bb_voice_bindings)
+-        if (binding.node == node && binding.port == port) {
+-            confirmed = confirmed || binding.state == VoiceBindingState::Confirmed;
+-            binding = {};
+-        }
+-    if (confirmed) {
+-        bb_voice_sub_count[0] = bb_voice_sub_count[1] = 0;
+-        if (xigua_audio_modem_call_list) xigua_audio_modem_call_list(nullptr, 0);
++    for (unsigned slot=0;slot<CBQ_MAX_CLIENTS;++slot) {
++        const auto &b=bb_voice_bindings[slot];
++        if (b.node==node && b.port==port) mvDrop(slot);
+     }
+ }
+
+-// Confirmed VOICE clients for either subscription carry the physical USIMs' call states.
+-// The stock Eureka driver routes modem-owned speech through its GSM formatter
+-// and its ordinary voice branch. Keep protocol state and media owned by MPSS.
++// Keep the modem's actual LTE/NR call type in the iOS 18 host SDU.
+ static void bb_voice_status_reply(const cbq_result &r, uint32_t node, uint32_t port,
+-                                  uint8_t *sdu, uint32_t size)
++                                  const uint8_t *sdu, uint32_t size)
+ {
+     auto *binding = bb_voice_binding(r);
+@@ -59,8 +121,13 @@
+         size < CBQ_SDU_HDR || cbd_rd16(sdu + 5) != size - CBQ_SDU_HDR || !cbd_sdu_ok(sdu, size))
+         return;
++    const unsigned slot=r.local_port-CBQ_PORT_BASE;
++    if (!mvCurrent(slot)) {mvDrop(slot);return;}
+     const unsigned message = cbd_rd16(sdu + 3);
+     if (sdu[0] == CBQ_QMI_RESPONSE && message == 0x44) {
+         if (binding->state == VoiceBindingState::Pending && cbd_rd16(sdu + 1) == binding->transaction) {
+-            const bool confirmed = int32_t(bb_now_ms() - binding->deadline_ms) < 0 && !cbd_error(sdu, size);
++            const auto *result=mwds_unique(sdu,size)?mwds_field(sdu,size,2,4):nullptr;
++            const bool confirmed = int32_t(bb_now_ms() - binding->deadline_ms) < 0 && result && !cbd_rd32(result);
++            mvCount(binding->sub,confirmed?1:2);
++            if (confirmed) mvCount(binding->sub,5);
+             binding->state = confirmed ? VoiceBindingState::Confirmed : VoiceBindingState::Unbound;
+         }
+@@ -70,10 +137,17 @@
+         return;
+     unsigned bytes = 0;
+-    auto *calls = const_cast<uint8_t *>(cbd_find(sdu, size, 1, &bytes));
+-    if (!calls || !bytes || calls[0] > 16 || bytes != 1u + 7u * calls[0]) return;
+-
+-    // Publish the merged ordinary-VoLTE/VoNR call list across both subscriptions before
+-    // formatter adaptation so an empty list on the idle SIM never clears an active call.
+-    if (xigua_audio_modem_call_list) {
++    if (!binding->route) return;
++    const auto *calls = cbd_find(sdu, size, 1, &bytes);
++    const unsigned line=binding->sub;
++    if (!calls || !bytes || calls[0]>16 || bytes!=1u+7u*calls[0] || !mwds_unique(sdu,size)) {
++        mvCount(line,7);return;
++    }
++    for (unsigned i=0;i<calls[0];++i) {
++        const auto *c=calls+1+7*i;
++        if (!c[0] || !c[1] || c[1]>9 || !c[3] || c[3]>2) {mvCount(line,7);return;}
++        for (unsigned j=0;j<i;++j) if (calls[1+7*j]==c[0]) {mvCount(line,7);return;}
++    }
++    // Preserve the other subscription when this client reports an empty list.
++    {
+         const unsigned sub = binding->sub < 2 ? binding->sub : 0;
+         unsigned count = 0;
+@@ -87,15 +161,14 @@
+         }
+         bb_voice_sub_count[sub] = count;
+-        uint32_t merged[16 * 3] = {};
+-        unsigned total = 0;
+-        for (unsigned s = 0; s < 2 && total < 16; ++s) {
+-            for (unsigned i = 0; i < bb_voice_sub_count[s] && total < 16; ++i) {
+-                merged[total * 3] = bb_voice_sub_calls[s][i * 3];
+-                merged[total * 3 + 1] = bb_voice_sub_calls[s][i * 3 + 1];
+-                merged[total * 3 + 2] = bb_voice_sub_calls[s][i * 3 + 2];
+-                ++total;
+-            }
++        mvSource[sub]=slot+1;
++        mvCount(sub,6);
++        auto *v=native_xigua_voice_host[sub];
++        v[8]=count;v[9]=v[10]=0;
++        for (unsigned i=0;i<count;++i) {
++            const unsigned state=bb_voice_sub_calls[sub][i*3+1];
++            if (state==2 || state==6) mvCount(sub,9);
++            if (state==3) mvCount(sub,10);
+         }
+-        xigua_audio_modem_call_list(merged, total);
++        mvMerge();
+     }
+ }

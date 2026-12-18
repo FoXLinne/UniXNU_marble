@@ -25,6 +25,14 @@ def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_ac
     original_hal = os_root / 'System/Library/Audio/Plug-Ins/HAL'
     for path in original_hal.iterdir():
         if path.is_dir(): shutil.copytree(path, hal / path.name, dirs_exist_ok=True, symlinks=True)
+    cdhash = build_driver(hal, ios, mac, diagnostic_probe, virtual_actuator, speaker_transport,
+                          routing_trace, route_snapshots)
+    return finish(ios, mac, os_root, output, cdhash, diagnostic_probe, wifi_runtime, virtual_actuator,
+                  speaker_transport, routing_trace, route_snapshots)
+
+
+def build_driver(hal, ios, mac, diagnostic_probe=False, virtual_actuator=False, speaker_transport='builtin',
+                 routing_trace=False, route_snapshots=False, target='18.0', cellular=False):
     bundle = hal / 'MarbleHaptics.driver'
     bundle.mkdir(exist_ok=True)
     binary = bundle / 'MarbleHaptics'
@@ -33,7 +41,8 @@ def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_ac
         headers.mkdir()
         for name in ('AudioServerPlugIn.h', 'AudioHardware.h', 'AudioHardwareBase.h'):
             (headers / name).symlink_to(mac / 'System/Library/Frameworks/CoreAudio.framework/Headers' / name)
-        subprocess.run(['xcrun', 'clang', '-target', 'arm64e-apple-ios18.0', '-isysroot', ios,
+        subprocess.run(['xcrun', 'clang', '-target', 'arm64e-apple-ios'+target, '-isysroot', ios,
+            '-DMARBLE_CELLULAR='+str(int(cellular)),
             '-I', temporary, '-I', str(DEVICE / 'package'), '-O2', '-g0', '-Wall', '-Wextra', '-Werror',
             '-bundle', '-fvisibility=hidden', *(['-DMARBLE_VIRTUAL_ACTUATOR=1'] if virtual_actuator else []),
             *(['-DMARBLE_AUDIO_ROUTE_SNAPSHOTS=1'] if route_snapshots else []),
@@ -47,7 +56,7 @@ def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_ac
         'CFBundleIdentifier': 'org.unixnu.marble.haptics', 'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': 'MarbleHaptics', 'CFBundlePackageType': 'BNDL',
         'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1',
-        'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MinimumOSVersion': '18.0',
+        'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MinimumOSVersion': target,
         'CFPlugInFactories': {factory: 'MarbleHaptics_Create'},
         'CFPlugInTypes': {'443ABAB8-E7B3-491A-B985-BEB9187030DB': [factory]}}
     (bundle / 'Info.plist').write_bytes(plistlib.dumps(info))
@@ -56,6 +65,12 @@ def build(os_root, output, diagnostic_probe=False, wifi_runtime=None, virtual_ac
     subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
     detail = subprocess.run(['codesign', '--display', '--verbose=4', bundle], capture_output=True, text=True, check=True).stderr
     cdhash = re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M).group(1)
+    return cdhash
+
+
+def finish(ios, mac, os_root, output, cdhash, diagnostic_probe, wifi_runtime, virtual_actuator,
+           speaker_transport, routing_trace, route_snapshots):
+    hal = output / 'hal'
     tunings = output / 'tunings'
     # The installed OS supplies N841 assets; this board advertises D84 to UIKit.
     # Publish the matching haptics preset and VAD chain under the board identity.

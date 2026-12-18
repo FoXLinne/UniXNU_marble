@@ -28,7 +28,7 @@ def relocate(value):
             .replace(str(TREE/'.cache/xnu-work'), str(ROOT/'xnu-work/158a0b91d6d35e17')))
 
 
-def compile_source(record, override=None, extra=(), late_init=False):
+def compile_source(record, override=None, extra=(), late_init=False, audio_slots=None):
     recipe = json.loads(record.read_text())
     original = Path(recipe['source'])
     group = original.parent.name
@@ -46,6 +46,10 @@ def compile_source(record, override=None, extra=(), late_init=False):
     flags[flags.index(relocate(str(original)))] = str(source)
     flags[flags.index('-o') + 1] = str(obj)
     flags.extend(extra)
+    if audio_slots is not None:
+        from build_ios27_ioaudio import compile_driver
+        compile_driver(flags, relocate(recipe['directory']), audio_slots, obj)
+        return obj
     with obj.with_suffix('.log').open('w') as log:
         result = subprocess.run(flags, cwd=relocate(recipe['directory']), stdout=log, stderr=log)
     if result.returncode:

@@ -23,6 +23,12 @@
 #include "audio/MarbleSpeakerAbi.h"
 
 enum { kPlugin = kAudioObjectPlugInObject, kActuator = 2, kStream = 3, kSpeaker = 4, kSpeakerOut = 5, kSpeakerIn = 6, kHawking = 7, kHawkingIn = 8, kSpeakerVolume = 9, kCodec = 10, kCodecIn = 11, kMicSource = 12, kSpeakerMute = 13, kPeriod = 16384 };
+// Codec belongs to the native IOAudio2 input driver on the 24B119 port.
+#if MARBLE_CELLULAR
+static const unsigned boardDevices[] = {kActuator, kSpeaker, kHawking};
+#else
+static const unsigned boardDevices[] = {kActuator, kSpeaker, kHawking, kCodec};
+#endif
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint references = 1;
@@ -67,7 +73,9 @@ static unsigned deviceFor(unsigned object) {
     if (object == kActuator || object == kStream) return kActuator;
     if ((object >= kSpeaker && object <= kSpeakerIn) || object == kSpeakerVolume || object == kSpeakerMute) return kSpeaker;
     if (object == kHawking || object == kHawkingIn) return kHawking;
+#if !MARBLE_CELLULAR
     if (object == kCodec || object == kCodecIn || object == kMicSource) return kCodec;
+#endif
     return 0;
 }
 static CFStringRef deviceUID(unsigned device) {
@@ -297,14 +305,13 @@ static Value property(AudioObjectID object, const AudioObjectPropertyAddress *a,
     if (object == kPlugin) {
         switch (a->mSelector) {
             case kAudioObjectPropertyOwnedObjects:
-            case kAudioPlugInPropertyDeviceList: WORD(kActuator); v.data.words[1] = kSpeaker; v.data.words[2] = kHawking; v.data.words[3] = kCodec; v.size = 16; break;
+            case kAudioPlugInPropertyDeviceList: WORD(kActuator); memcpy(v.data.words, boardDevices, sizeof boardDevices); v.size = sizeof boardDevices; break;
             case kAudioPlugInPropertyBoxList:
             case kAudioPlugInPropertyClockDeviceList: EMPTY(); break;
             case kAudioPlugInPropertyTranslateUIDToDevice:
                 WORD(kAudioObjectUnknown);
                 if (qs == sizeof(CFStringRef) && q && *(CFStringRef const *)q) {
-                    unsigned devices[] = {kActuator, kSpeaker, kHawking, kCodec};
-                    for (unsigned i = 0; i < 4; ++i) if (CFEqual(*(CFStringRef const *)q, deviceUID(devices[i]))) v.data.words[0] = devices[i];
+                    for (unsigned i = 0; i < sizeof boardDevices / sizeof boardDevices[0]; ++i) if (CFEqual(*(CFStringRef const *)q, deviceUID(boardDevices[i]))) v.data.words[0] = boardDevices[i];
                 }
                 break;
             case kAudioPlugInPropertyTranslateUIDToBox:
@@ -524,7 +531,7 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
     if (o != kActuator) {
-        if (o != kSpeaker && o != kHawking && o != kCodec) return kAudioHardwareBadObjectError;
+        if (o != kSpeaker && o != kHawking && (o != kCodec || !deviceFor(o))) return kAudioHardwareBadObjectError;
         pthread_mutex_lock(&lock);
         int result = 0;
         if (o == kSpeaker && !companionUsers[o]) {
@@ -562,7 +569,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
 static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d; (void)client;
     if (o != kActuator) {
-        if (o != kSpeaker && o != kHawking && o != kCodec) return kAudioHardwareBadObjectError;
+        if (o != kSpeaker && o != kHawking && (o != kCodec || !deviceFor(o))) return kAudioHardwareBadObjectError;
         pthread_mutex_lock(&lock);
         Boolean speakerStopped = false;
         if (companionUsers[o] && !--companionUsers[o] && o == kSpeaker) {

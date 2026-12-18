@@ -1,0 +1,21 @@
+--- a/XiguaImsDcmBearer.inc
++++ b/XiguaImsDcmBearer.inc
+@@ -296,8 +296,17 @@
+             if (s.failed || deadline <= now || deadline - now <= kImsStopLeadMs)
+                 p.closing = true;
+             if (p.closing && !s.pending) {
+-                if (!s.handle || s.stop_attempted || qm_wds_session_stop(&s, epoch, 1, now))
++                // A STOP response with NO_EFFECT enters VerifyStop.  Do not
++                // release the port here. MarbleImsBearer will issue the
++                // status readback and only a confirmed disconnected state
++                // may retire the handle.  Releasing at this point was the
++                // reason a SIM reinsert could strand IMS after a tray event.
++                if (!s.handle)
+                     p.completed = true;
++                else if (s.uncertain || (s.failed && s.phase != QmWdsSessionVerifyStop))
++                    p.completed = true;
++                else if (!s.stop_attempted)
++                    p.completed = qm_wds_session_stop(&s, epoch, 1, now) != 0;
+             }
+             if (!p.completed) {
+                 uint8_t request[160];

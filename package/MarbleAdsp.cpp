@@ -82,6 +82,10 @@ bool gGlinkStarted;
 QcomRscLayout gLayout;
 uint32_t gRscIrqBits;
 volatile uint32_t gPending, gRscDone, gSmp2pGeneration;
+IOLock *gQmpLock;
+MarbleMpssIrqFn gMpssIrqFn;
+void *gMpssIrqCtx;
+volatile int32_t gAdspReadyForModem;
 
 // ---- clients ----
 struct Message {uint32_t length; uint8_t data[MARBLE_ADSP_MAX_MESSAGE];};
@@ -121,6 +125,10 @@ void ipccIrq(void *) {
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
         else if (id == qcom_ipcc_id(4,0) || id == qcom_ipcc_id(4,2)) bits |= 32;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
+        else if ((id >> 16) == QCOM_IPCC_CLIENT_MPSS) {
+            MarbleMpssIrqFn fn = __atomic_load_n(&gMpssIrqFn, __ATOMIC_ACQUIRE);
+            if (fn) fn(id & 0xffffu, __atomic_load_n(&gMpssIrqCtx, __ATOMIC_ACQUIRE));
+        }
     }
     native_adsp_stats[2] = native_adsp_stats[2] + 1;
     if (bits) wake(bits);
@@ -391,7 +399,11 @@ void serviceGlink() {
     if (up && native_adsp_stats[0] >= StGlink) stage(StChannel);
 }
 void service(uint32_t bits) {
-    if (bits & kEvAop) qcom_qmp_step(&gQmp);
+    if (bits & kEvAop) {
+        if (gQmpLock) IOLockLock(gQmpLock);
+        qcom_qmp_step(&gQmp);
+        if (gQmpLock) IOLockUnlock(gQmpLock);
+    }
     if (bits & (kEvSmp2p | kEvGlink)) serviceSmp2p();
     if (bits & (kEvGlink | kEvSend)) {applyClients(); serviceGlink();}
 }
@@ -461,10 +473,17 @@ bool attachIrqs() {
     }
     if (rc) {fail(StDoorbells, rc); return false;}
     if (armcpu_spi_attach(32 + kSpiRsc, false, rscIrq, nullptr, nullptr, nullptr)) native_adsp_stats[15] |= 0x80 << 16;
-    const uint32_t enable[3] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
+    const uint32_t enable[5] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
                                 qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP),
-                                qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)};
-    for (uint32_t id : enable) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP),
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_MPSS, QCOM_IPCC_SIGNAL_SMP2P),
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_MPSS, QCOM_IPCC_SIGNAL_GLINK_QMP)};
+    unsigned modem = 0;
+    PE_parse_boot_argn("marble-modem", &modem, sizeof(modem));
+    for (uint32_t id : enable) {
+        if ((id >> 16) == QCOM_IPCC_CLIENT_MPSS && modem != 1) continue;
+        wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
+    }
     gIrq = true;
     return true;
 }
@@ -616,7 +635,11 @@ void adspThread(void *, wait_result_t) {
         if (!loadState(false)) return;
         IOLog("MarbleADSP previous instance stopped\n");
     }
-    if (!start()) return;
+    if (!start()) {
+        __atomic_store_n(&gAdspReadyForModem, gIrq ? 1 : -1, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&gAdspReadyForModem, 1, __ATOMIC_RELEASE);
     if (marble_slpi_firmware) marble_slpi_stats[1]=slpi::start();
     // From here on the thread only answers doorbells and client sends; with nothing pending it sleeps without a deadline, except while
     // a send waits for an intent or FIFO room (then it looks again every second).
@@ -670,9 +693,60 @@ extern "C" int marble_adsp_send(MarbleAdspChannel *c, const void *data, uint32_t
 extern "C" bool marble_adsp_prepare(void) {
     if (gClientLock) return true;
     gClientLock = IOLockAlloc();
-    if (!gClientLock) {fail(StMapped, -12); return false;}
+    gQmpLock = IOLockAlloc();
+    if (!gClientLock || !gQmpLock) {fail(StMapped, -12); return false;}
     marble_qrtr_start();
     return true;
+}
+
+extern "C" void marble_adsp_set_mpss_irq(MarbleMpssIrqFn fn, void *context) {
+    __atomic_store_n(&gMpssIrqCtx, context, __ATOMIC_RELEASE);
+    __atomic_store_n(&gMpssIrqFn, fn, __ATOMIC_RELEASE);
+}
+
+extern "C" void marble_adsp_ring_ipcc(uint32_t client, uint32_t signal) {
+    if (gIpcc.va) ring(client, signal);
+}
+
+extern "C" int marble_adsp_ready_for_modem(void) {
+    return __atomic_load_n(&gAdspReadyForModem, __ATOMIC_ACQUIRE);
+}
+
+extern "C" int marble_adsp_qmp_send(const char *message) {
+    if (!message || !gAoss.va || !gQmpLock) return -22;
+    IOLockLock(gQmpLock);
+    if (gQmp.state != QcomQmpOpen) {
+        qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
+        for (unsigned tries = 0; tries < 100 && gQmp.state != QcomQmpOpen && gQmp.state >= 0; ++tries) {
+            qcom_qmp_step(&gQmp);
+            if (gQmp.state == QcomQmpOpen || gQmp.state < 0) break;
+            IOLockUnlock(gQmpLock);
+            IOSleep(10);
+            IOLockLock(gQmpLock);
+        }
+    }
+    if (gQmp.state != QcomQmpOpen) {
+        int st = gQmp.state;
+        IOLockUnlock(gQmpLock);
+        return st < 0 ? st : -60;
+    }
+    const int sent = qcom_qmp_send(&gQmp, message);
+    if (sent != QcomQmpSending) {
+        IOLockUnlock(gQmpLock);
+        return sent;
+    }
+    for (unsigned tries = 0; tries < 100; ++tries) {
+        if (qcom_qmp_step(&gQmp) == QcomQmpOpen) {
+            IOLockUnlock(gQmpLock);
+            return 0;
+        }
+        IOLockUnlock(gQmpLock);
+        IOSleep(10);
+        IOLockLock(gQmpLock);
+    }
+    qcom_qmp_abandon(&gQmp);
+    IOLockUnlock(gQmpLock);
+    return -60;
 }
 
 extern "C" void marble_adsp_start(void) {

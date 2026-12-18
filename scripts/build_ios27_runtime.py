@@ -1,5 +1,8 @@
 """Reassemble the accepted 24B119 v49 runtime from local component builds."""
 import argparse
+import os
+import struct
+import subprocess
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +15,7 @@ from prepare_ios18_wallpaper import prepare_wallpaper
 from prepare_phone_resources import pack_addon as pack_resources, unpack_addon
 
 SOURCE_ADDON = '120e6815b281415da50a3bf4a689e384980ecdca9f067c72ca3b0f90c0f89755'
-ADDON = 'c7d4b1cbd2f10aef9c269c0cd6f452b9f6317f449617e406b16118605da420b1'
+ADDON = 'ed329945150749ce863887027041502e1e4d68dafa4b16c5802558ed6980cca9'
 OWNER = 'de47ced0b55f8aa1c60e286040237d764ffe51a4f10604332c6a4551ac076f18'
 
 
@@ -47,7 +50,7 @@ def assemble(os_root, output):
         entries = []
         for name, meta in sorted(files.items()):
             h = meta['sha256']
-            identity_name = (name.replace('D84', 'D37').replace('d84', 'd37')
+            identity_name = (name.replace('D84', 'D83').replace('d84', 'd83')
                            .replace('375w-812h', '393w-852h'))
             raw = index[h].read_bytes() if h in index else assets.get(name, assets.get(identity_name, b''))
             if not raw:
@@ -55,7 +58,7 @@ def assemble(os_root, output):
             entries.append((name, meta['mode'], raw))
         renamed = []
         for name, mode, raw in entries:
-            name = name.replace('D84', 'D37').replace('d84', 'd37')
+            name = name.replace('D84', 'D83').replace('d84', 'd83')
             renamed.append((name, mode, raw))
         entries = renamed
         addon = Path(work)/'runtime.gpuaddon'
@@ -83,9 +86,33 @@ def adapt_wallpaper(source, output):
             '7565.iOS_17-375w-812h@3x~iphone.wallpaper/Wallpaper.plist')
     entries[name.replace('375w-812h','360w-800h')] = entries[name]
     output.mkdir(exist_ok=True, parents=True)
+    from build_marble_haptics import build_driver
+    cellular = os.environ.get('MARBLE_CELLULAR') == '1'
+    def sdk(name):
+        return subprocess.check_output(['xcrun', '--sdk', name, '--show-sdk-path'], text=True).strip()
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        work = Path(temporary)
+        info['audio_cdhash'] = build_driver(work, sdk('iphoneos'), Path(sdk('macosx')),
+                                            target='27.2', cellular=cellular)
+        hashes = [info['audio_cdhash']]
+        for path in (work/'MarbleHaptics.driver').rglob('*'):
+            if path.is_file():
+                entries['haptics-hal/'+str(path.relative_to(work))] = (path.stat().st_mode & 0o777, path.read_bytes())
+        if cellular:
+            from ios27_cellular import add_service
+            cache = work/'launchd.plist'
+            cache.write_bytes(entries['xpc/launchd.plist'][1])
+            service = info['cellular'] = add_service(entries, output, cache)
+            hashes.extend([service['cdhash'], service['signature']['cdhash']])
+    cache = (source/'owner.trustcache').read_bytes()
+    records = set(struct.iter_unpack('24s', cache[24:]))
+    records.update((bytes.fromhex(h)+bytes([2,0,0,0]),) for h in hashes)
+    body = b''.join(row[0] for row in sorted(records))
+    owner = output/'owner.trustcache'
+    owner.write_bytes(struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(records))+body)
+    info['trust_cache_sha256'] = digest(owner)
     addon = output/'runtime.gpuaddon'
     pack_addon([(k,*v) for k,v in sorted(entries.items())],addon)
-    shutil.copyfile(source/'owner.trustcache',output/'owner.trustcache')
     save(output/'report.json',dict(build='24B119', base_sha256=ADDON, addon_sha256=digest(addon),
                                    trust_cache_sha256=OWNER, files=len(entries)))
 

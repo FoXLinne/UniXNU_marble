@@ -55,11 +55,22 @@ def board_sources():
         yield None, IRIS/'kernel'/(name + '.cpp')
 
 
-def compile_unit(pair):
+def compile_unit(pair, cellular=None):
     record, source = pair
     if not record:
         record = BOOT/('MarbleMetal.command.json' if source.suffix == '.c' else 'MarbleDisplay.command.json')
     flags = ['-I'+str(folder) for folder in INCLUDES]
+    if cellular:
+        qcom, slots = cellular
+        flags += ['-I'+str(folder) for folder in (PKG, PKG/'audio', qcom/'baseband', qcom/'ipa', source.parent)]
+        if source.stem == 'MarbleRuntime18':
+            flags.append('-DMARBLE_CELLULAR=1')
+        if source.stem == 'MarbleAudio':
+            flags += ['-DMARBLE_VOICE_INPUTS=1', '-Oz']
+        if source.stem == 'coachz_baseband':
+            flags += ['-DCBS_CHIP_ID=0x001FE0E1u', '-Oz']
+        if source.stem == 'MarbleCodecDevice':
+            return k.compile_source(record, source, flags, audio_slots=slots)
     if source.stem == 'MarbleBootWatchdog':
         flags += ['-Dmarble_original_watchdog_start=marble_original_watchdog_initialize']
     if source.is_relative_to(IRIS) or source.stem.startswith('MarbleVideo'):
@@ -110,11 +121,32 @@ def build(root=ROOT/'os27'):
     prepare_board_sources(OUT)
     storage = [(STORAGE/(s+'.command.json'), PKG/(s+'.cpp')) for s in ('MarbleRootDisk', 'MarbleUfs')]
     storage.append((STORAGE/'IOBlockStorageDevice.command.json', ROOT/'marble-storage/generated/IOBlockStorageDevice.cpp'))
-    units = list(board_sources()) + storage
+    units = list(board_sources())
+    cellular = None
+    if os.environ.get('MARBLE_CELLULAR') == '1':
+        import build_ios27_ioaudio as audio
+        import ios27_audio_abi as abi
+        from marble_xigua import prepare_bridge, qcom_source
+        from prepare_marble_voice import header
+        qcom = qcom_source()
+        voice = Path(os.environ['MARBLE_VOICE_DIR']).resolve()
+        header(voice/'single.pack', OUT/'MarbleVoiceInputs.inc', voice)
+        units.append((None, prepare_bridge(qcom, OUT)))
+        audio.prepare(OUT)
+        slots = audio.stock(abi.Collection(abi.DEFAULT_KERNELCACHE), abi.derive_class)
+        cellular = qcom, slots
+        units.extend((None, PKG/name) for name in ('MarbleModem.cpp','MarbleCodecDevice.cpp','MarbleIpaFirmware.c'))
+    units += storage
     with ThreadPoolExecutor(max_workers=8) as pool:
-        tasks = [pool.submit(compile_unit, unit) for unit in units]
+        tasks = [pool.submit(compile_unit, unit, cellular) for unit in units]
     objects = [task.result() for task in tasks]
     preserved = [BOOT/(name + '.o') for name in ABI + BLUETOOTH]
+    if cellular:
+        functions, data = audio.bindings(OUT, OUT/'MarbleCodecDevice.o', slots)
+        for source in abi.emit_bindings({**functions, **data}, OUT, 'ioa2'):
+            obj = source.with_suffix('.o')
+            abi.assemble(source, obj)
+            preserved.append(obj)
     archive('MarbleBoot', objects[:-3] + preserved + wifi_objects() + bindings('marble-boot'))
     archive('MarbleStorage', objects[-3:])
     sources = gpu_sources(PKG, SRC, SRC, OUT/'NativeAdrenoAccelerator.cpp')

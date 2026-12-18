@@ -1,0 +1,17 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -210,10 +210,13 @@
+   if (len >= CBQ_HDR + 7u && frame[0] == 1u) bb_trace(dir, channel, frame[4], frame[5], frame + CBQ_HDR, len - CBQ_HDR);
+ }
+
++static void mnQueued(unsigned,uint8_t *,unsigned);
+ static void bb_enqueue_owned(uint32_t channel,uint8_t *copy,uint32_t len)
+ {
+-  if (channel==CBH_QMUX1 || channel==CBH_QMUX2)
++  if (channel==CBH_QMUX1 || channel==CBH_QMUX2) {
+     marbleNasDelivery(copy,len,native_xigua_signal_delivery[channel==CBH_QMUX2]);
++    mnQueued(channel==CBH_QMUX2,copy,len);
++  }
+   bb_channel *c=&bb_ch[channel];
+   c->frames[(c->head + c->count++) % BB_QUEUE] = { len, copy };
+   c->frames_out++;

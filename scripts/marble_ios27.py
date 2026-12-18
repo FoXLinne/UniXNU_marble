@@ -1,5 +1,6 @@
 """Build, verify, boot and inspect marble iOS 27.2 from the local release artifacts."""
 import json
+import os
 import hashlib
 from pathlib import Path
 import re
@@ -365,6 +366,8 @@ def build():
         *(['--verbose-boot'] if SLOT.name == 'apple-console' else []),
         *([] if aligned or SLOT.name == 'daily-metal' else ['--hold-rootstage']),
         '--boot-arg','bluetooth=0',
+        *(['--boot-arg','marble-modem=1','--boot-arg','marble-online=1','--boot-arg','marble-ipa-stage=98']
+          if os.environ.get('MARBLE_CELLULAR') == '1' else []),
         '--kernel',kernel,'--runtime',runtime,'--addon',addon,'--owner-trust-cache',owner,
         '--dsp',ADSP_FIRMWARE,'--binaries',binaries,'--identity-from-adt',
         INPUTS/'stage/EFI/UniXNU/Payloads/kernel.macho.adt','--ram-boot-limit','536870912')
