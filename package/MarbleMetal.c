@@ -10,6 +10,9 @@
 #include <sys/fcntl.h>
 #include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
+volatile int marble_bb_overlay[4];
+#include <pexpert/device_tree.h>
+volatile int native_xigua_clean[8];
 int native_marble_metal_prepare(proc_t, user_addr_t);
 boolean_t native_marble_haptics_vnode(vfs_context_t, vnode_t, struct componentname *);
 boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, struct componentname *component)
@@ -55,12 +58,16 @@ volatile int marble_haptics_overlay_status[2];
 volatile int marble_bluetooth_overlay_stage[2];
 volatile int marble_bluetooth_overlay_status[2];
 static void
-native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const char *source, size_t source_size,
+native_gpu_addon_mount_flags(int flags, proc_t p, user_addr_t scratch, user_addr_t offset, const char *source, size_t source_size,
     const char *point, size_t point_size, const char *visible, const char *own, volatile int *stage, volatile int *status)
 {
 	vnode_t probe = NULLVP;
 	int error;
 	*stage = 1;
+	if (point_size > 0xe0 || source_size > 0x100) {
+		*status = ENAMETOOLONG;
+		return;
+	}
 	error = vnode_lookup(source, 0, &probe, vfs_context_current());
 	if (error) {
 		*status = error;
@@ -70,7 +77,7 @@ native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const 
 	probe = NULLVP;
 	*stage = 2;
 	struct mount_args request = {.type = scratch + offset, .path = scratch + offset + 0x20,
-	    .flags = MNT_RDONLY | MNT_UNION, .data = scratch + offset + 0x100};
+	    .flags = MNT_RDONLY | flags, .data = scratch + offset + 0x100};
 	int32_t result = 0;
 	if ((error = copyout("bindfs", request.type, 7)) || (error = copyout(point, request.path, point_size)) ||
 	    (error = copyout(source, request.data, source_size))) {
@@ -100,6 +107,42 @@ native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const 
 		}
 	}
 	*status = error;
+}
+static void
+native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const char *source, size_t source_size,
+    const char *point, size_t point_size, const char *visible, const char *own, volatile int *stage, volatile int *status)
+{
+    native_gpu_addon_mount_flags(MNT_UNION, p, scratch, offset, source, source_size,
+        point, point_size, visible, own, stage, status);
+}
+
+// A boot-only bind must not merge Mav16 leftovers into the verified Mav23 set.
+// The host creates the sibling marker only after reading back all 19 files.
+static int marble_bb_lookup(const char *path)
+{
+    vnode_t entry = NULLVP;
+    const int rc = vnode_lookup(path, 0, &entry, vfs_context_current());
+    if (!rc) vnode_put(entry);
+    return rc;
+}
+static void marble_bb_stock(proc_t p, user_addr_t scratch, const char *firmware, const char *info)
+{
+    static const char stock[] = "/private/var/marble/modem/stock-v1/Baseband/Mav23";
+    volatile int *stats = native_xigua_clean;
+    stats[0] = 1;
+    stats[1] = marble_bb_lookup("/private/var/marble/modem/stock-v1/verified");
+    if (stats[1]) return;
+    char point[192], item[224];
+    int len = snprintf(point, sizeof(point), "%s/Baseband/Mav23", firmware);
+    if (len <= 0 || (size_t)len >= sizeof(point)) { stats[1] = ENAMETOOLONG; return; }
+    native_gpu_addon_mount_flags(0, p, scratch, 0x400, stock, sizeof(stock),
+        point, (size_t)len + 1, point, info, &stats[0], &stats[1]);
+    if (stats[1]) return;
+    const char *files[] = {"rpm.mbn", "mba.mbn", "vinyl", "sbl1.mbn", "xbl_cfg.elf", "qdsp6sw.mbn"};
+    for (unsigned i = 0; i < sizeof(files) / sizeof(*files); ++i) {
+        snprintf(item, sizeof(item), "%s/%s", point, files[i]);
+        stats[i + 2] = marble_bb_lookup(item);
+    }
 }
 /* The GPU addon of the boot payload (scripts/make-gpu-addon.py, handed over by the loader as /chosen/memory-map/GpuAddon): every file
  * whose content or mode differs from the mounted Data volume is written there before the addon mounts, so the plugin no longer has to
@@ -177,6 +220,7 @@ native_gpu_addon_equal(vnode_t vp, const uint8_t *data, uint64_t size, uint32_t 
 	kfree_data(buffer, chunk);
 	return equal;
 }
+#include "MarbleManifestProbe.inc"
 static int
 native_gpu_addon_write(const char *path, const uint8_t *data, uint64_t size, uint32_t mode, vfs_context_t ctx)
 {
@@ -453,6 +497,48 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             marble_haptics_overlay_stage[0], marble_haptics_overlay_status[0],
             marble_haptics_overlay_stage[1], marble_haptics_overlay_status[1]);
         if (marble_haptics_overlay_status[1]) return marble_haptics_overlay_status[1];
+    }
+    uint32_t modem = 0;
+    PE_parse_boot_argn("marble-modem", &modem, sizeof(modem));
+    if (modem == 1) {
+        uint32_t level = 0;
+        PE_parse_boot_argn("marble-ipa-stage", &level, sizeof(level));
+        volatile int *bb = marble_bb_overlay;
+        static const char point[] = "/usr/standalone/firmware";
+        static const char lower[] = "/usr/standalone/firmware/SmartIOFirmwareT7000.bin";
+        DTEntry product = NULL, chosen = NULL;
+        const void *value = NULL;
+        unsigned size = 0;
+        bb[2] = -1;
+        if (level >= 34 &&
+            SecureDTLookupEntry(NULL, "/product", &product) == kSuccess &&
+            SecureDTGetProperty(product, "baseband-chipset", &value, &size) == kSuccess &&
+            size == sizeof("mav23") && !memcmp(value, "mav23", size)) {
+            // Coachz uses the same bbfw at the personalized and standalone
+            // paths. Reuse the board's existing preboot copy, read only.
+            bb[0] = 23;
+            bb[3] = ENOENT;
+            if (SecureDTLookupEntry(NULL, "/chosen", &chosen) == kSuccess &&
+                SecureDTGetProperty(chosen, "boot-manifest-hash", &value, &size) == kSuccess &&
+                size == 48) {
+                char hash[97], firmware_source[192], info[240];
+                for (unsigned i = 0; i < size; ++i)
+                    snprintf(hash + 2 * i, 3, "%02X", ((const uint8_t *)value)[i]);
+                snprintf(firmware_source, sizeof(firmware_source), "/private/preboot/%s/usr/local/standalone/firmware", hash);
+                snprintf(info, sizeof(info), "%s/Baseband/Mav23/Info.plist", firmware_source);
+                vnode_t file = NULLVP;
+                bb[3] = vnode_lookup(info, 0, &file, vfs_context_current());
+                if (!bb[3]) {
+                    vnode_put(file);
+                    if (level == 98)
+                        native_xigua_manifest[1] = marble_trial_probe(process, scratch, chosen, hash, info, level);
+                    if (level >= 37) marble_bb_stock(process, scratch, firmware_source, info);
+                    native_gpu_addon_mount(process, scratch, 0x400, firmware_source, strlen(firmware_source) + 1,
+                        point, sizeof(point), lower, "/usr/standalone/firmware/Baseband/Mav23/Info.plist",
+                        &bb[1], &bb[2]);
+                }
+            }
+        }
     }
     return native_gpu_addon3_status;
 }

@@ -1,0 +1,27 @@
+--- a/MarblePowerWake.inc
++++ b/MarblePowerWake.inc
+@@ -2,5 +2,5 @@
+ /* Explicit iOS power intent is serviced only by the existing MPSS worker. */
+ #include "QcomModemRadio.h"
+-#include "XiguaBasebandPowerWake.h"
++#include "xigua/XiguaBasebandPowerWake.h"
+ namespace {
+ enum NativePowerPhase { PowerIdle, PowerOwner, PowerPrior, PowerSet, PowerBack,
+@@ -198,5 +198,7 @@
+     const auto *peer = cbq_server_find(&bb_qmux,2);
+     if (!peer || peer->version != 1) return;
+-    if (s.stopped || bb_abp_reset.pending) return;
++    // Only the existing, explicit power-on request can leave mode 5.
++    // Re-read the mode on this client's own port before the bounded wake.
++    if (s.stopped || (bb_abp_reset.pending && !maWakeWindow())) return;
+     if (s.slot >= 0 && (s.epoch != bb_native_control.epoch || !bb_native_power_peer_current(peer))) {
+         if (s.write_unverified) { s.uncertain = s.stopped = true; s.pending = PowerNoPending; s.phase = PowerReconcile; }
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -1547,5 +1547,5 @@
+   if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); mcPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
+   if (native_xigua_voice2[0]) mvPoll();
+-  const unsigned boot_message=bb_native_boot_event();
++  const unsigned boot_message=maBootEvent(bb_native_boot_event());
+   IOService *reset_service=bb_baseband_service;
+   bb_esim_step();

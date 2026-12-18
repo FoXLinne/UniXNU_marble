@@ -1,0 +1,68 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -505,4 +505,5 @@
+
+ #include "MarbleCarrier.inc"
++#include "MarbleCarrierRead.inc"
+ #include "MarbleMfse.h"
+ extern "C" { volatile uint32_t native_xigua_mfse[8]; }
+@@ -1526,5 +1527,6 @@
+   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
+     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
+-    if (mdReply(r,src_port,static_cast<const uint8_t *>(body),size) ||
++    if (mcReadReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
++        mdReply(r,src_port,static_cast<const uint8_t *>(body),size) ||
+         maReply(r,static_cast<const uint8_t *>(body),size) ||
+         bb_nas_state_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+@@ -1582,5 +1584,5 @@
+   IOLockLock(bb_lock);
+   const unsigned reset_message=maPoll();
+-  if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); mcPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
++  if (bb_native_control.epoch) { marble_control_poll(); marbleNasPoll(); mcPoll(); mcReadPoll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
+   if (native_xigua_voice2[0]) mvPoll();
+   const unsigned boot_message=maBootEvent(bb_native_boot_event());
+--- a/MarbleNasState.inc
++++ b/MarbleNasState.inc
+@@ -69,4 +69,5 @@
+     uint16_t relay_serial;
+     MarbleNasBind waiting[CBQ_MAX_CLIENTS];
++    MnPresented presented[CBQ_MAX_CLIENTS];
+     unsigned waitingCount;
+ };
+@@ -328,4 +329,14 @@
+     // modem policy succeeded, or originate an iOS 27 preference change.
+     switch (message) {
++    case XIGUA_NAS_IMS_CALL_STATE: {
++        // As in Hakios NAS 00a1, relay the host notification to the
++        // bound owner. Keep the real modem response and access decision.
++        uint32_t status=0;uint64_t type=0;
++        if (!xigua_nas_call_state_parse(sdu,r.len,&status,&type) || type!=1 ||
++            (status>2 && status!=4) || !host.explicit_bind || !available) {
++            bb_nas_relay_answer(r,sdu,CBQ_ERR_NOT_SUPPORTED);return true;
++        }
++        break;
++    }
+     case 0x20: case 0x24: case 0x25: case 0x31: case 0x34:
+     case 0x38: case 0x39: case 0x44: case 0x4d: case 0x4f: case 0x50: case 0x6c:
+--- a/MarbleVoiceBindings.inc
++++ b/MarbleVoiceBindings.inc
+@@ -80,8 +80,17 @@
+     const auto cookie=__atomic_load_n(native_xigua_socket_cookie+b.sub,__ATOMIC_ACQUIRE);
+     auto *stats=native_xigua_voice_routes[b.sub];
+-    if (b.cookie && b.cookie!=cookie) {++stats[2];return false;}
++    if (b.cookie && b.cookie!=cookie) {
++        ++stats[2];
++        if (b.state!=VoiceBindingState::Confirmed) return false;
++        // An explicit 0x44 binds the QMUX client to the subscription.
++        // Withdraw the old call first. A replacement may only use the
++        // same live client, confirmed peer and original physical socket.
++        mvWithdrawLine(b.sub);mvClearSource(slot);
++        b.route=0;b.suspended=true;b.cookie=cookie;
++    }
+     if (uint32_t(cookie)) b.cookie=cookie;
+     const unsigned route=mtRoute(b.sub);
+-    if (route && route!=uint32_t(cookie)) {++stats[2];return false;}
++    if (route && (route!=uint32_t(cookie) || route!=0x101u*(b.sub+1))) {++stats[2];return false;}
++    if (b.suspended && route && !(native_xigua_carrier[3]&(1u<<b.sub))) return true;
+     if (!route && b.route && !b.suspended) {
+         b.suspended=true;

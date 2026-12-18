@@ -1,0 +1,41 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -38,9 +38,9 @@
+ #define BB_TX XBB_TX_LIMIT                        // QMI messages waiting for the Wi-Fi thread
+ #define BB_SYNC_READ_SECONDS 30u
+
+-// Which SAHARA images the device end asks for. SBL1 (Qualcomm image id 0x15) is the first image a boot loader requests; the rest of
+-// a Mav16 boot (rpm, tz, apps, acdb, mba, qdsp6sw in the bbfw) follow once BBUpdater's log shows how it takes this one.
+-static const uint32_t bb_sahara_images[] = { 0x15 };
++// Use the same post-PBL image as xigua. Mav23 also supplies xbl_cfg.elf.
++#include "MarbleSaharaImages.h"
++extern "C" { volatile uint32_t native_xigua_sahara[10]; }
+
+ namespace {
+ struct bb_frame { uint32_t len; uint8_t *data; };
+@@ -292,6 +292,8 @@
+   cbs_init(&bb_sahara, bb_sahara_images, sizeof bb_sahara_images / sizeof bb_sahara_images[0], 0x10000);
+   __atomic_fetch_add(&bb_pbl_stats[23], 1u, __ATOMIC_RELAXED);
+   cbs_start(&bb_sahara, &o);
++  native_xigua_sahara[0] = bb_sahara.images[0];
++  ++native_xigua_sahara[1];
+   for (uint32_t i = 0; i < o.count; i++) bb_push(CBH_SAHARA, o.data[i], o.len[i]);
+   if (bb_ch[CBH_SAHARA].count) marble_transport_count(17);
+   printf("COACHZ baseband: sahara hello\n");
+@@ -603,6 +605,16 @@
+       if (!used) break;
+       at += used;
+     }
++    // Keep only protocol counts across reopen and power-cycle. No payload bytes.
++    auto *stats = native_xigua_sahara;
++    stats[2] = bb_sahara.last_command;
++    stats[3] = bb_sahara.host_mode;
++    stats[4] = bb_sahara.host_status;
++    stats[5] = bb_sahara.requests;
++    stats[6] = uint32_t(bb_sahara.bytes);
++    if (before == CBS_WAIT_HELLO_RESP && bb_sahara.state != before) ++stats[7];
++    if (bb_sahara.state != before && bb_sahara.state == CBS_FINISHED) ++stats[8];
++    if (bb_sahara.state != before && bb_sahara.state == CBS_FAILED) ++stats[9];
+     if (bb_sahara.state != before && bb_sahara.state == CBS_COMMAND)
+       printf("COACHZ baseband: sahara command mode\n");
+     if (bb_sahara.state != before && (bb_sahara.state == CBS_FINISHED || bb_sahara.state == CBS_FAILED || bb_sahara.state == CBS_WAIT_DONE))

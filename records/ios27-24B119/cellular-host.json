@@ -1,0 +1,43 @@
+{
+  "target": "marble / 24B119",
+  "base": "780d3b2d41d80412fd1b3c3237e3422c9bce1cfd",
+  "date": "2026-12-18",
+  "scope": "Host only. No boot image deployed. No on-device result for this branch.",
+  "checks": {
+    "sanitized_qmi_pass_lines": 20,
+    "boot_policy_tests": 5,
+    "hal_variants": [
+      "offline",
+      "cellular"
+    ],
+    "agent_and_merged_launchd_cache_signed": true,
+    "existing_launchd_jobs_preserved": true,
+    "addon_round_trip": true,
+    "manifest_adt_round_trip": true,
+    "release_kernel_symbols_verified": true
+  },
+  "kernel": {
+    "profile_page_bytes": 4096,
+    "configuration": "RELEASE",
+    "ioa2_slots": 197,
+    "boot_archive_sha256": "a3e175324c74b8b774f78ba47c880a3a63240c5a823313b53d22ea2dfbea1ac3",
+    "native_sha256": "5053cfa6cf3b880fc4c1ef4ed8b2e4ed0764f5eb36255db47d23a86ab23bf10c",
+    "fileset_sha256": "28385feaea504a444b14400a0df97045990a22c6017998ef8917426b64e54039",
+    "prelink": "mapped-not-loadable",
+    "mapping_complete": true,
+    "missing_references": 0,
+    "stubbed_references": 0,
+    "allow_missing": false,
+    "runtime_qualified": false,
+    "loadable": false
+  },
+  "host_inputs": [
+    "Reused 109 Wi-Fi backend objects and local Forte single, dual and rve packs. No fresh vendor extraction.",
+    "For this host link only the GPU builder used the local marble ZAP digest 7241962951911a8adf865334793bff2fdf6f1653827da8d78e8d0744cb939de7. The repository retains its original GPU pin.",
+    "Rebuilt all driver archives with RELEASE records. Used the same export matching rules with a local fast path for literal symbols."
+  ],
+  "pending": [
+    "Stock-pinned GPU build and complete runtime/image assembly",
+    "Device validation including SIM swaps, IMS calls, remote decline and audio teardown"
+  ]
+}

@@ -1,0 +1,72 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -403,7 +403,7 @@
+     if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1,bb_out,n);
+     return;
+   }
+-  if (marbleNasHost(r, sdu)) return;
++  if (mdHost(r,sdu) || marbleNasHost(r, sdu)) return;
+   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
+     const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_INTERNAL, nullptr, 0, bb_out, BB_FRAME_MAX);
+@@ -1522,7 +1522,8 @@
+   const struct cbq_result r = cbq_from_modem(&bb_qmux, dst_port, src_node, static_cast<const uint8_t *>(body), size, bb_out, BB_FRAME_MAX);
+   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
+     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
+-    if (maReply(r,static_cast<const uint8_t *>(body),size) ||
++    if (mdReply(r,src_port,static_cast<const uint8_t *>(body),size) ||
++        maReply(r,static_cast<const uint8_t *>(body),size) ||
+         bb_nas_state_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+         mtReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) || bb_embedded_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+         bb_native_boot_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
+@@ -1537,6 +1538,7 @@
+     }
+   } else if (r.kind == CBQ_TO_HOST) {
+     if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
++    mdObserve(r,src_port,static_cast<const uint8_t *>(body),size);
+     mpObserve(r,src_port,static_cast<const uint8_t *>(body),size);
+     bb_voice_status_reply(r,src_node,src_port,bb_out+CBQ_HDR,size);
+     // A temporary eUICC card-status indication is not the restored logical SIM.
+--- a/MarbleEmbedded.inc
++++ b/MarbleEmbedded.inc
+@@ -86,7 +86,9 @@
+         int slot=cbq_client_alloc(&bb_qmux,CBQ_INTERNAL,CBD_SVC_WDS);
+         if(slot<0){bb_embedded.error=ENOSPC;bb_embedded.closed=true;return;}
+         QmWdsConfig config={};
+-        config.subscription=1;
++        config.subscription=mdTarget(now);
++        config.verified_data_subscription=uint8_t(config.subscription);
++        mwdsCookie=mdCookie(config.subscription);
+         config.endpoint_type=4;
+         config.interface_number=1;
+         config.mux_id=1;
+@@ -96,10 +98,10 @@
+         config.call_type=1;
+         config.query_embedded_profile=1;
+         int rc=qm_wds_session_begin(&s,&config,bb_embedded.epoch,CBQ_PORT_BASE+(unsigned)slot,
+-            peer->node,peer->port,(uint16_t)(0x7900+mwdsReopens*0x80+bb_embedded.start_retries*32),now);
++            peer->node,peer->port,(uint16_t)(mwdsFirstTxn()+bb_embedded.start_retries*32),now);
+         if(!rc)rc=qm_wds_session_require_connected(&s);
+         if(rc){bb_embedded.error=rc;bb_embedded.closed=true;return;}
+-        printf("XIGUA embedded bearer: IPv4 mux 1 on verified primary data subscription\n");
++        printf("XIGUA embedded bearer: IPv4 mux 1 on verified data subscription\n");
+     }
+     if(!bb_embedded.admitted||!peer||peer->node!=s.node||peer->port!=s.port||
+        s.epoch!=bb_embedded.epoch){
+@@ -124,7 +126,7 @@
+     if(s.ready&&((s.settings.present&needed)!=needed||s.settings.mtu<1280||s.settings.mtu>CBP_MTU))
+         bb_embedded.error=EINVAL;
+     if(!bb_cellular_has_time(now,kWdsStopLeadMs)||s.failed||bb_embedded.error||
+-       ((s.ready||s.phase==QmWdsSessionStart)&&!marbleRegistered()))
++       ((s.ready||s.phase==QmWdsSessionStart)&&!marbleDataLive(s.config.subscription)))
+         bb_embedded.closing=true;
+     if(s.phase==QmWdsSessionStart&&!s.pending&&!bb_cellular_has_time(now,kWdsStopLeadMs+60000))
+         bb_embedded.closing=true;
+@@ -144,6 +146,7 @@
+         marbleMonitor(s,now);
+         return;
+     }
++    if(s.phase==QmWdsSessionStart && !s.pending && mdTarget(now)!=s.config.subscription)return;
+     uint8_t request[160];
+     const unsigned bytes=(unsigned)qm_wds_session_next(&s,bb_embedded.epoch,1,now,request,sizeof request);
+     if(!bytes)return;

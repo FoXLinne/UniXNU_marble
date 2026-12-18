@@ -1149,7 +1149,7 @@ def compile_record(tree, suffix, source=None):
 
 
 def compile_source(record, source, obj, extra_include=None, warn_error=True,
-                   extra_args=()):
+                   extra_args=(), audio_slots=None):
     command, i = [], 0
     arguments = record['arguments']
     while i < len(arguments):
@@ -1207,6 +1207,9 @@ def compile_source(record, source, obj, extra_include=None, warn_error=True,
         'source': str(source),
         'source_sha256': hashlib.sha256(Path(source).read_bytes()).hexdigest(),
     }, indent=2) + '\n')
+    if source.name == 'MarbleCodecDevice.cpp':
+        from build_ios27_ioaudio import compile_driver
+        return compile_driver(command, record['directory'], audio_slots, obj)
     subprocess.check_output([str(v) for v in command], cwd=record['directory'],
                             timeout=300, stderr=subprocess.STDOUT)
 
@@ -2039,18 +2042,37 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
     # 2. Resolve and compile the complete source list.
     generated = out / 'generated'
     generated_sources = []
+    audio_slots = None
+    cellular = family == 'marble-boot' and os.environ.get('MARBLE_CELLULAR') == '1'
     if family == 'marble-boot':
         subprocess.run(
             [sys.executable, str(ROOT / 'ios27/sources/QcaBluetooth/tools/prepare-linux.py')],
             check=True)
         stage_hid(include)
+    if cellular:
+        import build_ios27_ioaudio as audio
+        from prepare_marble_voice import header
+        from marble_xigua import prepare_bridge, qcom_source
+        generated.mkdir(parents=True, exist_ok=True)
+        qcom = qcom_source()
+        if not os.environ.get('MARBLE_VOICE_DIR'):
+            raise ValueError('Set MARBLE_VOICE_DIR to the local Forte pack directory')
+        voice = Path(os.environ['MARBLE_VOICE_DIR']).resolve()
+        header(voice / 'single.pack', generated / 'MarbleVoiceInputs.inc', voice)
+        generated_sources.append(prepare_bridge(qcom, generated))
+        audio.prepare(generated)
+        audio_slots = audio.stock(collection, derive_class)
     if family == 'marble-storage':
         try:
             generated_sources.append(stage_storage(tree, include, generated))
         except SystemExit as e:
             report['pending'].append({'stage': 'storage-base', 'evidence': str(e)})
     sources = []
-    for name in FAMILIES[family]:
+    board_sources = FAMILIES[family]
+    if cellular:
+        board_sources = [*board_sources, 'MarbleCodecDevice.cpp', 'MarbleModem.cpp',
+                         'MarbleAppsSmmu.c', 'MarbleIpaFirmware.c']
+    for name in board_sources:
         found = find_source(name, tree)
         if found is None:
             report['missing'].append(name)
@@ -2109,6 +2131,12 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
     extra_includes = [include, ROOT / 'package', ROOT / 'package/Protocol',
                       tree / 'build' / family, tree / 'kits/marble',
                       tree / 'kits/marble/audio', generated]
+    if cellular:
+        source_flags['MarbleRuntime18.cpp'] = ['-DMARBLE_CELLULAR=1']
+        extra_includes += [qcom/'baseband', qcom/'ipa', tree/'kits/ArmSmmu4K', ROOT/'package/audio']
+        source_flags.update({'MarbleAudio.cpp':['-DMARBLE_VOICE_INPUTS=1','-Oz'],
+                             'MarbleModem.cpp':['-Oz'], 'MarbleCodecDevice.cpp':['-Oz'],
+                             'coachz_baseband.cpp':['-Oz','-DCBS_CHIP_ID=0x001FE0E1u']})
     for rel in FAMILY_INCLUDE_DIRS[family]:
         comp_dir = tree / rel
         if comp_dir.is_dir():
@@ -2121,7 +2149,7 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
             compile_source(compile_record(tree, source.suffix, source), source, obj,
                            extra_includes + [source.parent],
                            warn_error=generated not in source.parents,
-                           extra_args=source_flags.get(source.name, ()))
+                           extra_args=source_flags.get(source.name, ()), audio_slots=audio_slots)
             _, np = import_xnuprelink()
             blob = obj.read_bytes()
             if has_mod_init(blob, macho_obj(blob)):
@@ -2238,6 +2266,11 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
         pending += p
     report['pending'] += pending
 
+    if audio_slots and not report['failed']:
+        functions, data = audio.bindings(out, out/'obj/MarbleCodecDevice.o', audio_slots)
+        bindings.update(functions)
+        bindings.update(data)
+        report['ioa2_abi'] = json.loads((out/'ioa2-abi.json').read_text())
     # 5. Fail rather than archive a subset.
     blockers = report['missing'] + report['failed'] + report['pending']
     if blockers and strict:

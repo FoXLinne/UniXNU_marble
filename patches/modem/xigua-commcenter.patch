@@ -1,0 +1,511 @@
+--- a/coachz_bb_qmux.h
++++ b/coachz_bb_qmux.h
+@@ -53,8 +53,9 @@
+ #define CBQ_CHANNELS 2u                /* qmux1, qmux2 */
+ #define CBQ_INTERNAL CBQ_CHANNELS      /* clients the bridge itself holds */
+ #define CBQ_MAX_SERVERS 64u
+-#define CBQ_MAX_CLIENTS 64u
+-#define CBQ_PORT_BASE 0x4100u          /* local QRTR ports: base + client slot (Wi-Fi and IPA use 0x4000..0x4003) */
++#include "xigua/XiguaBasebandPorts.h"
++#define CBQ_MAX_CLIENTS XIGUA_BB_QMUX_WIDE_CLIENTS
++#define CBQ_PORT_BASE XIGUA_BB_QMUX_PORT_BASE          /* local QRTR ports: base + client slot (Wi-Fi and IPA use 0x4000..0x4003) */
+
+ static inline int cbq_private_service(uint32_t service) { return service >= 0xe1u && service <= 0xeau; }
+
+@@ -64,7 +65,8 @@
+     struct cbq_server server[CBQ_MAX_SERVERS];
+     struct cbq_client client[CBQ_MAX_CLIENTS];
+     uint8_t last_cid[CBQ_CHANNELS + 1][256];
+-    uint32_t ctl_other, dropped;
++    uint32_t ctl_other, dropped, modem_slots;
++    uint32_t generation[CBQ_MAX_CLIENTS];
+ };
+
+ enum cbq_kind {
+@@ -75,7 +77,7 @@
+ };
+ struct cbq_result { enum cbq_kind kind; uint32_t len, node, port, local_port; uint8_t channel, service, cid; };
+
+-static inline void cbq_init(struct cbq_bridge *b) { __builtin_memset(b, 0, sizeof *b); }
++static inline void cbq_init(struct cbq_bridge *b) { __builtin_memset(b, 0, sizeof *b); b->modem_slots=CBQ_MAX_CLIENTS; }
+
+ static inline uint16_t cbq_rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+ static inline void cbq_wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+@@ -133,6 +135,7 @@
+         cid = cid % 254u + 1u;
+         if (cbq_client_find(b, channel, service, cid) < 0) {
+             b->last_cid[channel][service] = (uint8_t)cid;
++            ++b->generation[slot];
+             b->client[slot] = (struct cbq_client){ 1, (uint8_t)channel, (uint8_t)service, (uint8_t)cid, (uint8_t)cbq_private_service(service), 0 };
+             return slot;
+         }
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -22,7 +22,8 @@
+ #include "coachz_bb_sahara.h"
+ #include "coachz_bb_control.h"
+ #include "coachz_bb_channels.h"
+-#include "coachz_bb_data.h"
++#include "MarbleDataPort.h"
++#include "MarbleBsp18.h"
+ #include "coachz_bb_pdp.h"
+ #include "coachz_bb_esim.h"
+
+@@ -32,7 +33,9 @@
+ // NAS frames left the SIM and registration state stale until the SIM was reinserted. A dropped frame is a lost answer: keep room.
+ #define BB_QUEUE 1024u
+ #define BB_READS 8u                      // asynchronous reads waiting for a frame, per channel
+-#define BB_TX 64u                        // QMI messages waiting for the Wi-Fi thread
++#include "xigua/XiguaBasebandQueueBounds.h"
++#include "xigua/XiguaBasebandControlContext.h"
++#define BB_TX XBB_TX_LIMIT                        // QMI messages waiting for the Wi-Fi thread
+ #define BB_SYNC_READ_SECONDS 30u
+
+ // Which SAHARA images the device end asks for. SBL1 (Qualcomm image id 0x15) is the first image a boot loader requests; the rest of
+@@ -50,22 +53,42 @@
+   void *owner;
+   uint32_t opens, frames_in, frames_out, frames_dropped, bytes_in, bytes_out;
+ };
+-struct bb_tx { uint32_t local_port, node, port, len; uint8_t *data; };
++struct bb_tx { uint32_t local_port, node, port, len; uint8_t *data; uint32_t generation; };
+ }
+
+ static IOLock *bb_lock;
+ static thread_call_t bb_complete_call;
++static thread_call_t bb_sahara_start_call;
++struct bb_sahara_start_completion {
++  OSAsyncReference64 reference;
++  uint64_t ready_at;
++  uint32_t generation;
++  uint32_t direction;
++  IOReturn status;
++};
++static bb_sahara_start_completion bb_sahara_starts[8];
++static unsigned bb_sahara_start_count;
+ static struct cbq_bridge bb_qmux;
+ static struct cbs_device bb_sahara;
+ static struct cbc_state bb_control;
+ static bb_channel *bb_ch;
+-static bb_tx bb_txq[BB_TX];
+-static uint32_t bb_tx_head, bb_tx_count, bb_tx_dropped;
++static bb_tx *bb_txq;
++static uint32_t bb_tx_head,bb_tx_count,bb_tx_dropped,bb_tx_bytes,bb_tx_peak,bb_tx_peak_bytes;
++static uint32_t bb_tx_invalid,bb_tx_full,bb_tx_byte_refused,bb_tx_alloc_failed,bb_tx_control_failed;
++static void bb_pending_add(const bb_tx &entry){
++  bb_txq[(bb_tx_head+bb_tx_count++)%XBB_TX_LIMIT]=entry;
++  bb_tx_bytes+=entry.len;
++  if(bb_tx_count>bb_tx_peak)bb_tx_peak=bb_tx_count;
++  if(bb_tx_bytes>bb_tx_peak_bytes)bb_tx_peak_bytes=bb_tx_bytes;
++}
+ static void (*bb_send)(uint32_t local_port, uint32_t node, uint32_t port, const void *message, uint32_t length);
+ static void (*bb_del_client)(uint32_t local_port);
+ static int bb_published;
+ static uint32_t bb_private_seen[64], bb_private_count, bb_ctl_logged;
+-static uint8_t *bb_out;     // answers built under the lock
++using MarbleOutputFrame = uint8_t[BB_FRAME_MAX];
++static MarbleOutputFrame *bb_output_frame;
++#define bb_out (*bb_output_frame)
++     // answers built under the lock
+ static struct cbp_client bb_pdp_clients[CBQ_MAX_CLIENTS];
+ static uint32_t bb_pdp_owners[CBQ_MAX_CLIENTS];
+ static struct cbd_setup bb_data;         // the data port setup ModemManager runs for IPA (coachz_bb_data.h)
+@@ -74,8 +97,8 @@
+ static uint8_t bb_fix[2048];
+ static struct cbe bb_esim;
+ static int bb_esim_slot = -1;
+-static bb_tx bb_uim_held[BB_TX];
+-static uint32_t bb_uim_head, bb_uim_count;
++static bb_tx *bb_uim_held;
++static uint32_t bb_uim_head, bb_uim_count, bb_uim_bytes;
+ static uint8_t bb_uim_cid[BB_TX];
+ static uint8_t *bb_esim_in, *bb_esim_resp;
+ #define BB_ESIM_BYTES (1024u * 1024u)
+@@ -124,6 +147,7 @@
+
+ // ------------------------------------------------------------------ queues (bb_lock held)
+ static void bb_complete(thread_call_param_t, thread_call_param_t);
++static void bb_complete_sahara_start(thread_call_param_t, thread_call_param_t);
+
+ static void bb_init(void)
+ {
+@@ -131,8 +155,11 @@
+   bb_lock = IOLockAlloc();
+   bb_ch = static_cast<bb_channel *>(IOMallocData(sizeof(bb_channel) * CBH_PUBLISHED));
+   if (bb_ch) bzero(bb_ch, sizeof(bb_channel) * CBH_PUBLISHED);
+-  bb_out = static_cast<uint8_t *>(IOMallocData(BB_FRAME_MAX));
++  bb_output_frame = static_cast<MarbleOutputFrame *>(IOMallocData(BB_FRAME_MAX));
+   bb_complete_call = thread_call_allocate(bb_complete, nullptr);
++  bb_sahara_start_call = thread_call_allocate(bb_complete_sahara_start, nullptr);
++  bb_txq = static_cast<bb_tx *>(IOMallocData(sizeof(bb_tx)*BB_TX*2));
++  if (bb_txq) bb_uim_held=bb_txq+BB_TX;
+   cbq_init(&bb_qmux);
+   bb_esim_in = static_cast<uint8_t *>(IOMallocData(BB_ESIM_BYTES));
+   bb_esim_resp = static_cast<uint8_t *>(IOMallocData(BB_ESIM_BYTES));
+@@ -220,19 +247,22 @@
+ }
+
+ // A QMI message for the modem, sent by the Wi-Fi thread from coachz_baseband_poll.
+-static void bb_queue_tx(uint32_t local_port, uint32_t node, uint32_t port, const uint8_t *data, uint32_t len)
+-{
+-  uint8_t *copy = len ? static_cast<uint8_t *>(IOMallocData(len)) : nullptr;
+-  if (!copy || bb_tx_count == BB_TX) {
+-    if (copy) IOFreeData(copy, len);
+-    bb_tx_dropped++;
+-    return;
+-  }
+-  memcpy(copy, data, len);
+-  bb_txq[(bb_tx_head + bb_tx_count++) % BB_TX] = { local_port, node, port, len, copy };
+-  const uint32_t slot = local_port - CBQ_PORT_BASE;
+-  if (slot < CBQ_MAX_CLIENTS && bb_qmux.client[slot].used && bb_qmux.client[slot].channel == CBQ_INTERNAL)
+-    bb_trace("int-tx", 0, bb_qmux.client[slot].service, bb_qmux.client[slot].cid, data, len);
++static bool bb_queue_tx(uint32_t local_port,uint32_t node,uint32_t port,const uint8_t *data,uint32_t len)
++{
++  const uint32_t slot=local_port-CBQ_PORT_BASE;
++  const bool control=slot<CBQ_MAX_CLIENTS&&bb_qmux.client[slot].used&&bb_qmux.client[slot].channel==CBQ_INTERNAL;
++  enum XbbTxAdmission allowed=data?xbb_tx_admit(bb_tx_count+bb_uim_count,bb_tx_bytes+bb_uim_bytes,len,control):XbbTxInvalid;
++  if(slot>=CBQ_MAX_CLIENTS || !bb_qmux.client[slot].used) allowed=XbbTxInvalid;
++  if(allowed!=XbbTxAccept){
++    bb_tx_dropped++;if(control)bb_tx_control_failed++;
++    if(allowed==XbbTxFull)bb_tx_full++;else if(allowed==XbbTxBytes)bb_tx_byte_refused++;else bb_tx_invalid++;
++    return false;
++  }
++  uint8_t *copy=static_cast<uint8_t *>(IOMallocData(len));
++  if(!copy){bb_tx_dropped++;bb_tx_alloc_failed++;if(control)bb_tx_control_failed++;return false;}
++  memcpy(copy,data,len);bb_pending_add({local_port,node,port,len,copy,bb_qmux.generation[slot]});
++  if(control)bb_trace("int-tx",0,bb_qmux.client[slot].service,bb_qmux.client[slot].cid,data,len);
++  return true;
+ }
+
+ // BBUEUR13Loader pushes the SBL with SendImage on pbl, frees that transport, opens sahara and waits 40 s for the loaded SBL's HELLO there. So the
+@@ -283,7 +313,11 @@
+     bb_data.step = CBD_DONE;
+     return;
+   }
+-  bb_queue_tx(CBQ_PORT_BASE + (uint32_t)*slot, server->node, server->port, sdu, n);
++  if(!bb_queue_tx(CBQ_PORT_BASE+(uint32_t)*slot,server->node,server->port,sdu,n)){
++    if(service==CBD_SVC_DPM)bb_data.dpm_error=0xffffu;else bb_data.wda_error=0xffffu;
++    bb_data.get_verified=0;bb_data.step=CBD_DONE;
++    printf("XIGUA baseband QMI queue: required data setup enqueue refused service=%u\n",service);
++  }
+ }
+
+ static void bb_data_start(void)
+@@ -324,11 +358,20 @@
+   }
+ }
+
++#include "MarbleCommCenter.inc"
++#include "MarbleDataOwner.inc"
++#include "MarbleWdsOwner.inc"
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
+
+ // A request for the modem, with the data port named as this modem has it.
+ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
+ {
++  if (bb_native_power_block_radio_request(r,sdu)) return;
++  if (!cbd_board_request_allowed(r.service,sdu,r.len) || !bb_embedded_host_allowed(r.service,sdu,r.len)) {
++    const uint32_t n=cbq_private_answer(sdu,r.service,r.cid,CBQ_ERR_NOT_SUPPORTED,nullptr,0,bb_out,sizeof bb_out);
++    if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1,bb_out,n);
++    return;
++  }
+   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+   bb_sim_request(r, sdu);
+   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
+@@ -338,11 +381,12 @@
+   }
+   if (r.service == CBE_SVC_UIM && bb_esim_in && bb_esim_resp &&
+       (bb_esim.freeze || (!bb_esim.slots.known && r.len >= 7 && cbd_rd16(sdu + 3) == CBE_UIM_GET_CARD_STATUS))) {
+-    uint8_t *copy = bb_uim_count < BB_TX ? static_cast<uint8_t *>(IOMallocData(r.len)) : nullptr;
++    uint8_t *copy = xbb_tx_admit(bb_tx_count+bb_uim_count,bb_tx_bytes+bb_uim_bytes,r.len,0)==XbbTxAccept ? static_cast<uint8_t *>(IOMallocData(r.len)) : nullptr;
+     if (copy) {
+       memcpy(copy, sdu, r.len);
+       const uint32_t slot = (bb_uim_head + bb_uim_count++) % BB_TX;
+-      bb_uim_held[slot] = { r.local_port, r.node, r.port, r.len, copy };
++      bb_uim_held[slot] = { r.local_port, r.node, r.port, r.len, copy, bb_qmux.generation[r.local_port-CBQ_PORT_BASE] };
++      bb_uim_bytes+=r.len;
+       bb_uim_cid[slot] = r.cid;
+     } else {
+       const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_DEVICE_IN_USE, nullptr, 0, bb_out, BB_FRAME_MAX);
+@@ -375,9 +419,10 @@
+          bb_uim_count && bb_tx_count < BB_TX) {
+     bb_tx &held = bb_uim_held[bb_uim_head];
+     const uint32_t index = held.local_port - CBQ_PORT_BASE;
++    bb_uim_bytes-=held.len;
+     if (index < CBQ_MAX_CLIENTS && bb_qmux.client[index].used && bb_qmux.client[index].service == CBE_SVC_UIM &&
+-        bb_qmux.client[index].cid == bb_uim_cid[bb_uim_head]) {
+-      bb_txq[(bb_tx_head + bb_tx_count++) % BB_TX] = held;
++        bb_qmux.generation[index]==held.generation && bb_qmux.client[index].cid == bb_uim_cid[bb_uim_head]) {
++      bb_pending_add(held);
+     } else IOFreeData(held.data, held.len);
+     bb_uim_head = (bb_uim_head + 1) % BB_TX; bb_uim_count--;
+   }
+@@ -585,6 +630,77 @@
+     return sendAsyncResult64(reference, result, args, count);
+   }
+ };
++
++// The stock channel start owns an async completion. Finish after leaving the user-client method.
++static void bb_complete_sahara_start(thread_call_param_t, thread_call_param_t)
++{
++  for (;;) {
++    IOLockLock(bb_lock);
++    if (!bb_sahara_start_count) {
++      IOLockUnlock(bb_lock);
++      return;
++    }
++    const uint64_t deadline = bb_sahara_starts[0].ready_at;
++    uint64_t now;
++    clock_get_uptime(&now);
++    if (now < deadline) {
++      thread_call_enter_delayed(bb_sahara_start_call, deadline);
++      IOLockUnlock(bb_lock);
++      return;
++    }
++    bb_sahara_start_completion completion = bb_sahara_starts[0];
++    memmove(bb_sahara_starts, bb_sahara_starts + 1, --bb_sahara_start_count * sizeof completion);
++    const bb_channel &channel = bb_ch[CBH_SAHARA];
++    if (!channel.owner || channel.opens != completion.generation) completion.status = kIOReturnAborted;
++    IOLockUnlock(bb_lock);
++
++    const IOReturn sent = CoachzBasebandAsync::send(completion.reference, completion.status, nullptr, 0);
++    IOUserClient::releaseAsyncReference64(completion.reference);
++    static unsigned seen;
++    if (__atomic_fetch_add(&seen, 1, __ATOMIC_RELAXED) < 24) {
++      printf("COACHZ baseband: sahara start direction=%u status=0x%x send=0x%x\n",
++             completion.direction, unsigned(completion.status), unsigned(sent));
++    }
++  }
++}
++
++static IOReturn bb_queue_sahara_start(IOExternalMethodArguments *args, void *owner)
++{
++  if (args->scalarInputCount != 1 || args->scalarInput[0] > 1) return kIOReturnBadArgument;
++  if (!bb_sahara_start_call) return kIOReturnNoResources;
++  IOLockLock(bb_lock);
++  const bb_channel &channel = bb_ch[CBH_SAHARA];
++  if (channel.owner != owner || bb_sahara_start_count == sizeof bb_sahara_starts / sizeof *bb_sahara_starts) {
++    IOLockUnlock(bb_lock);
++    return kIOReturnNoResources;
++  }
++  bb_sahara_start_completion &completion = bb_sahara_starts[bb_sahara_start_count++];
++  memset(&completion, 0, sizeof completion);
++  memcpy(completion.reference, args->asyncReference, sizeof(io_user_reference_t) *
++         (args->asyncReferenceCount < kOSAsyncRef64Count ? args->asyncReferenceCount : kOSAsyncRef64Count));
++  completion.generation = channel.opens;
++  completion.direction = (uint32_t)args->scalarInput[0];
++  completion.status = kIOReturnSuccess;
++  clock_interval_to_deadline(1, kMillisecondScale, &completion.ready_at);
++  thread_call_enter_delayed(bb_sahara_start_call, bb_sahara_starts[0].ready_at);
++  IOLockUnlock(bb_lock);
++  return kIOReturnSuccess;
++}
++
++static void bb_cancel_sahara_start(IOExternalMethodArguments *args, void *owner)
++{
++  if (args->scalarInputCount != 1 || args->scalarInput[0] > 1) return;
++  IOLockLock(bb_lock);
++  const bb_channel &channel = bb_ch[CBH_SAHARA];
++  if (channel.owner == owner) {
++    for (unsigned i = 0; i < bb_sahara_start_count; ++i) {
++      bb_sahara_start_completion &entry = bb_sahara_starts[i];
++      if (entry.generation == channel.opens && entry.direction == args->scalarInput[0])
++        entry.status = kIOReturnAborted;
++    }
++  }
++  IOLockUnlock(bb_lock);
++}
+
+ static void bb_finish_read(bb_read *read, IOReturn result, const uint8_t *data, uint32_t len)
+ {
+@@ -888,10 +1004,14 @@
+   case 5:
+     return readRegister(args);
+   case 6:     // abort channel: pending reads end
++    if (fChannel == CBH_SAHARA) bb_cancel_sahara_start(args, this);
+     bb_abort_reads(fChannel, this, kIOReturnAborted);
+     if (bb_async(args)) bb_reply(args, kIOReturnSuccess, 0);
+     return kIOReturnSuccess;
+   case 7:     // start channel
++    if (fChannel == CBH_SAHARA && bb_async(args)) return bb_queue_sahara_start(args, this);
++    if (bb_async(args)) bb_reply(args, kIOReturnSuccess, 0);
++    return kIOReturnSuccess;
+   case 9:     // map shared memory: nothing here reads it
+   case 10:    // unmap
+   case 12:    // deregister time event
+@@ -1024,6 +1144,14 @@
+ class AppleBasebandPCIControl : public IOService {
+   OSDeclareDefaultStructors(AppleBasebandPCIControl)
+ public:
++  bool start(IOService *provider) override
++  {
++    if (!IOService::start(provider) || !setProperty("bootstage", uint64_t{0}, 32)) return false;
++    IOLockLock(bb_lock);
++    bb_pci_control = this;
++    IOLockUnlock(bb_lock);
++    return true;
++  }
+   IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
+   {
+     static uint32_t seen;
+@@ -1144,6 +1272,11 @@
+     uint32_t nout = args->scalarOutputCount < 4 ? args->scalarOutputCount : 4;
+     IOLockLock(bb_lock);
+     const int result = cbc_call(&bb_control, selector, args->scalarInput, args->scalarInputCount, out, &nout);
++    if (!result && bb_native_control.epoch) {
++      bb_native_power_request(selector);
++      if (selector==CBC_RESET_MODEM || selector==CBC_POWERCYCLE ||
++          (selector==CBC_POWER && !bb_control.powered)) bb_native_boot_mode_event(0xff);
++    }
+     // A reset or power-on goes back to before SendImage: nothing greets until the next one.
+     if (!result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE || (selector == CBC_POWER && args->scalarInputCount && args->scalarInput[0]))) {
+       bb_boot_image_sent = false;
+@@ -1169,7 +1302,8 @@
+ };
+ OSDefineMetaClassAndStructors(AppleBaseband, IOService)
+
+-#include "coachz_bb_pdp.cpp"
++#include "MarblePdp.cpp"
++#include "MarbleCellular.inc"
+
+ // ------------------------------------------------------------------ the data plane's kernel services
+ // ABM's data::TransportService calls ApplePDPHelperInterface::getInstance()->enableMetadataTrailer() without a null check, and getInstance
+@@ -1270,12 +1404,19 @@
+ {
+   if (!coachz_baseband_enabled() || bb_published) return;
+   bb_init();
++  if (!bb_lock || !bb_ch || !bb_output_frame || !bb_txq || !bb_complete_call) return;
+   bb_pdp_init();
+   bb_send = send;
+   bb_del_client = del_client;
+   IOService *provider = IOService::getResourceService();
+   int made = 0;
+-  made += provider && bb_publish<AppleBaseband>(provider);
++  if (provider) {
++    IOService *service = bb_publish<AppleBaseband>(provider);
++    IOLockLock(bb_lock);
++    bb_baseband_service = service;
++    IOLockUnlock(bb_lock);
++    made += service != nullptr;
++  }
+   made += provider && bb_publish<AppleBasebandPCIControl>(provider);
+   made += provider && bb_publish<AppleConvergedIPCBBControl>(provider);
+   made += provider && bb_publish<IOAppleConvergedIPCControl>(provider);
+@@ -1294,6 +1435,12 @@
+   if (!coachz_baseband_enabled()) return;
+   bb_init();
+   IOLockLock(bb_lock);
++  const auto *previous=cbq_server_find(&bb_qmux,service);
++  if ((service==CBD_SVC_DPM || service==CBD_SVC_WDA) && previous &&
++      previous->instance==(version_instance>>8) && (previous->node!=node || previous->port!=port)) {
++    marble_data_retire();
++    cbq_server_del(&bb_qmux,service,previous->node,previous->port);
++  }
+   cbq_server_new(&bb_qmux, service, version_instance, node, port);
+   IOLockUnlock(bb_lock);
+ }
+@@ -1303,22 +1450,37 @@
+   if (!bb_lock) return;
+   IOLockLock(bb_lock);
+   cbq_server_del(&bb_qmux, service, node, port);
++  if (service==CBD_SVC_DPM || service==CBD_SVC_WDA) marble_data_retire();
+   if (service == CBD_SVC_WDS) bzero(bb_pdp_clients, sizeof bb_pdp_clients);
+   IOLockUnlock(bb_lock);
+ }
+
+ // QRTR data for one of the bridge's client ports: 1 when the port is the bridge's.
+-extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32_t, const void *body, uint32_t size)
++extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32_t src_port, const void *body, uint32_t size)
+ {
+   if (dst_port < CBQ_PORT_BASE || dst_port >= CBQ_PORT_BASE + CBQ_MAX_CLIENTS) return 0;
+   if (!bb_lock) return 1;
+   IOLockLock(bb_lock);
++  const auto &target = bb_qmux.client[dst_port-CBQ_PORT_BASE];
++  const auto *peer = target.used ? cbq_server_find(&bb_qmux,target.service) : nullptr;
++  if (!peer || peer->port!=src_port || peer->node!=src_node || !body ||
++      size<CBQ_SDU_HDR || cbq_rd16(static_cast<const uint8_t *>(body)+5)!=size-CBQ_SDU_HDR) {
++    bb_qmux.dropped++; IOLockUnlock(bb_lock); return 1;
++  }
+   const struct cbq_result r = cbq_from_modem(&bb_qmux, dst_port, src_node, static_cast<const uint8_t *>(body), size, bb_out, BB_FRAME_MAX);
+   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
+     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
++    if (mtReply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) || bb_embedded_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
++        bb_native_boot_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size) ||
++        bb_native_power_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size)) {
++      IOLockUnlock(bb_lock); return 1;
++    }
+     if (bb_esim_slot >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_esim_slot) {
+       cbe_answer(&bb_esim, static_cast<const uint8_t *>(body), size, bb_now_ms());
+-    } else if (cbd_answer(&bb_data, r.service, static_cast<const uint8_t *>(body), size)) bb_data_step();
++    } else if ((r.service==CBD_SVC_DPM || r.service==CBD_SVC_WDA) &&
++               int(dst_port-CBQ_PORT_BASE)==bb_data_slot[r.service==CBD_SVC_DPM?0:1]) {
++      marble_data_answer(r.service,static_cast<const uint8_t *>(body),size);
++    }
+   } else if (r.kind == CBQ_TO_HOST) {
+     if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
+     // A temporary eUICC card-status indication is not the restored logical SIM.
+@@ -1348,21 +1510,35 @@
+   bb_tx batch[16];
+   uint32_t n = 0, released[16], r = 0, port;
+   IOLockLock(bb_lock);
++  if (bb_native_control.epoch) { marble_control_poll(); marble_data_poll(); marbleWdsPoll(); mtPoll(); }
++  const unsigned boot_message=bb_native_boot_event();
++  IOService *reset_service=bb_baseband_service;
+   bb_esim_step();
+-  while (bb_tx_count && n < 16) {
+-    batch[n++] = bb_txq[bb_tx_head];
+-    bb_tx_head = (bb_tx_head + 1) % BB_TX;
++  // Drain the old modem lifetimes before submitting replacement client DATA.
++  while (bb_del_client && r < 16 && (port = cbq_next_release(&bb_qmux))) released[r++] = port;
++  while (!r && bb_tx_count && n < 16) {
++    const bb_tx queued = bb_txq[bb_tx_head];
++    const uint32_t slot = queued.local_port - CBQ_PORT_BASE;
++    if (slot < bb_qmux.modem_slots && bb_qmux.client[slot].used &&
++        bb_qmux.generation[slot]==queued.generation) batch[n++] = queued;
++    else IOFreeData(queued.data, queued.len);
++    bb_tx_bytes-=queued.len;
++    bb_tx_head=(bb_tx_head+1)%XBB_TX_LIMIT;
+     bb_tx_count--;
+   }
+-  while (r < 16 && (port = cbq_next_release(&bb_qmux))) released[r++] = port;
+   IOLockUnlock(bb_lock);
+-  for (uint32_t i = 0; i < n; i++) {
+-    bb_send(batch[i].local_port, batch[i].node, batch[i].port, batch[i].data, batch[i].len);
+-    IOFreeData(batch[i].data, batch[i].len);
+-  }
+-  for (uint32_t i = 0; i < r; i++)
+-    if (bb_del_client) bb_del_client(released[i]);
+-  bb_pdp_poll();
++  if (boot_message && reset_service) {
++    const auto result=reset_service->messageClients(boot_message);
++    native_xigua_control[12]=native_xigua_control[12]+1;
++    native_xigua_control[13]=unsigned(result);
++  }
++  for (uint32_t i=0; i<r; i++) bb_del_client(released[i]);
++  for (uint32_t i=0; i<n; i++) {
++    bb_send(batch[i].local_port,batch[i].node,batch[i].port,batch[i].data,batch[i].len);
++    IOFreeData(batch[i].data,batch[i].len);
++  }
++  xigua_baseband_tx_poll();
++  MarbleLink::poll(bb_pdp_ifaces[0].ifp);
+ }
+
+ extern "C" void coachz_baseband_report(unsigned second)
+diff --git a/coachz_bb_sahara.h b/coachz_bb_sahara.h
+--- a/coachz_bb_sahara.h
++++ b/coachz_bb_sahara.h
+@@ -96,7 +96,15 @@
+  * hardware id with the chip id at offset 4, 4 the PK hash. Any other hash means fused, and BBUpdater then refuses to load images without a personalized
+  * manifest (kBBUReturnUnPersonalizedImageError), so this answers the loader's default (BBULoader::create), which reads as unfused. Nothing here checks
+  * an image: this modem runs its own firmware. Other registers read as zero. `out` holds `size` bytes. */
++#if CBS_CHIP_ID == 0x001FE0E1u
++static const uint8_t cbs_default_pk_hash[48] = {
++    0xd4, 0x0e, 0xee, 0x56, 0xf3, 0x19, 0x46, 0x65, 0x57, 0x41, 0x09, 0xa3, 0x92, 0x67, 0x72, 0x4a,
++    0xe7, 0x94, 0x41, 0x34, 0xcd, 0x53, 0xcb, 0x76, 0x7e, 0x29, 0x3d, 0x3c, 0x40, 0x49, 0x79, 0x55,
++    0xbc, 0x8a, 0x45, 0x19, 0xff, 0x99, 0x2b, 0x03, 0x1f, 0xad, 0xc6, 0x35, 0x50, 0x15, 0xac, 0x87
++};
++#else
+ static const uint8_t cbs_default_pk_hash[32] = { 0xcc, 0x31, 0x53, 0xa8, 0x02, 0x93, 0x93, 0x9b, 0x90, 0xd0, 0x2d, 0x3b, 0xf8, 0xb2, 0x3e, 0x02, 0x92, 0xe4, 0x52, 0xfe, 0xf6, 0x62, 0xc7, 0x49, 0x98, 0x42, 0x1a, 0xda, 0xd4, 0x2a, 0x38, 0x0f };
++#endif
+
+ static inline void cbs_read_register(uint32_t reg, uint8_t *out, uint32_t size)
+ {
