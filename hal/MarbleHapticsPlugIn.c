@@ -64,7 +64,6 @@ static unsigned companionUsers[13];
 #if defined(MARBLE_HAPTIC_SERVER_DIAGNOSTICS) || defined(MARBLE_AUDIO_ROUTE_SNAPSHOTS)
 #include "MarbleAudioRouteSnapshots.inc"
 #endif
-#include "MarbleAudioIOERecovery.inc"
 #ifdef MARBLE_AUDIO_ROUTE_TRACE
 static void routingWatch(void);
 #endif
@@ -163,7 +162,6 @@ static OSStatus Initialize(AudioServerPlugInDriverRef self, AudioServerPlugInHos
     dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), NULL, routeInspect);
 #endif
-    vaRecoveryWatch();
 #ifdef MARBLE_AUDIO_ROUTE_TRACE
     routingWatch();
 #endif
@@ -551,7 +549,6 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
             atomic_store(&diagnostics[29], (uint32_t)(mach_absolute_time() >> 24));
         }
         pthread_mutex_unlock(&lock);
-        if (o == kSpeaker) vaEnsureVadListener();
         return result ? kAudioHardwareNotRunningError : 0;
     }
     pthread_mutex_lock(&lock);
@@ -571,20 +568,14 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     if (o != kActuator) {
         if (o != kSpeaker && o != kHawking && (o != kCodec || !deviceFor(o))) return kAudioHardwareBadObjectError;
         pthread_mutex_lock(&lock);
-        Boolean speakerStopped = false;
         if (companionUsers[o] && !--companionUsers[o] && o == kSpeaker) {
             if (speakerEndpoint >= 0) speakerCommand(MARBLE_HAPTICS_STOP);
-            speakerStopped = true;
         }
         if (o == kSpeaker) {
             atomic_fetch_add(&diagnostics[16], 1); atomic_store(&diagnostics[17], companionUsers[o]);
             atomic_store(&diagnostics[30], (uint32_t)(mach_absolute_time() >> 24));
         }
         pthread_mutex_unlock(&lock);
-        if (speakerStopped) {
-            vaEnsureVadListener();
-            vaScheduleStuckCheck();
-        }
         return 0;
     }
     pthread_mutex_lock(&lock);

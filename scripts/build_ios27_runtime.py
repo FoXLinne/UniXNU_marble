@@ -86,6 +86,23 @@ def adapt_wallpaper(source, output):
             '7565.iOS_17-375w-812h@3x~iphone.wallpaper/Wallpaper.plist')
     entries[name.replace('375w-812h','360w-800h')] = entries[name]
     output.mkdir(exist_ok=True, parents=True)
+    addon = output/'runtime.gpuaddon'
+    pack_addon([(k,*v) for k,v in sorted(entries.items())],addon)
+    shutil.copyfile(source/"owner.trustcache",output/"owner.trustcache")
+    save(output/'report.json',dict(build='24B119', base_sha256=ADDON, addon_sha256=digest(addon),
+                                   trust_cache_sha256=OWNER, files=len(entries)))
+
+
+def board_runtime(source, output):
+    from marble_native_metal import OUT_ROOT
+    entries = unpack_addon(source/'runtime.gpuaddon')
+    wallpaper = ('wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/'
+                 '7565.iOS_17-375w-812h@3x~iphone.wallpaper/Wallpaper.plist')
+    entries[wallpaper.replace('375w-812h', '393w-852h')] = entries[wallpaper]
+    info = json.loads((source/'report.json').read_text())
+    firmware = OUT_ROOT/'video-firmware/vpu20_4v.mbn'
+    entries['firmware/qcom/sm7475/marble/vpu20_4v.mbn'] = (0o644, firmware.read_bytes())
+    output.mkdir(exist_ok=True, parents=True)
     from build_marble_haptics import build_driver
     cellular = os.environ.get('MARBLE_CELLULAR') == '1'
     def sdk(name):
@@ -113,22 +130,5 @@ def adapt_wallpaper(source, output):
     info['trust_cache_sha256'] = digest(owner)
     addon = output/'runtime.gpuaddon'
     pack_addon([(k,*v) for k,v in sorted(entries.items())],addon)
-    save(output/'report.json',dict(build='24B119', base_sha256=ADDON, addon_sha256=digest(addon),
-                                   trust_cache_sha256=OWNER, files=len(entries)))
-
-
-def board_runtime(source, output):
-    from marble_native_metal import OUT_ROOT
-    entries = unpack_addon(source/'runtime.gpuaddon')
-    wallpaper = ('wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/'
-                 '7565.iOS_17-375w-812h@3x~iphone.wallpaper/Wallpaper.plist')
-    entries[wallpaper.replace('375w-812h', '393w-852h')] = entries[wallpaper]
-    info = json.loads((source/'report.json').read_text())
-    firmware = OUT_ROOT/'video-firmware/vpu20_4v.mbn'
-    entries['firmware/qcom/sm7475/marble/vpu20_4v.mbn'] = (0o644, firmware.read_bytes())
-    output.mkdir(exist_ok=True, parents=True)
-    addon = output/'runtime.gpuaddon'
-    pack_addon([(k,*v) for k,v in sorted(entries.items())],addon)
-    shutil.copyfile(source/'owner.trustcache',output/'owner.trustcache')
     save(output/'report.json',dict(info,addon_sha256=digest(addon),files=len(entries),
                                    video_firmware_sha256=digest(firmware)))

@@ -127,6 +127,7 @@ constexpr unsigned kRingFrames = 131072;
 int32_t *speakerRing;
 uint64_t ringRead, ringWritten;
 bool endpointOpened, wanted, playing, graphsReady, handsetBusy;
+bool channelInterrupted;
 bool fadeInPending, fadeOutPending;
 int32_t lastLeft, lastRight;
 uint64_t warmStopDeadline;
@@ -632,7 +633,11 @@ struct cdevsw speakerSwitch = {
 void state(void *, int value) {
     IOLog("MarbleAudio: DSP channel %s\n", value ? "up" : "down");
     IOLockLock(lock); up = value != 0; marble_audio_stats[20] = up;
-    if (!up) { wanted = false; ++requestGeneration; }
+    if (!up) {
+        channelInterrupted = true;
+        ++requestGeneration;
+        ringRead = ringWritten = 0;
+    }
     IOLockWakeup(lock, &count, false); IOLockUnlock(lock);
 }
 void receive(void *, const uint8_t *data, uint32_t bytes) {
@@ -726,7 +731,9 @@ void worker(void *, wait_result_t) {
                     if (!healthy) {
                         fail(17, int(marble_audio_stats[46]));
                         stopOutput();
-                        if (++healthRestartCount > 2) wanted = false;
+                        IOLockLock(lock);
+                        if (++healthRestartCount > 2 && requestGeneration == playbackGeneration) wanted = false;
+                        IOLockUnlock(lock);
                     } else {
                         healthRestartCount = 0;
                     }
@@ -789,7 +796,18 @@ void worker(void *, wait_result_t) {
         }
         if (input::pending()) {input::serve();continue;}
 #endif
-        if (graphsReady) {
+        // CoreAudio can keep the same IOProc across a DSP channel interruption.
+        // Drop the old DMA queue even if both notifications arrived together.
+        if (channelInterrupted) {
+            channelInterrupted = false;
+            if (playing) {
+                IOLockUnlock(lock);
+                stopOutput();
+                IOLockLock(lock);
+                continue;
+            }
+        }
+        if (graphsReady && up) {
             if (wanted) {
                 warmStopDeadline = 0;
                 fadeOutPending = false;
@@ -807,7 +825,7 @@ void worker(void *, wait_result_t) {
                     startOutput();
                     IOLockLock(lock);
                     playbackGeneration = generation;
-                    if (!playing && generation == requestGeneration) wanted = false;
+                    if (!playing && up && generation == requestGeneration) wanted = false;
                 }
             } else if (playing) {
                 const uint64_t nowTick = mach_absolute_time();
@@ -826,7 +844,7 @@ void worker(void *, wait_result_t) {
                 }
             }
         }
-        if (playing) {
+        if (playing && up && !channelInterrupted) {
             IOLockUnlock(lock); submitPeriods(); IOLockLock(lock);
         }
         uint64_t now = mach_absolute_time();
@@ -840,7 +858,7 @@ void worker(void *, wait_result_t) {
         }
         // Callbacks can queue replies while graph/amplifier work releases the
         // lock. Their wakeups precede this point, so drain that work before sleep.
-        if (count || (graphsReady && ((wanted && (!playing || requestGeneration != playbackGeneration)) ||
+        if (count || channelInterrupted || (graphsReady && up && ((wanted && (!playing || requestGeneration != playbackGeneration)) ||
                                       (!wanted && playing && (!up || (warmStopDeadline && mach_absolute_time() >= warmStopDeadline))))))
             continue;
 #if MARBLE_VOICE_INPUTS && MARBLE_VOICE_ALTERNATES

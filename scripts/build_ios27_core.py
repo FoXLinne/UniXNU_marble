@@ -51,6 +51,31 @@ def prepare_cache():
         out.write_text(result)
 
 
+def prepare_realtime_policy():
+    source = (SRC/'osfmk/kern/thread_policy.c').read_text()
+    anchor = '\t\tif (info->constraint < info->computation ||'
+    if source.count(anchor) != 1:
+        raise ValueError('24B119 time constraint validation changed')
+    adjustment = """\t\t/* AMCP clips computation at 50 ms in 24 MHz ticks, even when
+\t\t * its period and deadline use the local 19.2 MHz counter. */
+\t\tif (info->computation > max_rt_quantum &&
+\t\t    info->computation == 24000000u / 20 &&
+\t\t    info->constraint >= info->computation &&
+\t\t    info->period >= info->constraint && info->preemptible &&
+\t\t    thread == current_thread()) {
+\t\t\tvoid *process = get_bsdtask_info(current_task());
+\t\t\tif (process && !strcmp(proc_name_address(process), "audiomxd")) {
+\t\t\t\tinfo->computation = max_rt_quantum;
+\t\t\t}
+\t\t}
+
+"""
+    unit = OUT/'thread_policy.c'
+    text = source.replace(anchor, adjustment + anchor)
+    if not unit.exists() or unit.read_text() != text:
+        unit.write_text(text)
+
+
 def compile_unit(obj):
     record = Path(str(obj) + '.json')
     recipe = json.loads(record.read_text().strip().rstrip(','))
@@ -59,7 +84,7 @@ def compile_unit(obj):
     dest.parent.mkdir(parents=True, exist_ok=True)
     flags = [k.relocate(s) for s in recipe['arguments']]
     src = folder/k.relocate(recipe['file'])
-    if obj.name in ('ubc_subr.o', 'IOCPU.cpo', 'IOPMrootDomain.cpo'):
+    if obj.name in ('thread_policy.o', 'ubc_subr.o', 'IOCPU.cpo', 'IOPMrootDomain.cpo'):
         flags[flags.index(str(src))] = str(OUT/src.name)
         flags.extend(['-iquote', str(src.parent), '-I', str(k.DEVICE/'package/ios27-runtime')])
         src = OUT/src.name
@@ -89,6 +114,7 @@ def build(root=k.ROOT/'os27'):
     OUT.mkdir(exist_ok=True, parents=True)
     prepare_cache()
     prepare_power()
+    prepare_realtime_policy()
     inputs = [k.BASE/k.relocate(s) for s in (k.BASE/'ltolink.filelist').read_text().splitlines() if s]
     with ThreadPoolExecutor(max_workers=9) as pool:
         compiled = list(pool.map(compile_unit, inputs))
