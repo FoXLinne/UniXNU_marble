@@ -58,8 +58,11 @@ def policy(report, blobs, cpus, args):
         hz = report['panel_hz']
         prefix = 'sheng-' if report.get('gpu_abi') == 'submit-manifest' else ''
         if prefix:
+            preempt = {arg for arg in report['boot_args'].split() if arg.startswith('sheng-gpu-preempt=')}
+            actual = {arg for arg in args.split() if arg.startswith('sheng-gpu-preempt=')}
             require({'sheng-dpu-scanout=3', 'sheng-fb-gpu=1', 'sheng-early-retire=0',
-                     'sheng-gpu-preempt=2', 'gpu-ttbr=2'} <= set(args.split()),
+                     'gpu-ttbr=2'} <= set(args.split()) and actual == preempt
+                    and preempt in ({'sheng-gpu-preempt=1'}, {'sheng-gpu-preempt=2'}),
                     'Adreno 或 DPU 启动配置冲突')
         require(hz in (60, 90, 120) and blobs.get('root.panelhz') == struct.pack('<I', hz)
                 and f'{prefix}vsync={hz}' in args.split() and f'{prefix}vsync-fixed=1' in args.split(),
