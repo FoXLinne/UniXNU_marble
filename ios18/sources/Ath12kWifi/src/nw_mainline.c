@@ -33,6 +33,7 @@ static bool stopping;
 static bool scan_ack_pending;
 /* All scan state transitions run under boundary_lock. */
 static void cancel_scan(void) {
+  if (next_scan.operation) scan_ack_pending = true;
   if (ui.operation == NW_CONTROL_SCAN_REQUEST) {
     memset(&ui, 0, sizeof(ui));
     scan_ack_pending = true;
@@ -55,6 +56,9 @@ static void finish_scan(void) {
     if (status.state == NW_STA_SCANNING) status.state = NW_STA_IDLE;
   }
 }
+static bool queued_scan_ready(void) {
+  return !ui.operation && next_scan.operation && !join_waiting && radio.enabled && !radio.pending;
+}
 static struct work_struct transmit_work;
 static void transmit(void);
 static void transmit_run(struct work_struct *work) {
@@ -73,27 +77,13 @@ static int status_result(int result) {
 }
 static void scan_snapshot(struct net_device *dev) {
   struct cfg80211_registered_device *rdev = wiphy_to_rdev(dev->ieee80211_ptr->wiphy);
-  struct cfg80211_internal_bss *entry;
-  /* cfg80211 keeps older BSSes at the head. Select the freshest entries
-   * before truncation so a full cache can still discover a new network. */
   struct cfg80211_internal_bss *fresh[UI_BSS_MAX];
-  unsigned count = 0;
   rcu_read_lock(); spin_lock_bh(&rdev->bss_lock);
-  list_for_each_entry(entry, &rdev->bss_list, list) {
-    if (!entry->pub.channel || !rcu_dereference(entry->pub.ies)) continue;
-    unsigned pos = count;
-    while (pos && time_after_eq(entry->ts, fresh[pos - 1]->ts)) {
-      if (pos < UI_BSS_MAX) fresh[pos] = fresh[pos - 1];
-      --pos;
-    }
-    if (pos == UI_BSS_MAX) continue;
-    fresh[pos] = entry;
-    if (count < UI_BSS_MAX) ++count;
-  }
+  const unsigned count = nw_cfg80211_recent_bss(rdev, fresh, ARRAY_SIZE(fresh));
   lx_shared_spin_lock(&boundary_lock);
   bss_count = 0;
   for (unsigned i = 0; radio.enabled && i < count; ++i) {
-    entry = fresh[i];
+    struct cfg80211_internal_bss *entry = fresh[i];
     const struct cfg80211_bss_ies *ies = rcu_dereference(entry->pub.ies);
     struct nw_bss_info *out = &bsses[bss_count++]; memset(out, 0, sizeof(*out));
     memcpy(out->bssid, entry->pub.bssid, ETH_ALEN);
@@ -163,7 +153,12 @@ static void event(unsigned operation, int result, const struct nw_control_view *
   if (operation == NW_CONTROL_SCAN_DONE) {
     if (dev) scan_snapshot(dev);
     lx_shared_spin_lock(&boundary_lock);
-    if (scan_started) finish_scan();
+    if (scan_started) {
+      if (result && radio.enabled && lx_now_ms() < scan_deadline) {
+        scan_sent = scan_started = false;
+        scan_retry_at = lx_now_ms() + 100;
+      } else finish_scan();
+    }
     lx_shared_spin_unlock(&boundary_lock);
     nw_wifi_stats.scans++;
     return;
@@ -289,12 +284,10 @@ int nw_wifi_scan_channels(const u8 *ssid, size_t length, const u32 *frequencies,
   if (length > 32 || (length && !ssid) || count > 256 || (count && !frequencies)) return -EINVAL;
   lx_shared_spin_lock(&boundary_lock);
   if (stopping || !radio.enabled) { lx_shared_spin_unlock(&boundary_lock); return -ENETDOWN; }
-  if (ui.operation && ui.operation != NW_CONTROL_SCAN_REQUEST) {
-    scan_ack_pending = true;
-    lx_shared_spin_unlock(&boundary_lock);
-    return 0;
-  }
-  const bool matching = ui.operation && same_scan_ssid(&ui, ssid, length);
+  /* During association the supplicant owns the radio. Keep the caller's
+   * channels and SSID to run when the association finishes. */
+  const bool occupied = join_waiting || (ui.operation && ui.operation != NW_CONTROL_SCAN_REQUEST);
+  const bool matching = !occupied && ui.operation && same_scan_ssid(&ui, ssid, length);
   /* A zero-length channel list covers all enabled channels. */
   if (matching && !ui.scan_count) { lx_shared_spin_unlock(&boundary_lock); return 0; }
   u32 filtered[256];
@@ -307,7 +300,7 @@ int nw_wifi_scan_channels(const u8 *ssid, size_t length, const u32 *frequencies,
       filtered[filtered_count++] = frequencies[i];
   }
   if (matching && count && !filtered_count) { lx_shared_spin_unlock(&boundary_lock); return 0; }
-  struct ui_request *request = !ui.operation || (matching && !scan_sent) ? &ui : &next_scan;
+  struct ui_request *request = !occupied && (!ui.operation || (matching && !scan_sent)) ? &ui : &next_scan;
   if (request->operation && !same_scan_ssid(request, ssid, length)) {
     lx_shared_spin_unlock(&boundary_lock); return -EBUSY;
   }
@@ -315,10 +308,8 @@ int nw_wifi_scan_channels(const u8 *ssid, size_t length, const u32 *frequencies,
     request->operation = NW_CONTROL_SCAN_REQUEST;
     request->ssid_length = length;
     if (length) memcpy(request->ssid, ssid, length);
-    if (request == &ui) {
-      scan_ack_pending = false;
-      scan_deadline = lx_now_ms() + 12000;
-    }
+    scan_ack_pending = false;
+    if (request == &ui) scan_deadline = lx_now_ms() + 12000;
   } else if (!request->scan_count) { lx_shared_spin_unlock(&boundary_lock); return 0; }
   if (!filtered_count) request->scan_count = 0;
   for (size_t i = 0; i < filtered_count; ++i) {
@@ -484,7 +475,6 @@ void nw_mainline_run(void) {
   lx_shared_spin_lock(&boundary_lock);
   if (join_waiting && lx_now_ms() >= join_deadline) {
     join_waiting = false; timed_out = true;
-    cancel_scan();
     memzero_explicit(&ui, sizeof(ui)); ui.operation = NW_CONTROL_DISCONNECT_REQUEST;
     clear_connection(NW_STA_IDLE); status.result = NW_RES_TIMEOUT; epoch++;
   }
@@ -530,6 +520,7 @@ void nw_mainline_run(void) {
   struct ui_request pending;
   lx_shared_spin_lock(&boundary_lock);
   const u64 now = lx_now_ms();
+  if (queued_scan_ready()) finish_scan();
   if (ui.operation == NW_CONTROL_SCAN_REQUEST && now >= scan_deadline) finish_scan();
   bool scan_ack = scan_ack_pending; scan_ack_pending = false;
   bool power_changing = radio.pending;
@@ -589,7 +580,7 @@ unsigned nw_mainline_wait_ms(unsigned maximum) {
   const u64 now = lx_now_ms();
   u64 deadline = now + maximum;
   lx_shared_spin_lock(&boundary_lock);
-  if (radio.pending || scan_ack_pending) deadline = now;
+  if (radio.pending || scan_ack_pending || queued_scan_ready()) deadline = now;
   if (ui.operation == NW_CONTROL_SCAN_REQUEST) {
     if (scan_deadline < deadline) deadline = scan_deadline;
     if (!scan_sent && scan_retry_at < deadline) deadline = scan_retry_at;

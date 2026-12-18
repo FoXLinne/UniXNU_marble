@@ -318,7 +318,7 @@ void on_scan_done() {
     thread_call_enter_delayed(gScanCacheNotify, at);
   }
 }
-// A scan answered from the cache finishes after the time a short scan takes: answered at once, the daemon asks again straight away.
+// A request containing only unsupported channels has no radio work.
 thread_call_t gCachedScan;
 void cached_scan_done(thread_call_param_t, thread_call_param_t) {
   unsigned expected = ScanDeferred;
@@ -648,7 +648,6 @@ int apple80211(bool set, apple80211req &rq) {
       uint32_t ssidLength = 0; memcpy(&ssidLength, out.raw + 16, 4); const uint8_t *ssid = out.raw + 20;
       if (ssidLength > 32) return EINVAL;
       scanCursorResetPid(proc_pid(current_proc()));
-      const bool joining = st.state >= NW_STA_AUTH && st.state < NW_STA_UP;
       uint32_t freqs[64] = {};
       size_t n_freqs = 0;
       bool onlyUnsupported6G = false;
@@ -681,7 +680,7 @@ int apple80211(bool set, apple80211req &rq) {
       }
       // The worker owns channel coverage and the radio deadline. Forward
       // every supported request, even when another band is in flight.
-      const bool deferred = joining || onlyUnsupported6G;
+      const bool deferred = onlyUnsupported6G;
       unsigned expected = __atomic_load_n(&gScanning, __ATOMIC_ACQUIRE);
       do {
         if (deferred && expected != ScanIdle) return 0;
@@ -693,7 +692,7 @@ int apple80211(bool set, apple80211req &rq) {
           return ENOMEM;
         }
         uint64_t deadline;
-        clock_interval_to_deadline(joining ? 50 : 20, kMillisecondScale, &deadline);
+        clock_interval_to_deadline(20, kMillisecondScale, &deadline);
         thread_call_enter_delayed(gCachedScan, deadline);
         return 0;
       }

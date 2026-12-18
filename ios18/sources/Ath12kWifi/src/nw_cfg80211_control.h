@@ -3,6 +3,11 @@
 #define NW_CFG80211_CONTROL_H
 #include "nw_control.h"
 struct net_device;
+struct cfg80211_registered_device;
+struct cfg80211_internal_bss;
+/* Caller holds RCU and rdev->bss_lock through the last read of the returned entries. */
+unsigned nw_cfg80211_recent_bss(struct cfg80211_registered_device *rdev,
+                              struct cfg80211_internal_bss **entries, unsigned capacity);
 struct nw_cfg80211_observer {
   void (*ready)(struct net_device *dev);
   void (*event)(unsigned operation, int status, const struct nw_control_view *view);

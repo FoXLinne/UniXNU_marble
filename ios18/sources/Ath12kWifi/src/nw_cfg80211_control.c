@@ -107,18 +107,39 @@ static int scan(struct cfg80211_registered_device *rdev, const struct nw_control
   dev_hold(primary); nl80211_send_scan_start(rdev, primary->ieee80211_ptr);
   return 0;
 }
+unsigned nw_cfg80211_recent_bss(struct cfg80211_registered_device *rdev,
+                              struct cfg80211_internal_bss **entries, unsigned capacity) {
+  /* Apply the same lifetime and usage rules as nl80211_dump_scan. The
+   * cfg80211 list keeps older entries at the head even after a refresh. */
+  cfg80211_bss_expire(rdev);
+  struct cfg80211_internal_bss *entry;
+  unsigned count = 0;
+  list_for_each_entry(entry, &rdev->bss_list, list) {
+    if (!(entry->pub.use_for & NL80211_BSS_USE_FOR_NORMAL) ||
+        !entry->pub.channel || !rcu_dereference(entry->pub.ies)) continue;
+    unsigned pos = count;
+    while (pos && time_after_eq(entry->ts, entries[pos - 1]->ts)) {
+      if (pos < capacity) entries[pos] = entries[pos - 1];
+      --pos;
+    }
+    if (pos == capacity) continue;
+    entries[pos] = entry;
+    if (count < capacity) ++count;
+  }
+  return count;
+}
 static int snapshot_build(struct cfg80211_registered_device *rdev) {
   snapshot_free(); struct bss_snapshot **tail = &snapshot;
-  size_t memory = 0; unsigned count = 0;
+  size_t memory = 0;
+  struct cfg80211_internal_bss *entries[256];
   int result = 0;
   rcu_read_lock(); spin_lock_bh(&rdev->bss_lock);
-  struct cfg80211_internal_bss *entry;
-  list_for_each_entry(entry, &rdev->bss_list, list) {
+  const unsigned count = nw_cfg80211_recent_bss(rdev, entries, ARRAY_SIZE(entries));
+  for (unsigned i = 0; i < count; ++i) {
+    struct cfg80211_internal_bss *entry = entries[i];
     const struct cfg80211_bss_ies *ies = rcu_dereference(entry->pub.ies);
-    if (!ies || !entry->pub.channel) continue;
-    if (count == 256 || ies->len > 7800 || memory + sizeof(struct bss_snapshot) + ies->len + 192 > 512 * 1024) {
-      result = -ENOBUFS; break;
-    }
+    if (ies->len > 7800) continue;
+    if (memory + sizeof(struct bss_snapshot) + ies->len + 192 > 512 * 1024) break;
     struct bss_snapshot *item = kmalloc(sizeof(*item) + ies->len + 192, GFP_ATOMIC);
     if (!item) { result = -ENOMEM; break; }
     struct nw_control_builder b;
@@ -132,7 +153,7 @@ static int snapshot_build(struct cfg80211_registered_device *rdev) {
       nw_control_put(&b, NW_CONTROL_ATTR_IE, ies->data, ies->len);
     if (error) { kfree(item); result = -ENOBUFS; break; }
     item->length = b.length; item->next = NULL; *tail = item; tail = &item->next;
-    memory += sizeof(*item) + ies->len + 192; count++;
+    memory += sizeof(*item) + ies->len + 192;
   }
   spin_unlock_bh(&rdev->bss_lock); rcu_read_unlock();
   if (result) snapshot_free();
@@ -405,7 +426,11 @@ int nw_cfg80211_set_power(int enabled) {
   if (!primary) return -ENODEV;
   if (radio_enabled == !!enabled && (!enabled || netif_running(primary))) return 0;
   rtnl_lock();
-  if (!enabled) { radio_enabled = false; dev_close(primary); }
+  if (!enabled) {
+    radio_enabled = false;
+    dev_close(primary);
+    cfg80211_bss_flush(primary->ieee80211_ptr->wiphy);
+  }
   generation++; snapshot_free();
   int result = enabled ? dev_open(primary, NULL) : 0;
   if (enabled) radio_enabled = result == 0;
