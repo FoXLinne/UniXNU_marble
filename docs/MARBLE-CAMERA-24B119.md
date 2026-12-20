@@ -86,3 +86,34 @@ needs a working capture pipeline and a service adapter.
 Board references include `firmware/inputs/marble_live.dts`, the stock camera
 modules and the [MiCode marble kernel](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/marble-s-oss)
 drivers for Cape pinctrl, camcc-waipio and PM8008.
+
+## Clock table and preview processing
+
+The stock camcc-waipio module shares a frequency table across the PHY
+timers, and another between IFE Lite and its CSID. Decode the original
+module and compare parent mappings, branch offsets and enable masks.
+
+```sh
+dump.erofs --cat --path=/lib/modules/camcc-waipio.ko "$VENDOR_DLKM" > "$OUT/camcc-waipio.ko"
+python3 scripts/marble_camera_clocks.py "$OUT/camcc-waipio.ko" > "$OUT/clocks.json"
+```
+
+The DTS CSIPHY1 analog supply phandles resolve to ldob5 and ldoc10.
+MarbleWifi and MarbleUsb already request those rails at 880 and 1200 mV.
+A camera power-down must preserve the existing votes. The offline clock
+inventory does not demonstrate live PLL lock or interconnect ownership.
+
+The optional preview adapter uses the unmodified QcomCamera ISP at
+`e84684dd850a3c9e4bd5dd3c1ed680af861c92af`. Set QCAM to that checkout.
+The test constructs synthetic 1600×1200 packed RAW10 with padded rows.
+It checks that incomplete frames, receiver errors, overlap and bounds
+fail before any output is touched. A successful NV12 conversion produces
+800×600 pixels. The actual Bayer order needs a physical test chart.
+
+```sh
+clang -std=c11 -O2 -fsanitize=address,undefined -I "$QCAM/include" \
+  -c "$QCAM/src/QcomCamIsp.c" -o "$OUT/isp.o"
+clang++ -std=c++17 -O2 -fsanitize=address,undefined -I "$QCAM/include" \
+  package/tests/marble_macro_frame.cpp "$OUT/isp.o" -o "$OUT/isp-host"
+"$OUT/isp-host"
+```

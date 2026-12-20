@@ -10,6 +10,9 @@ volatile uint32_t marble_thermal_info[6];
 volatile int32_t marble_thermal_group_mc[7];
 volatile uint32_t marble_thermal_raw[32];
 }
+#if MARBLE_AUTO_PANEL
+extern "C" void marble_refresh_tick(bool on,const int32_t *g);
+#endif
 namespace {
 using namespace MarbleThermal;
 struct Window {
@@ -59,6 +62,10 @@ void worker(void *,wait_result_t) {
             last[d]=filtered(last[d],g[d]>g[4]?g[d]:g[4]);
             marble_thermal_update(d,last[d],kNone,now+rate*period*3/1000);
         }
+#if MARBLE_AUTO_PANEL
+        if(mode==2 && !__atomic_load_n(&suspended,__ATOMIC_ACQUIRE))
+            marble_refresh_tick(!__atomic_load_n(&off,__ATOMIC_ACQUIRE),g);
+#endif
         marble_thermal_info[0]=mode;
         ++marble_thermal_info[1];
         IOSleep(period);

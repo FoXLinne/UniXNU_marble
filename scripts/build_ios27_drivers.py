@@ -1184,6 +1184,8 @@ def compile_source(record, source, obj, extra_include=None, warn_error=True,
     # Keep RELEASE configuration while emitting inspectable Mach-O objects.
     command += ['-fno-lto', '-DMARBLE_IOS18=1', '-DMARBLE_IOS18_GPU=1',
                 '-DMARBLE_IOS27=1', '-DMARBLE_IOS27_GPU=1']
+    if source.name in ('MarblePanel.cpp', 'MarbleThermalProbe.cpp') and os.environ.get('MARBLE_AUTO_PANEL') == '1':
+        command.append('-DMARBLE_AUTO_PANEL=1')
     if source.name == 'MarbleCamera.cpp' and os.environ.get('MARBLE_CAMERA_POWER_SURVEY') == '1':
         command.append('-DMARBLE_CAMERA_POWER_SURVEY=1')
         if os.environ.get('MARBLE_GC02M1_INIT'):
