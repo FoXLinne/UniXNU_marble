@@ -164,3 +164,27 @@ with the sensor in verified standby. All seven branches were stopped.
 All four source configuration words were zero. The clock tree needs
 explicit setup and ownership before receiving a frame. Reading the
 sensor is possible with MCLK0 sourced directly from the 19.2 MHz XO.
+
+## Cold PLL0 test on the host
+
+The readback 0x100 has PCAL_NOT_DONE set. The Cape correction in
+[camcc-waipio.c](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/marble-s-oss/drivers/clk/qcom/camcc-waipio.c#L3422-L3447)
+selects Lucid OLE, whose clock operations alias the Evo implementation.
+The [prepare path](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/marble-s-oss/drivers/clk/qcom/clk-alpha-pll.c#L3151-L3210)
+requires an adequate voltage vote during calibration. The 1.2 GHz main
+output falls in the Cape VDD_LOW_L1 band. The test uses the corresponding
+MXC SVS_L1 virtual level 192. An ARC index must come from the board's
+command database. Other clock and rail requirements remain independent.
+
+MarbleReceiverPll.h models cold calibration, a return to standby, normal
+lock, output gating and restoration. The host test injects a lost write
+at each of the 34 write positions and checks retry after a failed restore.
+The hardware calibration status is read-only and may legitimately change.
+The simulator cannot establish clock ownership or voltage on the device.
+No device code instantiates this helper.
+
+```sh
+clang++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  package/tests/marble_receiver_pll.cpp -o "$OUT/pll"
+"$OUT/pll"
+```
