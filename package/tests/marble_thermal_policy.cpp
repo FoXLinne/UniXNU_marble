@@ -4,6 +4,7 @@
 int main() {
     using namespace MarbleThermal;
     static_assert(kTsensController[0] == 0x0c263000ull && kTsensController[1] == 0x0c265000ull, "SM7475 map");
+    static_assert(kTsensCalibration[0] == 0x0c222000ull && kTsensCalibration[1] == 0x0c223000ull, "SM7475 calibration map");
     assert(linearCap(0, kNone, kNone, 0) == 100);
     assert(linearCap(0, 85000, kNone, 0) == 100);
     assert(linearCap(0, 90000, kNone, 0) == 78);

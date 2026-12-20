@@ -8,6 +8,7 @@
  * does not assume sheng's three-controller SM8550 map. */
 namespace MarbleThermal {
 constexpr uint64_t kTsensController[2] = {0x0c263000ull, 0x0c265000ull};
+constexpr uint64_t kTsensCalibration[2] = {0x0c222000ull, 0x0c223000ull};
 constexpr unsigned kControllers = 2;
 constexpr unsigned kSensorsPerController = 16;
 constexpr int32_t kNone = INT32_MIN;
