@@ -43,7 +43,11 @@ static unsigned motionRotate(unsigned d) {
 static unsigned motionRaise(void) {
     if (!motionPreference(CFSTR("SBEnableLiftToWake"),CFSTR("com.apple.springboard")) ||
         !motionPreference(CFSTR("MotionToWakeEnabled"),CFSTR("com.apple.springboard"))) return 4;
-    id bc=motionObject((id)objc_lookUpClass("SBBacklightController"),"sharedInstanceIfExists");
+    // 24B119 has display-specific accessors. Use the primary display only.
+    id cls=(id)objc_lookUpClass("SBBacklightController");
+    id bc=motionObject(cls,"sharedInstanceForMainDisplayIfExists");
+    if (!bc) bc=motionObject(cls,"sharedInstanceForMainDisplay");
+    if (!bc) bc=motionObject(cls,"sharedInstanceIfExists");
     if (!bc) return 1;
     SEL isOn=sel_registerName("screenIsOn");
     if (signature(class_getInstanceMethod(object_getClass(bc),isOn),'B',0,"") &&
