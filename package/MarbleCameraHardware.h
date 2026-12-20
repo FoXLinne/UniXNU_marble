@@ -20,7 +20,7 @@ constexpr uint64_t kCamSmmu = 0x15000000ull;
 constexpr unsigned kRearSensorCsiphy = 2;
 constexpr unsigned kFrontSensorCsiphy = 3;
 constexpr unsigned kMacroSensorCsiphy = 1;
-constexpr unsigned kCciRear = 1;
+constexpr unsigned kCciRear = 0;
 constexpr unsigned kCciFront = 0;
 constexpr unsigned kCciMacro = 1;
 }

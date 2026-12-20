@@ -1,15 +1,10 @@
 # Marble camera bring-up on 24B119
 
-The iOS 27 boot driver publishes a read-only route inventory and samples
-the MCLK and RESET pin state. It does not enable camera rails, issue CCI
-transactions or start DMA. The camera is still unavailable for capture.
-The optional power/CCI ID probe is deferred until after XNU owns the system.
-Normal candidates may keep `rootstage-runtime-usb=3` for the read-only survey,
-but must omit `marble-camera-id-probe=1` during firmware handoff. The explicit
-flag is reserved for a controlled system-state diagnostic because the probe
-changes PMIC, GPIO and MCLK state and can otherwise prevent handoff.
-The integrated system32d build returned four routes and a valid TLMM mapping.
-The IDs below come from the stock module files. None was read from a live chip.
+The default driver publishes a route inventory. On system40, the optional
+power survey completed all 16 reads. A delayed worker then powered slot 3,
+read GC02M1 ID `0x02e0` on CCI1/M0 and restored its GPIO, clock, PM8008J and
+SE5 state with a zero cleanup mask. This verifies the control bus only.
+The other three IDs below remain expectations from the stock module files.
 
 | Slot | Sensor | CCI/master | PHY | 7-bit SID | ID register | Expected ID | Modes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -21,10 +16,25 @@ The IDs below come from the stock module files. None was read from a live chip.
 The decoder follows QTI Parameter Parser 3.4 records and checks each module
 against the live DTS and its recorded digest. It retains wire widths, delays,
 stream controls and non-scalar operations. The GC02M1 host transaction tests
-use the 201 register pairs from the local vendor module. The power and sensor
-templates are host-tested only. They are not connected to the boot driver.
-`marble-camera-id-probe=1` enables the existing diagnostic sequence after the
-read-only survey has passed. It is not a capture path.
+use the 201 register pairs from the local vendor module. The physical
+probe requires resident USB on CPU1, MARBLE_CAMERA_POWER_SURVEY=1 and
+`marble-camera-id-probe=1`. Mode 2 also requires MARBLE_GC02M1_INIT to name
+the digest-pinned 402-byte vendor table. It programs standby settings only,
+reads the stream-off bit, verifies the 1600×1200 window on page 1, returns
+to page 0 and checks the chip ID again before powering down. This diagnostic
+does not register a camera stream or arm DMA.
+
+On system41 the physical GC02M1 acknowledged 201 writes. Register 0x3e
+read back zero and registers 0x95–0x98 on page 1 returned 04 b0 06 40
+(height 1200, width 1600). The final ID was 0x02e0. The cleanup mask was
+zero. No image was captured.
+
+The 24B119 kernelcache contains IOUSBHostFamily, but the current 43-entry
+prelink closure omits it. The two stock APFS inventories contained no
+UVCAssistant.systemextension under that name. The local applecamerad and
+dietapplecamerad executables reference AppleH10CamIn. The cameracaptured
+launch configuration gates the capture service endpoints on a feature
+flag. A virtual host controller alone has no verified iOS consumer here.
 
 ## Reproduce offline
 
@@ -44,11 +54,34 @@ for name in marble_camera_rails marble_gc02m1; do
 done
 ```
 
-The host tests exercise 44 PM8008J transfer failure points and 222 sensor
-transaction failures. Next, establish exclusive SE5 access alongside the USB
-repeater, confirm parent supplies and clock ownership, then read the GC02M1
-ID. RAW10 capture also requires the board CSIPHY, CSID/IFE, SMMU and an iOS
-camera service adapter. No frame delivery or camera flash has been verified.
+The host tests exercise 44 PM8008J failure points, 222 sensor transaction
+failures and 209 standby transaction failures. The standby test uses the
+same init.bin and is named marble_macro_standby.
+
+## Receiver evidence
+
+Use the separate vendor_dlkm_a EROFS image and the complete marble DTS.
+The comparison checks the exact module digest and its symbol tables.
+
+```sh
+dump.erofs --cat --path=/lib/modules/camera.ko "$VENDOR_DLKM" > "$OUT/camera.ko"
+python3 scripts/marble_camera_receiver.py "$OUT/camera.ko" "$DTS" > "$OUT/receiver.json"
+```
+
+The stock mode uses one D-PHY lane on CSIPHY1, VC0, CSI-2 data type 0x2b
+and 1600×1200 RAW10. The PHY is v2.1.3. CSID and IFE Lite 680_110 share
+the physical base 0x0acc6000. The VFE top starts at offset 0x1000,
+so the first write master is at 0x1400 relative to that shared window.
+The CSID CSI2 and VFE top tables match the corresponding 780 tables in
+the same vendor module. The common CSID, RDI0 and VFE bus tables differ
+in 8, 3 and 68 words respectively. These counts compare raw structure
+words, including fields other than register offsets.
+
+The full DTS lists eight IFE/SFE stream specifiers. Verify actual stream
+ownership, mapped buffer bounds, PHY rails, clock state and receiver
+interrupts before DMA. The [Sheng driver](https://github.com/UniXNU/QcomCamera/tree/e84684dd850a3c9e4bd5dd3c1ed680af861c92af)
+uses Titan 780 and a macOS virtual UVC adapter. The iOS camera path still
+needs a working capture pipeline and a service adapter.
 
 Board references include `firmware/inputs/marble_live.dts`, the stock camera
 modules and the [MiCode marble kernel](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/marble-s-oss)

@@ -29,8 +29,8 @@ static inline uint32_t linearCap(unsigned domain, int32_t domainMc,
                                  int32_t packageMc, uint32_t pressure) {
     if (pressure >= 4u) return 35u;
     if (pressure == 3u) return 50u;
-    int32_t start = domain == 0u ? kEStartMc : kPStartMc;
-    int32_t full = domain == 0u ? kEFullMc : kPFullMc;
+    int32_t start = domain == 0u ? kEStartMc : (domain == 2u ? kPrimeStartMc : kPStartMc);
+    int32_t full = domain == 0u ? kEFullMc : (domain == 2u ? kPrimeFullMc : kPFullMc);
     int32_t hot = domainMc;
     if (packageMc != kNone && (hot == kNone || packageMc > hot)) hot = packageMc;
     if (hot == kNone || hot <= start) return 100u;

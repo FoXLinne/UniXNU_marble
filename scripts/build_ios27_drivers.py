@@ -1184,6 +1184,10 @@ def compile_source(record, source, obj, extra_include=None, warn_error=True,
     # Keep RELEASE configuration while emitting inspectable Mach-O objects.
     command += ['-fno-lto', '-DMARBLE_IOS18=1', '-DMARBLE_IOS18_GPU=1',
                 '-DMARBLE_IOS27=1', '-DMARBLE_IOS27_GPU=1']
+    if source.name == 'MarbleCamera.cpp' and os.environ.get('MARBLE_CAMERA_POWER_SURVEY') == '1':
+        command.append('-DMARBLE_CAMERA_POWER_SURVEY=1')
+        if os.environ.get('MARBLE_GC02M1_INIT'):
+            command.append('-DMARBLE_GC02M1_STANDBY=1')
     if os.environ.get('MARBLE_ALS_BRIDGE') == '1':
         require(os.environ.get('MARBLE_ALS_PROBE') != '1', 'Choose either the light bridge or the diagnostic streams')
         command.append('-DMARBLE_ALS_BRIDGE=1')
@@ -1468,7 +1472,7 @@ def find_source(name, tree):
 
 
 BOOT_SOURCES = [
-    'MarbleBootWatchdog.cpp', 'MarblePmgr.cpp', 'MarbleRtc.cpp', 'MarbleCpu.cpp', 'MarbleCpuPowerProfile.c',
+    'MarbleBootWatchdog.cpp', 'MarblePmgr.cpp', 'MarbleRtc.cpp', 'MarbleCpu.cpp', 'MarbleThermalProbe.cpp', 'MarbleCpuPowerProfile.c',
     'MarbleSystemOS.c', 'MarbleMetal.c', 'MarbleUiPolicy.c', 'MarbleSetupPolicy.c',
     'MarbleAppPublication.c', 'RootWatchdogPolicy.c', 'MarbleDisplay.cpp', 'MarbleSurfaceClock.c',
     'MarbleScanout.cpp', 'MarbleNativePanel.cpp', 'MarblePanel.cpp',
@@ -2098,6 +2102,16 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
         require((qcom/'baseband/QcomBaseband.h').is_file(), 'Set MARBLE_QCOM_BASEBAND to the QcomBaseband checkout')
         voice = Path(os.environ.get('MARBLE_VOICE_DIR') or Path(out_root)/'voice')
         header(voice/'single.pack', generated/'MarbleVoiceInputs.inc', voice)
+        macro_init = os.environ.get('MARBLE_GC02M1_INIT')
+        if macro_init:
+            require(os.environ.get('MARBLE_CAMERA_POWER_SURVEY') == '1',
+                    'GC02M1 requires the verified power survey')
+            table = Path(macro_init).read_bytes()
+            require(len(table) == 402 and hashlib.sha256(table).hexdigest() ==
+                    '4a8a663f381962a1a395d083385cd65551aa180ac9170e18c6d3fca113bdb35c',
+                    'Unexpected GC02M1 table from marble_camera_modes.py')
+            (generated/'MarbleGC02M1Init.inc').write_text(
+                'static const uint8_t macroInit[]={' + ','.join(map(str, table)) + '};\n')
         # Only a dedicated sensor build embeds the offline vendor archive.
         sensor_data = b''
         if os.environ.get('MARBLE_SENSOR_VENDOR') == '1':

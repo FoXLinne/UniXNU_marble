@@ -9,6 +9,7 @@ extern "C" void native_marble_boot_record(unsigned, uint64_t, uint64_t);
 #include "MarbleCpuIdlePolicy.h"
 #include "MarblePower17.h"
 #include "MarbleResidency.h"
+#include "MarbleThermalProbe.h"
 
 extern "C" {
 extern volatile uint32_t armcpu_smp_running, armcpu_smp_requested;
@@ -118,12 +119,32 @@ static unsigned activeStateForDomain(unsigned domain)
     return tier == 0 ? lowState[domain] : tier == 1 ? midState[domain] : peakState[domain];
 }
 
+static MarbleThermal::Lut thermalLut[3];
+static uint64_t thermalVote[3];
+extern "C" { volatile uint32_t marble_thermal_cpu[9]; }
+extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry)
+{
+    if (d>=3 || !(configuredDomains&(1u<<d))) return;
+    const auto &lut=thermalLut[d];
+    const unsigned floor=minimumState[d];
+    const unsigned limit=MarbleThermal::capKHz(d,domainFrequency[d],lut.khz[floor],mc,cpuss,0);
+    const unsigned row=lut.ceiling(peakState[d],floor,limit);
+    const uint64_t vote=row==peakState[d]?0:(expiry<<8)|(row+1u);
+    __atomic_store_n(&thermalVote[d],vote,__ATOMIC_RELEASE);
+    marble_thermal_cpu[d]=lut.khz[row];
+    const unsigned state=__atomic_load_n(&domainState[d],__ATOMIC_RELAXED);
+    marble_thermal_cpu[3+d]=state<40?lut.khz[state]:0;
+    marble_thermal_cpu[6+d]=(frequencyRegisters[(d+1)*0x400+0x20/4]&255u)*19200u;
+}
+
 static void voteForDomain(unsigned domain)
 {
     if (!(configuredDomains & (1u << domain))) return;
     unsigned state = minimumState[domain];
     if (!dvfsEnabled ? idlePolicy.active(domain) != 0 : !atFloor[domain])
         state = activeStateForDomain(domain);
+    const uint64_t vote=__atomic_load_n(&thermalVote[domain],__ATOMIC_ACQUIRE);
+    if (vote) state=MarbleThermal::apply(vote,counterTicks(),state,thermalLut[domain]);
     // While the panel is off the light state can equal the idle floor.
     // Skip only an identical request with a matching previous readback.
     if (lastRequest[domain] == state &&
@@ -314,6 +335,7 @@ extern "C" void native_marble_cpu_display_power(bool on)
     const bool changed = displayOn != on;
     if (changed) {
         displayOn = on;
+        marble_thermal_display(on);
         marble_cpu_screen_budget[0] = on;
         l3LastSample = 0;
         dvfsLastSample = 0;
@@ -349,7 +371,9 @@ extern "C" void native_marble_cpu_l3_sleep(bool asleep)
         __asm__ volatile("yield");
     // Background wake keeps the retention vote. The workload sampler can
     // raise it for CPU work, and display wake restores it immediately.
+    marble_thermal_sleep(asleep);
     if (asleep) {
+        for(unsigned d=0;d<3;++d) __atomic_store_n(&thermalVote[d],0ull,__ATOMIC_RELEASE);
         if (dvfsEnabled) for (unsigned d = 0; d < 3; ++d) {
             atFloor[d] = true;
             voteForDomain(d);
@@ -392,6 +416,7 @@ extern "C" void native_marble_cpu_start(void) {
             if (index && frequency == last) break;
             last = frequency;
             if (((row >> 16) & 7) != lutCoreCount) continue;
+            thermalLut[domain].khz[index]=frequency;
             if (frequency > best) {
                 selected = index;
                 best = frequency;
@@ -538,6 +563,7 @@ extern "C" void native_marble_cpu_start(void) {
     IOLog("MarbleCPU: bright-screen DVFS=%u sample_ticks=%llu l3_mid=%u\n",
         dvfsEnabled ? 1u : 0u, dvfsSampleTicks, l3MidState);
     l3Residency.start(counterTicks(), l3Tier(l3CurrentState));
+    marble_thermal_probe_start(frequency);
     __atomic_store_n(&votesReady, 1u, __ATOMIC_RELEASE);
     if (native_marble_system_sleep_configure) native_marble_system_sleep_configure();
 }

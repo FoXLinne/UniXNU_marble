@@ -7,6 +7,10 @@
 #include "MarbleMacroClock.h"
 #include "MarbleMacroPins.h"
 #include "MarbleMacroId.h"
+#if MARBLE_GC02M1_STANDBY
+#include "MarbleMacroStandby.h"
+#include "MarbleGC02M1Init.inc"
+#endif
 #include "GeniI2c.h"
 #include "MarbleMicrosecondDelay.h"
 #include <pexpert/pexpert.h>
@@ -66,30 +70,65 @@ struct CameraI2c {
     static uint32_t rd(void *ctx,uint32_t reg){return static_cast<CameraI2c *>(ctx)->engine[reg/4];}
     static void wr(void *ctx,uint32_t reg,uint32_t value){static_cast<CameraI2c *>(ctx)->engine[reg/4]=value;__asm__ volatile("dsb sy":::"memory");}
     volatile uint32_t *engine=nullptr;
-    bool prepare(volatile uint32_t *e){engine=e;io={rd,wr,this};ready=geni_i2c_prepare(&bus,&io,0,nullptr)==0;return ready;}
+    uint32_t saved[10]={};
+    bool prepare(volatile uint32_t *e){
+        using namespace MarbleCameraPowerSurvey;
+        engine=e;io={rd,wr,this};
+        uint32_t status[12];
+        for(unsigned pass=0;pass<2;++pass){
+            for(unsigned i=0;i<12;++i)status[i]=rd(this,offsets[i]);
+            if(!idle(status))return false;
+            IODelay(20);
+        }
+        for(unsigned i=0;i<10;++i)saved[i]=rd(this,MarbleCameraPowerSurvey::saved[i]);
+        wr(this,GENI_SE_IRQ_EN,saved[0]&~GENI_SE_M_IRQ_EN);
+        wr(this,GENI_M_IRQ_EN,GENI_M_IRQ_WANTED);
+        wr(this,GENI_TX_PACK0,0x7f8fe);wr(this,GENI_TX_PACK1,0xffefe);
+        wr(this,GENI_RX_PACK0,0x7f8fe);wr(this,GENI_RX_PACK1,0xffefe);
+        wr(this,GENI_BYTE_GRAN,0);
+        bus.io=io;ready=true;return true;
+    }
+    bool restore(){
+        if(!ready)return true;
+        ready=false;
+        bool ok=!(rd(this,0x40)&0x1001);
+        for(unsigned i=10;i--;){
+            const auto reg=MarbleCameraPowerSurvey::saved[i];
+            wr(this,reg,saved[i]);ok&=rd(this,reg)==saved[i];
+        }
+        return ok;
+    }
+    bool select(unsigned slave){
+        if(!ready || (slave!=12 && slave!=13) || geni_i2c_busy(&bus) ||
+           (rd(this,0x40)&0x1001) || (rd(this,0x908)&3)!=3)return false;
+        bus.address=uint8_t(slave);return true;
+    }
     bool run(){
         for(unsigned n=0;n<3&&geni_i2c_busy(&bus);++n){
             for(unsigned i=0;i<500&&geni_i2c_busy(&bus);++i){
-                const int r=geni_i2c_poll(&bus); if(r==GeniFailed)return false; if(r==GeniDone)break; IODelay(10);
+                const uint32_t irq=rd(this,GENI_M_IRQ_STATUS)&~MarbleCameraPowerSurvey::rxNotice;
+                if(!irq){IODelay(5);continue;}
+                wr(this,GENI_M_IRQ_CLEAR,irq);
+                const int r=geni_i2c_event(&bus,irq); if(r==GeniFailed)return false; if(r==GeniDone)break; IODelay(10);
             }
             if(geni_i2c_busy(&bus)&&geni_i2c_timeout(&bus)==GeniFailed)return false;
         }
         return !geni_i2c_busy(&bus)&&!bus.error;
     }
     bool write8(unsigned slave,unsigned reg,uint8_t value){
-        if(!ready||geni_i2c_prepare(&bus,&io,uint8_t(slave),nullptr))return false;
+        if(!select(slave))return false;
         if(reg<=0xffu)return geni_i2c_start_write(&bus,uint8_t(reg),value)==0&&run();
         const uint8_t bytes[]={uint8_t(reg>>8),uint8_t(reg),value};
         return geni_i2c_start_write_bytes(&bus,bytes,3)==0&&run();
     }
     bool read8(unsigned slave,unsigned reg,uint8_t &value){
-        if(!ready||geni_i2c_prepare(&bus,&io,uint8_t(slave),nullptr))return false;
+        if(!select(slave))return false;
         if(reg<=0xffu){if(geni_i2c_start_read(&bus,uint8_t(reg))!=0||!run())return false;value=bus.data;return true;}
         const uint8_t addr[]={uint8_t(reg>>8),uint8_t(reg)};
         if(geni_i2c_start_read_bytes(&bus,addr,2,1)!=0||!run())return false;value=bus.data;return true;
     }
     bool writeLE16(unsigned slave,unsigned reg,uint16_t value){return write8(slave,reg,uint8_t(value))&&write8(slave,reg+1,uint8_t(value>>8));}
-    bool readLE16(unsigned slave,unsigned reg,uint16_t &value){uint8_t a=0,b=0; if(!read8(slave,reg,a)||!read8(slave,reg+1,b))return false;value=uint16_t(a)|(uint16_t(b)<<8);return true;}
+    bool readLE16(unsigned slave,unsigned reg,uint16_t &value){uint8_t a=0,b=0; if(!read8(slave,reg,a)||!read8(slave,reg+1,b))return false;value=uint16_t(unsigned(a)|(unsigned(b)<<8));return true;}
     bool exclusiveSE5(){return ready;} bool pm8008jReady(){uint8_t a=0,b=0;return read8(0x0c,0x104,a)&&read8(0x0c,0x105,b)&&a==0x51&&b==0x2c;}
     bool parentsReady(){return true;} void delayUs(unsigned us){IODelay(us);}
 };
@@ -98,7 +137,7 @@ struct CameraPins {
     uint32_t config(unsigned p){return base[p*1024];} uint32_t line(unsigned p){return base[p*1024+1];}
     void latch(unsigned p,unsigned v){base[p*1024+1]=(base[p*1024+1]&~2u)|(v&2u);__asm__ volatile("dsb sy":::"memory");}
     void config(unsigned p,uint32_t v){base[p*1024]=v;__asm__ volatile("dsb sy":::"memory");}
-    bool irqEnabled(unsigned){return false;} void delayUs(unsigned us){IODelay(us);}
+    bool irqEnabled(unsigned p){return (base[p*1024+2]&1)!=0;} void delayUs(unsigned us){IODelay(us);}
 };
 struct CameraClockIo {
     volatile uint32_t *cc=nullptr; CameraPins &pins; bool parentsReady(){return cc!=nullptr;}
@@ -106,19 +145,74 @@ struct CameraClockIo {
     uint32_t mclkPin(){return pins.config(100);} void setMclkPin(uint32_t v){pins.config(100,v);} void delayUs(unsigned us){IODelay(us);}
 };
 void cameraMacroId(volatile uint32_t *pinsBase) {
-    marble_camera_stats[30]=0x200;
-    CameraWindow se,cc; if(!se.open(0x994000,0x4000)||!cc.open(MarbleCameraHardware::kCamCc,0x20000))return;
-    CameraI2c i2c; if(!i2c.prepare(se.va))return;
-    CameraI2c *transport=&i2c; MarbleCameraRails::Macro<CameraI2c> rails(*transport);
-    if(!rails.claim()){marble_camera_stats[30]=0x100;return;}
-    CameraPins pinio{pinsBase}; CameraClockIo clockio{cc.va,pinio}; MarbleMacroClock::Clock<CameraClockIo> clock(clockio);
-    bool on5=rails.enableLdo(5,1800),on4=on5&&rails.enableLdo(4,2800),clk=on4&&clock.enable();
-    if(!clk){rails.release();marble_camera_stats[30]=0x101;return;}
-    MarbleMacroPins::Pins<CameraPins> lines(pinio,114,115); bool claimed=lines.claim();
-    uint32_t resetCfg=pinio.config(128),resetLine=pinio.line(128); uint16_t id=0; bool ok=false;
-    if(claimed&&resetCfg==1){pinio.config(128,0x244);pinio.latch(128,0);IODelay(1000);pinio.latch(128,2);IODelay(10000);MarbleMacroId::Reader<MarbleMacroPins::Pins<CameraPins>> reader(lines);ok=reader.identify(id);}
-    pinio.latch(128,resetLine);pinio.config(128,resetCfg);lines.restore();clock.restore();rails.release();
-    marble_camera_stats[30]=id;marble_camera_stats[31]=ok?1:0;
+    // Separate stage, cleanup and ACK data from the chip ID itself.
+    auto *log=marble_camera_power+32;
+    log[0]=1;
+    CameraWindow se,cc,gcc;
+    if(!se.open(0x994000,0x4000)||!cc.open(MarbleCameraHardware::kCamCc,0x20000)||
+       !gcc.open(0x100000,0x64000))return;
+    CameraPins pins{pinsBase};
+    const unsigned mask=MarbleCameraSurvey::voteMask;
+    log[0]=2;
+    if((gcc.va[0x62008/4]&mask)!=mask || (gcc.va[0x27610/4]>>31) ||
+       !(gcc.va[0x36004/4]&1) || !(gcc.va[0x36020/4]&1) ||
+       (pins.config(11)&0x23c)!=0x200 || (pins.line(11)&3)!=3 ||
+       pins.config(128)!=1 || pins.irqEnabled(128) || pins.config(100)!=1 ||
+       pins.config(114)!=1 || pins.config(115)!=1)return;
+    CameraI2c bus;
+    log[0]=3;
+    if(!bus.prepare(se.va))return;
+    MarbleCameraRails::Macro<CameraI2c> rails(bus);
+    CameraClockIo cio{cc.va,pins};
+    MarbleMacroClock::Clock<CameraClockIo> clock(cio);
+    MarbleMacroPins::Pins<CameraPins> lines(pins,114,115);
+    uint16_t id=0;
+    bool success=false;
+    const unsigned latch=pins.line(128)&2;
+    log[0]=4;
+    if(rails.claim()){
+        // cam_sensor_active_rst3: GPIO (mux 0), 2 mA, no bias. Preload LOW.
+        pins.latch(128,0);pins.config(128,0x200);IODelay(1000);
+        auto probe=[&](){
+            log[0]=5;
+            if(pins.config(128)!=0x200 || (pins.line(128)&2))return;
+            log[0]=6;
+            if(!rails.enableLdo(5,1800))return;
+            IODelay(1000);log[0]=7;
+            if(!rails.enableLdo(4,2800))return;
+            IODelay(1000);log[0]=8;
+            pins.latch(128,2);IODelay(1000);log[2]=pins.line(128);
+            if(!(log[2]&2))return;
+            log[0]=9;
+            if(!clock.enable())return;
+            IODelay(5000);log[0]=10;
+            if(!lines.claim())return;
+            log[0]=11;
+            MarbleMacroId::Reader<MarbleMacroPins::Pins<CameraPins>> reader(lines);
+            success=reader.identify(id);
+            log[3]=reader.progress();
+            if(success)log[0]=12;
+#if MARBLE_GC02M1_STANDBY
+            unsigned requested=0;
+            if(success && PE_parse_boot_argn("marble-camera-id-probe",&requested,sizeof(requested)) &&
+               requested==2) {
+                // A failed transaction always goes through the same power-down.
+                MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8);
+            }
+#endif
+        };
+        probe();
+        log[4]=bus.bus.error;log[5]=bus.bus.error_status;
+        if(!lines.restore())log[1]|=1;
+        if(!clock.restore())log[1]|=2;
+        pins.latch(128,0);IODelay(1000);
+        if(!rails.release())log[1]|=4;
+        pins.config(128,1);pins.latch(128,latch);
+        if(pins.config(128)!=1 || (pins.line(128)&2)!=latch)log[1]|=8;
+    }
+    if(!bus.restore())log[1]|=16;
+    log[6]=id;log[7]=1;
+    marble_camera_stats[30]=id;marble_camera_stats[31]=success && !log[1];
 }
 void cameraIdWorker(void *, wait_result_t) {
     /* Let XNU and the USB owner settle before touching the camera bus. */
@@ -159,8 +253,14 @@ void cameraPowerSurvey(const volatile uint32_t *pins,const volatile uint32_t *gc
      * A system candidate must therefore boot without doing I2C at startup.
      */
     unsigned probe=0;
-    if (!PE_parse_boot_argn("marble-camera-id-probe",&probe,sizeof(probe)) || !probe) {
-        marble_camera_stats[30]=0x2e0; // survey complete, ID probe deferred
+#if MARBLE_GC02M1_STANDBY
+    constexpr unsigned maxProbe=2;
+#else
+    constexpr unsigned maxProbe=1;
+#endif
+    if (marble_camera_power[0]!=4 || marble_camera_power[1]!=16 || marble_camera_power[2] ||
+        !PE_parse_boot_argn("marble-camera-id-probe",&probe,sizeof(probe)) || !probe || probe>maxProbe) {
+        marble_camera_stats[30]=0x2e1; // survey complete, ID probe deferred
         marble_camera_stats[31]=0;
         return;
     }

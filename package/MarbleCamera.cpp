@@ -11,8 +11,13 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include "MarbleCamera.h"
+#include "MarbleCameraSurvey.h"
+extern "C" {volatile uint32_t marble_camera_stats[32], marble_camera_survey[24];}
+#if MARBLE_CAMERA_POWER_SURVEY
+#include "MarbleCameraProbe.inc"
+#endif
 
-extern "C" {volatile uint32_t marble_camera_stats[32];}
+
 namespace {
 struct Route {
     const char *module;
@@ -65,6 +70,25 @@ extern "C" void native_marble_camera_start(void) {
     marble_camera_stats[2]=pins?1u:0u;
     bool ok=service && parent && list && service->init();
     for (unsigned i=0;ok && i<4;++i) ok=addRoute(list,i,pins);
+    if (ok && pins) {
+        auto *gcc=IODeviceMemory::withRange(0x100000,0x64000);
+        auto *clockMap=gcc?gcc->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+        OSSafeReleaseNULL(gcc);
+        if (clockMap) {
+            auto *regs=reinterpret_cast<volatile const uint32_t *>(clockMap->getVirtualAddress());
+            if (regs) {
+                MarbleCameraSurvey::snapshot(marble_camera_survey,
+                    [&](unsigned off){return pins[off/4];},
+                    [&](unsigned off){return regs[off/4];});
+                marble_camera_stats[28]=marble_camera_survey[0];
+                marble_camera_stats[29]=marble_camera_survey[1];
+#if MARBLE_CAMERA_POWER_SURVEY
+                cameraPowerSurvey(pins,regs);
+#endif
+            }
+            clockMap->release();
+        }
+    }
     OSSafeReleaseNULL(map);
     if (ok) {
         service->setName("MarbleCameraResource");
