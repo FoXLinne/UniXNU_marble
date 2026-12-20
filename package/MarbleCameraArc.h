@@ -20,7 +20,10 @@ template<class IO> bool transfer(IO &io,const QcomRscLayout &l,unsigned address,
     auto rd=[&](unsigned r){return io.read(base+r);};
     auto wr=[&](unsigned r,unsigned v){io.write(base+r,v);};
     auto fail=[&](unsigned err){reply.error=err;return false;};
-    if(address!=mxc && (address!=mmcx || writing))return fail(1);
+    // The two PHY supplies are also owned by USB and WCN. Never write
+    // either supply. Only inspect AP voltage and enable requests.
+    if(address!=mxc && (writing || (address!=mmcx && address!=0x41e00 &&
+        address!=0x41e04 && address!=0x42200 && address!=0x42204)))return fail(1);
     const unsigned ctrl=rd(l.control),wait=rd(l.wait_for_cmpl),msg=rd(l.cmd_msgid),addr=rd(l.cmd_addr);
     if((ctrl&~gate) || rd(l.status)!=1 || rd(l.cmd_enable) || (rd(l.irq_status)&1))return fail(2);
     const unsigned data=rd(l.cmd_data);

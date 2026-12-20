@@ -232,3 +232,52 @@ PLL0 reported MODE 0xe0000005, OPMODE 1, L 0x4444003e, ALPHA 0x8000
 and USER_CTL 0x8407. After restore MODE was 0x100 and OPMODE was zero.
 All four root commands were 0x80000000 before the trial. The GC02M1
 cleanup mask was zero. This verifies the parent PLL without a stream.
+
+## Stock D-PHY timing conversion
+
+In the pinned camera.qcom.so, both resolution paths at 0xd9a818 and
+0xde33d4 multiply the settle field by 200000000 using a 64-bit result.
+For this mode the intermediate value is 4800000000, which exceeds 32 bits.
+In camera.ko, cam_csiphy_config_dev at 0x1261f8–0x126234 uses the high
+half of the product with 0xabcc77118461cefd followed by a 27-bit shift.
+The low and high bytes are 24 and 0. The type 2 and 3 dispatch entries
+select those bytes. cam_csiphy_get_lane_enable selects 0x81 for D-PHY
+lane 0. The [Sheng calculation](https://github.com/UniXNU/QcomCamera/blob/e84684dd850a3c9e4bd5dd3c1ed680af861c92af/src/QcomCamCsiphy.c#L52-L61)
+would yield 31 for 336 MHz link and 400 MHz timer clocks. Use the stock
+Marble conversion for the first test. Neither result proves reception.
+
+```sh
+dump.erofs --cat --path=/lib64/hw/camera.qcom.so "$VENDOR" > "$OUT/camera.qcom.so"
+python3 scripts/marble_camera_phy.py "$OUT/camera.qcom.so" "$OUT/camera.ko" "$OUT/modes.json"
+python3 scripts/tests/check_marble_camera_phy.py
+```
+
+For this exact sensor module the MIPI flags list is empty, laneAssign is
+zero and combo mode is off. The vendor command parser masks flag bit 1
+at 0x1254fc. In the D-PHY loop the type 7 write is conditional on that
+flag at 0x126344. Type 4 skips the write. The resulting common and lane
+table contains 91 records of four bytes each (little-endian offset,
+value, delay in microseconds). Its SHA-256 is
+`200b336ea33d9391ba4c274d2bf2f0b18f4d16200e0822ffd642cc1df804ad53`.
+This local table excludes reset and interrupt operations. It cannot
+start a stream on its own.
+
+```sh
+python3 scripts/marble_camera_phy.py "$OUT/camera.qcom.so" "$OUT/camera.ko" "$OUT/modes.json" \
+  --macro "$MODULES/com.qti.sensormodule.marble_ofilm_gc02m1_macro_i.bin" \
+  --lanes-out "$OUT/phy-lanes.bin"
+```
+
+## Root-only trial on system46
+
+Mode 5 reads the shared PHY supply requests and checks the six other
+CPHY consumers, then exercises four RCGs with every downstream branch
+still gated. The four configuration words read back 0x105, 0x301, 0x301
+and 0x301 before returning to zero. All command words returned to
+0x80000000. The GC02M1 cleanup bitmap was zero. These are register
+readbacks, without a downstream frequency measurement.
+
+The two VRM replies repeated exactly. Using the [Linux VRM masks](https://github.com/torvalds/linux/blob/master/drivers/regulator/qcom-rpmh-regulator.c#L57-L65),
+ldob5 and ldoc10 reported enabled requests for 880 and 1200 mV. These
+are AP requests. No physical voltage was measured and no shared supply
+was changed. The CPAS AHB, fast AHB and CAMNOC AXI branches remained off.

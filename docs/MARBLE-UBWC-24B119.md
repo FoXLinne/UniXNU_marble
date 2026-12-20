@@ -91,3 +91,20 @@ Run the local checks against the observer directory after verification.
 ```sh
 python3 scripts/check_marble_sensor_run.py "$RUN" --standby --panel --return-60
 ```
+
+## Live MDSS readback on system46
+
+The existing panel worker sampled four MDSS registers twice, in opposite
+orders, after each successful automatic timing change. The host saw 13
+consistent observations of the retained snapshots. The decoder reported
+0x40000000, static control 0x103e, CTRL_2 2 and prediction 1. All match
+the Marble stock calculation. The display switched 60 → 120 → 60 Hz
+and 296 commits completed without late acknowledgements or timeouts.
+
+The current 4320-byte linear pitch is incompatible with the modeled RGB
+companion layout. The display worker only reads these registers. Do not
+reinterpret the existing linear framebuffer as a compressed surface.
+
+```sh
+python3 scripts/marble_ubwc_readback.py "$RUN"
+```

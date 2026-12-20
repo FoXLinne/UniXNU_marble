@@ -121,7 +121,7 @@ static unsigned activeStateForDomain(unsigned domain)
 
 static MarbleThermal::Lut thermalLut[3];
 static uint64_t thermalVote[3];
-extern "C" { volatile uint32_t marble_thermal_cpu[9],marble_thermal_pairs[48]; }
+extern "C" { volatile uint32_t marble_thermal_cpu[9],marble_thermal_pairs[48],marble_epss_observer[24]; }
 extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff)
 {
     if (d>=3 || !(configuredDomains&(1u<<d))) return;
@@ -139,6 +139,15 @@ extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64
     const unsigned running=(regs[0x20/4]&255u)*19200u;
     const unsigned after=regs[0x320/4];
     marble_thermal_cpu[6+d]=running;
+    // Mirror the domain and PDMEM requests. On a per-core configuration
+    // observe the remaining rows, with no votes to the firmware USB core.
+    auto *diag=marble_epss_observer+8*d;
+    const unsigned ctrl=regs[0xb0/4];
+    diag[0]=ctrl;diag[1]=before;diag[2]=after;diag[3]=voteRegisters[0x804/4+d];
+    const unsigned count=d==0?4:d==1?3:1;
+    for(unsigned i=1;i<4;++i)
+        diag[3+i]=(ctrl!=UINT32_MAX && (ctrl&1) && i<count)?regs[0x320/4+i]:UINT32_MAX;
+    diag[7]=regs[0x20/4];
     MarbleThermal::track(marble_thermal_pairs+(panelOff?24:0)+8*d,
                          state<40?lut.khz[state]:0,running,
                          before==state && after==state,state==floor);

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def decode(d):
-    if len(d) not in (48, 64) or not 1 <= d[0] <= 10:
+    if len(d) not in (48, 64, 104) or not 1 <= d[0] <= 10:
         raise ValueError('no receiver transaction')
     stage = d[0]
     result = dict(stage=stage, drv_id=hex(d[1]), tcs_idle=d[2], tcs_control=hex(d[3]),
@@ -16,11 +16,32 @@ def decode(d):
                   mode=hex(d[17]), opmode=hex(d[18]), l=hex(d[19]), alpha=hex(d[20]),
                   user=hex(d[21]), restored_mode=hex(d[22]), restored_opmode=hex(d[23]),
                   stable_reads=False, pll_verified=False)
-    if len(d)==64:
+    if len(d)>=64:
         result.update(mxc_trial=d[40], saved_index=d[41], write_status=hex(d[42]),
                       acquired_indices=d[43:45], before_release=d[45], released_indices=[d[46], d[49]],
                       vote_error=d[47], release_status=hex(d[48]), root_commands=list(map(hex, d[50:54])),
                       pll_phase=d[54], last_register=hex(d[55]), last_value=hex(d[56]))
+    if len(d)==104:
+        result.update(root_stage=d[57], peers=list(map(hex,d[58:64])),
+                      cpas=list(map(hex,d[64:74])), phy_requests=d[74:82], phy_error=d[82],
+                      roots_held=d[83], active_commands=list(map(hex,d[84:88])),
+                      programmed_cfg=list(map(hex,d[88:92])), restored_cmd=list(map(hex,d[92:96])),
+                      restored_cfg=list(map(hex,d[96:100])), roots_verified=False)
+        if d[57] not in range(5) or (d[57]>=2 and (d[82] or d[74:78]!=d[78:82])):
+            raise ValueError('inconsistent rail readings or root stage')
+        if d[57]>=2:
+            # qcom-rpmh-regulator.c uses GENMASK(12,0) mV and BIT(0).
+            # Preserve raw replies above. These are requests, not ADC values.
+            result['phy_requests_decoded'] = [
+                dict(rail=name, mv=d[i]&0x1fff, enable=d[i+1]&1)
+                for name,i in (('ldob5',74),('ldoc10',76))]
+        if d[57]==4:
+            off=[0x80000000]*4
+            if (stage!=10 or d[83]!=4 or d[50:54]!=off or d[84:88]!=off or
+                    d[88:92]!=[0x105,0x301,0x301,0x301] or d[92:96]!=off or any(d[96:100])
+                    or any(v&0x80000001!=0x80000000 for v in d[58:64])):
+                raise ValueError('clock root programming or restore mismatch')
+            result['roots_verified']=True
     if stage < 7:
         return result
     if (d[14] or d[6:8] != d[8:10] or d[2] != 1 or d[4] or
@@ -32,7 +53,7 @@ def decode(d):
             raise ValueError('inconsistent ARC level')
     result['stable_reads'] = True
     active_mxc=d[15]
-    if len(d)==64 and d[40]:
+    if len(d)>=64 and d[40]:
         if d[40] not in (3,4) or d[46] or d[49]!=1 or (d[40]==4 and stage>=8):
             raise ValueError('unrestored or incomplete MXC request')
         if d[40]==3:
@@ -45,7 +66,7 @@ def decode(d):
     if stage >= 8 and (active_mxc < 192 or d[16] < 48):
         raise ValueError('inadequate votes')
     if stage == 10:
-        if ((len(d)==64 and d[54]!=5) or d[17] & 0x80000105 != 0x80000005 or d[18:22] != [1, 0x4444003e, 0x8000, 0x8407]
+        if ((len(d)>=64 and d[54]!=5) or d[17] & 0x80000105 != 0x80000005 or d[18:22] != [1, 0x4444003e, 0x8000, 0x8407]
                 or d[22] & ~0x100 or d[23]):
             raise ValueError('PLL configuration, lock or rollback')
         result['pll_verified'] = True
@@ -64,6 +85,8 @@ def run(path):
     first = samples[0]['marble_receiver_probe']
     for row in samples:
         p = row['marble_camera_power']
+        if len(first)==104 and first[57]==4 and any(p[58:62]):
+            raise ValueError('unexpected nonzero initial source configuration')
         if (p[32:34] != [12, 0] or p[38:45] != [736, 1, 6, 201, 0, 78644800, 736]
                 or p[45] != 0x43524301 or row['marble_receiver_probe'] != first):
             raise ValueError('unstable receiver survey, standby or cleanup failure')

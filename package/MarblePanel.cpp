@@ -8,6 +8,7 @@
 #include <pexpert/pexpert.h>
 #if MARBLE_AUTO_PANEL
 #include "MarbleRefreshPolicy.h"
+#include "MarbleUbwcSurvey.h"
 extern "C" {
 extern volatile uint32_t marble_scanout_latch_count,marble_display_vsync[2];
 extern volatile int32_t native_battery_stats[16];
@@ -58,6 +59,12 @@ void panelWorker(void *argument,wait_result_t) {
 #endif
     }
     snapshot(26);
+#if MARBLE_AUTO_PANEL
+    // Use only the already mapped, live display window after a verified
+    // automatic switch. Do not enable compression or change display state.
+    if((uintptr_t(argument)&0x10000u) && hz && !status)
+        MarbleUbwcSurvey::observe(marble_panel_registers+55,read);
+#endif
     marble_panel_registers[54]=hz;
     marble_panel_error=status;
     mapping->release();

@@ -46,3 +46,24 @@ for i in (1,26,35,40,41,42,43,44,45,46,47,48,49,54):
         continue
     raise AssertionError(i)
 print('PASS MXC acquisition and release require verified independent readbacks')
+
+roots = trial + [0]*40
+roots[50:54] = [0x80000000]*4
+roots[57] = 4
+roots[58:64] = [0x80000000]*6
+roots[74:82] = [0x80000370,0x80000001,0x800004b0,0x80000001]*2
+roots[83] = 4
+roots[84:88] = roots[92:96] = roots[50:54]
+roots[88:92] = [0x105,0x301,0x301,0x301]
+assert decode(roots)['roots_verified']
+assert decode(roots)['phy_requests_decoded']==[dict(rail='ldob5',mv=880,enable=1),
+                                               dict(rail='ldoc10',mv=1200,enable=1)]
+for i in [0,50,58,63,74,81,82,83,84,88,90,93,99]:
+    bad = roots.copy()
+    bad[i] ^= 1
+    try:
+        decode(bad)
+    except ValueError:
+        continue
+    raise AssertionError(i)
+print('PASS parent, peer exclusion, paired rail requests and full root rollback')

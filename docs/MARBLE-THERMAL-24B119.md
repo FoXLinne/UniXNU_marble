@@ -67,3 +67,25 @@ This measurement cannot distinguish those causes. The efficiency-domain
 the 19.2 MHz domain-state units. Do not classify 288 MHz as proof of a
 thermal limit. The initial 27 invalid performance-domain samples during
 boot were excluded.
+
+## PDMEM and per-core votes on system46
+
+The [Sheng EPSS implementation](https://github.com/UniXNU/UniXNU-sheng/blob/358df514adf25918951b6391954964776d215315/package/CpuFreqProbe.cpp#L183-L196)
+checks DCVS_CTRL bit 0 for per-core performance rows. On Marble the
+observer read 0xb10 on all three domains. The bit was clear and no
+additional rows were accessed. PDMEM and PERF_STATE agreed in all
+20 valid host observations per domain. This makes a persistent mismatch
+between those two request registers unlikely in this run.
+
+All 55 accepted screen-off prime samples in the thermal worker exceeded
+the requested frequency. For the 20 floor requests the lowest observed
+state was 1536 MHz. The earlier 787.2 MHz observation on system43 rules
+out a permanent 1536 MHz minimum across runs. Check independent votes,
+residency and whether an idle-domain state represents the last active
+clock before changing the governor. In this run the battery observations
+ranged from 29.9 to 32.0°C and the highest sampled die value was 85.6°C.
+
+```sh
+python3 scripts/tests/check_marble_epss_observer.py
+python3 scripts/marble_epss_observer.py "$RUN"
+```

@@ -77,6 +77,17 @@ int main(){
         if(i==4)s.cfg[2]=0x301;
         assert(!k.enable() && !s.writes && k.restore());
     }
+    Bus root;Lease<Bus> isolated(root);
+    assert(isolated.enable(false) && isolated.gatesHeld()==0 && isolated.rootsHeld()==4);
+    for(auto v:root.cb)assert((v&(off|1))==off);
+    assert(isolated.restore());root.clean();
+    for(unsigned i=1;i<=root.writes;++i){
+        Bus fault;fault.fail=i;Lease<Bus> trial(fault);
+        (void)trial.enable(false);
+        assert(!trial.gatesHeld());
+        if(!trial.restore())assert(trial.restore());
+        fault.clean();
+    }
     Bus s;s.stuck=true;Lease<Bus> k(s);
     assert(!k.enable() && !k.restore());
     s.stuck=false;s.r[0]&=~update;

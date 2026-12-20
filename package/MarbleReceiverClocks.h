@@ -37,7 +37,9 @@ public:
     Lease(const Lease&)=delete;
     unsigned rootsHeld() const {return configured;}
     unsigned gatesHeld() const {return enabled;}
-    bool enable() {
+    // Root-only trial keeps every downstream branch gated. The caller
+    // also checks the shared CPHY peers before any parent change.
+    bool enable(bool withBranches=true) {
         if(configured || enabled || !io.exclusive() || !io.receiverReady())return false;
         for(unsigned i=0;i<4;++i) {
             const auto r=roots[i].cmd;
@@ -53,6 +55,11 @@ public:
         for(unsigned i=0;i<4;++i){
             configured=i+1;
             if(!program(i,(saved[i]&~mask)|roots[i].cfg))return false;
+        }
+        if(!withBranches) {
+            for(unsigned i=0;i<4;++i)
+                if(!wait(roots[i].cmd,off|force|update,off))return false;
+            return true;
         }
         for(unsigned i=0;i<7;++i){
             enabled=i+1;

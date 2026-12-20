@@ -24,7 +24,23 @@ struct CameraPllIo {
     void write(unsigned r,uint32_t v){cc.write(r,v);}
     void delayUs(unsigned us){cc.delayUs(us);}
 };
-bool cameraReceiverTrial(CameraClockIo &cc,bool allowVote) {
+// MCLK0 uses XO. All consumers of the four roots must remain gated.
+constexpr unsigned receiverPeers[]={0x15100,0x150fc,0x15140,0x15168,0x15188,0x151a8};
+struct CameraRootIo {
+    CameraPllIo &parent;
+    bool exclusive(){return parent.exclusive();}
+    bool receiverReady(){
+        if(!parent.consumersOff() || !parent.votesReady(192) ||
+           (read(0)&0x80000105)!=0x80000005 || read(4)!=1 ||
+           read(0x18)!=0x8407)return false;
+        for(auto reg:receiverPeers)if((read(reg)&0x80000001u)!=0x80000000u)return false;
+        return true;
+    }
+    uint32_t read(unsigned r){return parent.read(r);}
+    void write(unsigned r,uint32_t v){parent.write(r,v);}
+    void delayUs(unsigned us){parent.delayUs(us);}
+};
+bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
     using namespace MarbleCameraArc;
     auto *d=marble_receiver_probe;
     d[0]=1;
@@ -62,10 +78,26 @@ bool cameraReceiverTrial(CameraClockIo &cc,bool allowVote) {
     constexpr unsigned cmd[]={0x1104c,0x15104,0x13000,0x13024};
     for(unsigned i=0;i<4;++i)d[50+i]=cc.read(cmd[i]);
     if(!pllIo.consumersOff())return true;
+    if(requested==5) {
+        d[57]=1;
+        for(unsigned i=0;i<6;++i)d[58+i]=cc.read(receiverPeers[i]);
+        constexpr unsigned cpas[]={0x13164,0x131f0,0x1316c,0x131ac,
+                                  0x10034,0x10038,0x10018,0x1001c,0x13194,0x13198};
+        for(unsigned i=0;i<10;++i)d[64+i]=cc.read(cpas[i]);
+        if(marble_camera_resources[14]!=0x41e00 || marble_camera_resources[15]!=0x42200)return true;
+        constexpr unsigned rails[]={0x41e00,0x41e04,0x42200,0x42204};
+        for(unsigned i=0;i<8;++i){
+            Reply reply;
+            if(!fetch(io,l,rails[i%4],reply)){d[82]=reply.error;return reply.error!=6 && reply.error!=7;}
+            d[74+i]=reply.value;
+            if(i>=4 && d[74+i]!=d[70+i])return true;
+        }
+        d[57]=2;
+    }
     MxcVote<CameraRscIo> vote(io,l,d);
     auto release=[&](){return vote.restore() || vote.restore();};
     if(!pllIo.votesReady(MarbleReceiverPll::minMxcLevel)){
-        if(!allowVote || cc.read(0)!=0x100 || cc.read(4) || cc.read(0x18)!=1)return true;
+        if(requested<4 || cc.read(0)!=0x100 || cc.read(4) || cc.read(0x18)!=1)return true;
         if(!vote.acquire())return release() && (d[47]&255)!=6 && (d[47]&255)!=7;
         pllIo.mxc=d[26];
     }
@@ -76,6 +108,21 @@ bool cameraReceiverTrial(CameraClockIo &cc,bool allowVote) {
     d[20]=cc.read(0x14);d[21]=cc.read(0x18);
     d[54]=pll.progress();d[55]=pll.lastReg();d[56]=pll.lastValue();
     if(ok)d[0]=9;
+    if(ok && requested==5) {
+        CameraRootIo rootIo{pllIo};
+        MarbleReceiverClocks::Lease<CameraRootIo> roots(rootIo);
+        d[57]=3;
+        const bool configured=roots.enable(false);
+        d[83]=roots.rootsHeld();
+        for(unsigned i=0;i<4;++i){
+            d[84+i]=cc.read(cmd[i]);d[88+i]=cc.read(cmd[i]+4);
+        }
+        if(!roots.restore() && !roots.restore())return false;
+        for(unsigned i=0;i<4;++i){
+            d[92+i]=cc.read(cmd[i]);d[96+i]=cc.read(cmd[i]+4);
+        }
+        if(configured)d[57]=4;
+    }
     if(!pll.restore() && !pll.restore())return false;
     d[22]=cc.read(0);d[23]=cc.read(4);
     if(!release())return false;
