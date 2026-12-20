@@ -25,6 +25,18 @@ inline int32_t filtered(int32_t prev,int32_t now) {
     if (now==kNone || prev==kNone || now>=prev) return now;
     return prev-now>=kHysteresisMc ? now : prev;
 }
+// Single TSENS writer. Separate panel-on/off counts, no extra polling.
+// Each set tracks unsteady/invalid, valid, below/equal/above the request,
+// floor requests, floor requests exceeded, and the minimum state at floor.
+inline void track(volatile uint32_t *a,unsigned request,unsigned running,bool stable,bool floor) {
+    if(!stable || !request || !running) {++a[0];return;}
+    ++a[1];
+    ++a[running<request?2:running==request?3:4];
+    if(!floor) return;
+    ++a[5];
+    if(running>request)++a[6];
+    if(!a[7] || running<a[7])a[7]=running;
+}
 struct Lut {
     uint32_t khz[40];
     unsigned ceiling(unsigned target,unsigned floor,unsigned limit) const {
@@ -45,4 +57,4 @@ inline unsigned apply(uint64_t vote,uint64_t now,unsigned target,const Lut &tabl
 extern "C" void marble_thermal_probe_start(uint64_t hz);
 extern "C" void marble_thermal_sleep(bool asleep);
 extern "C" void marble_thermal_display(bool on);
-extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry);
+extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff);

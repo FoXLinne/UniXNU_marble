@@ -57,10 +57,11 @@ void worker(void *,wait_result_t) {
         for(unsigned i=0;i<7;++i) marble_thermal_group_mc[i]=g[i];
         uint64_t now;
         __asm__ volatile("mrs %0,cntpct_el0":"=r"(now));
-        const unsigned period=__atomic_load_n(&off,__ATOMIC_ACQUIRE)?1000:500;
+        const bool panelOff=__atomic_load_n(&off,__ATOMIC_ACQUIRE);
+        const unsigned period=panelOff?1000:500;
         if(mode==2 && !__atomic_load_n(&suspended,__ATOMIC_ACQUIRE)) for(unsigned d=0;d<3;++d) {
             last[d]=filtered(last[d],g[d]>g[4]?g[d]:g[4]);
-            marble_thermal_update(d,last[d],kNone,now+rate*period*3/1000);
+            marble_thermal_update(d,last[d],kNone,now+rate*period*3/1000,panelOff);
         }
 #if MARBLE_AUTO_PANEL
         if(mode==2 && !__atomic_load_n(&suspended,__ATOMIC_ACQUIRE))

@@ -36,6 +36,17 @@ def compare(module, dts):
     require(spec is not None, 'no IFE IOMMU specifiers')
     values = [int(v, 0) for v in spec[1].split()]
     require(len(values) == 24 and values[2::3] == [0x460]*8, 'unexpected IFE stream masks')
+    # All eight listed SIDs match the same masked stream set. Verify the
+    # entire set, since programming eight overlapping SMRs would be invalid.
+    sids = values[1::3]
+    mask = values[2]
+    canonical = {sid & ~mask for sid in sids}
+    require(len(canonical) == 1 and canonical == {0x800} and
+            len(set(sids)) == 1 << mask.bit_count(), 'unexpected IFE stream family')
+    require(len(set(values[::3])) == 1, 'mixed IFE providers')
+    pool = re.search(r'qcom,iommu-dma-addr-pool = <([^>]+)>', cb)
+    require(pool and [int(x, 0) for x in pool[1].split()] == [0x100000, 0xffe00000],
+            'unexpected IFE IOVA pool')
     nm = subprocess.check_output(['llvm-nm', '-S', module], text=True)
     symbols = {name:(int(pos, 16), int(size, 16)) for pos, size, name in
                re.findall(r'^([0-9a-f]+) ([0-9a-f]+) [dD] (\w+)$', nm, re.M)}
@@ -50,6 +61,30 @@ def compare(module, dts):
         require(size % 4 == 0 and pos+size <= len(raw), 'bad symbol ' + name)
         return struct.unpack_from('<%dI' % (size//4), raw, pos)
 
+    # The stock driver dispatches on compatible, even within one board.
+    # Compare active records only, excluding padding in each 50-slot block.
+    phy = {}
+    for i, expected in enumerate(('', '', '-m16t', '-m16t')):
+        name = f'qcom,csiphy{i}@{0xace4000 + i * 0x2000:x} {{'
+        require(name in text, 'missing PHY node')
+        block = text.split(name, 1)[1].split('};', 1)[0]
+        tag = 'qcom,csiphy-v2.1.3'+expected
+        require('compatible = "' + tag + '", "qcom,csiphy";' in block, 'PHY revision')
+        phy[str(i)] = tag
+    generic = words('csiphy_2ph_v2_1_3_reg')
+    special = words('csiphy_2ph_v2_1_3_reg_m16t')
+    require(len(generic) == len(special) == 5*50*4, 'unexpected PHY table size')
+    active = words('csiphy_v2_1_3')[15]
+    require(active == 23, 'unexpected D-PHY lane count field')
+    differences = []
+    settle = []
+    for lane in range(5):
+        indices = range(lane*200, lane*200 + active*4, 4)
+        require(all(generic[j] == special[j] and generic[j] < 0x2000 and
+                    not generic[j] % 4 for j in indices), 'PHY register layout')
+        differences.append(sum(generic[j:j+4] != special[j:j+4] for j in indices))
+        settle.extend(hex(generic[j]) for j in indices if generic[j+3] == 2)
+    require(differences == [4,3,4,4,4] and len(settle) == 5, 'PHY parameter changes')
     result = {}
     for label, a, b in [('csid_'+suffix, 'cam_ife_csid_lite_680_'+suffix+'_reg_info',
                          'cam_ife_csid_lite_780_'+suffix+'_reg_info')
@@ -67,7 +102,11 @@ def compare(module, dts):
     require(rdi[:6] == (0xec,0xf0,0xf4,0xf8,0x500,0x504), 'RDI0 layout')
     require(wm[30:37] == tuple(range(0x1400,0x141c,4)), 'WM0 layout')
     require(wm[62] == 0x1500 and wm[94] == 0x1600, 'WM stride')
-    return dict(module_sha256=MODULE_SHA, comparison=result, iommu_specifiers=[
+    return dict(module_sha256=MODULE_SHA, comparison=result,
+        ife_stream_family=dict(base='0x800', mask=hex(mask), members=len(sids),
+                               iova_start='0x100000', iova_end_exclusive='0xfff00000'),
+        phy_compatible=phy, phy_lane_differences=differences,
+        phy_settle_offsets=settle, iommu_specifiers=[
         dict(sid=hex(sid), mask=hex(mask)) for sid, mask in zip(values[1::3],values[2::3])],
         csiphy1='0xace6000', shared_base='0xacc6000', csid_rx_cfg0=hex(rx[4]),
         csid_rdi0_cfg0=hex(rdi[4]), vfe_wm0_cfg=hex(wm[30]), vfe_wm0_addr=hex(wm[31]),

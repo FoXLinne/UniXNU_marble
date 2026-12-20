@@ -117,3 +117,50 @@ clang++ -std=c++17 -O2 -fsanitize=address,undefined -I "$QCAM/include" \
   package/tests/marble_macro_frame.cpp "$OUT/isp.o" -o "$OUT/isp-host"
 "$OUT/isp-host"
 ```
+
+## PHY selection and clock readback
+
+The stock driver selects the D-PHY table by the receiver node's compatible
+string. In the pinned module, the checks in cam_csiphy_parse_dt_info are
+at .text offsets 0x1237a4 and 0x1238dc. Both variants have 23 active entries
+per lane block. The numbers of differing entries are 4, 3, 4, 4 and 4.
+The macro and ultrawide use generic v2.1.3 on PHY1 and PHY0. The main
+and front sensors use v2.1.3-m16t on PHY2 and PHY3.
+
+The [CamX schema](https://github.com/bjzhou/CamxChi/blob/9f17f1b568626b393e785b369c5dc94543774d7a/chi-cdk/api/sensor/camxsensordriver.xsd)
+identifies the output clock and settle field. The GC02M1 stock mode reports
+67.2 MHz, lane assignment 0, one D-PHY lane and settleTimeNs 24.
+Using the [CamX rate calculation](https://github.com/bjzhou/CamxChi/blob/9f17f1b568626b393e785b369c5dc94543774d7a/camx/src/core/camximagesensordata.cpp#L2680-L2712)
+gives 672 Mbit/s before any override. The settle field requires conversion
+by the target driver. It is unsafe to use 24 as a raw register value.
+
+The optional standby probe snapshots CAMCC only after checking MCLK0
+and the powered domain. The last 19 words of marble_camera_power contain a
+version marker, PLL0 mode, opmode, L, alpha, user control, seven branches,
+four source configurations, domain status and the repeated mode word.
+A changed mode or lost power invalidates the sample. The probe makes no
+receiver writes. Inspect the snapshot and paired CPU readings with
+
+```sh
+python3 scripts/tests/check_marble_receiver_readback.py
+python3 scripts/marble_receiver_readback.py "$RUN"
+```
+
+The eight IFE/SFE stream specifiers cover one masked SID family
+(0x800 with mask 0x460). Eight separate matching entries would overlap.
+The board allocator test rejects an existing owner of any family member.
+It models a separate audio stream and checks that planning issues zero
+writes. The IOVA pool in the DTS is [0x100000, 0xfff00000). This does
+not allocate an IOVA, prove ownership or establish a live DMA mapping.
+
+```sh
+clang -std=c11 -O2 -fsanitize=address,undefined package/MarbleAppsSmmu.c \
+  package/tests/marble_camera_streams.c -o "$OUT/streams"
+"$OUT/streams"
+```
+
+system43 read PLL0 MODE 0x100, OPMODE 0, L 0, ALPHA 0 and USER_CTL 1
+with the sensor in verified standby. All seven branches were stopped.
+All four source configuration words were zero. The clock tree needs
+explicit setup and ownership before receiving a frame. Reading the
+sensor is possible with MCLK0 sourced directly from the 19.2 MHz XO.

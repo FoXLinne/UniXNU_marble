@@ -9,6 +9,7 @@
 #include "MarbleMacroId.h"
 #if MARBLE_GC02M1_STANDBY
 #include "MarbleMacroStandby.h"
+#include "MarbleReceiverSurvey.h"
 #include "MarbleGC02M1Init.inc"
 #endif
 #include "GeniI2c.h"
@@ -197,7 +198,8 @@ void cameraMacroId(volatile uint32_t *pinsBase) {
             if(success && PE_parse_boot_argn("marble-camera-id-probe",&requested,sizeof(requested)) &&
                requested==2) {
                 // A failed transaction always goes through the same power-down.
-                MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8);
+                if (MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8))
+                    MarbleReceiverSurvey::snapshot(log+13,[&](unsigned r){return cio.read(r);});
             }
 #endif
         };

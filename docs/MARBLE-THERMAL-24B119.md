@@ -34,6 +34,7 @@ can differ. A successful write readback does not guarantee residency.
 | system40 | 74.2 / 80.9 / 82.1 | 58.0 | 28.5–31.1 |
 | system41 | 76.1 / 79.7 / 78.5 | 58.4 | 29.7–32.5 |
 | system42 | 73.4 / 78.5 / 82.8 | 59.6 | 30.8–33.0 |
+| system43 | 75.7 / 81.3 / 79.7 | 59.6 | 30.3–32.7 |
 
 All three CPU domains reached the highest selected normal operating
 points (1804.8, 2496 and 2918.4 MHz). system41 registered no performance
@@ -43,3 +44,26 @@ A residency trace under controlled background work is needed to explain
 that difference. Neither run establishes a cooling benefit from software
 limits. A valid comparison requires equal initial temperature, charge
 state, screen brightness, cooling and workload.
+
+## Paired EPSS samples
+
+system43 reads PERF_STATE before and after DOMAIN_STATE in the existing
+thermal worker. Both PERF_STATE reads must match the cached row. Missing
+or zero frequencies are discarded. The counters separate panel-on and
+panel-off samples. They measure sampling frequency, not residency time.
+Changes between reads can still be missed.
+
+| Domain | Screen | Valid | Below / equal / above request | Floor requests | Above floor during floor request | Lowest floor readback |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Prime | On | 107 | 1 / 30 / 76 | 52 | 52 | 2592 MHz |
+| Prime | Off | 52 | 0 / 14 / 38 | 25 | 11 | 787.2 MHz |
+| Performance | Off | 52 | 0 / 52 / 0 | 14 | 0 | 633.6 MHz |
+| Efficiency | Off | 52 | 9 / 43 / 0 | 6 | 0 | 288 MHz |
+
+The prime domain did reach its requested minimum after the display went
+off. The higher samples may include background work or a separate vote.
+This measurement cannot distinguish those causes. The efficiency-domain
+300 MHz source-zero LUT entry also has a different representation from
+the 19.2 MHz domain-state units. Do not classify 288 MHz as proof of a
+thermal limit. The initial 27 invalid performance-domain samples during
+boot were excluded.

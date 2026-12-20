@@ -60,6 +60,8 @@ def decode(raw, profile):
         raise ValueError('multiple revisions')
     init = words(get(s[113], 'initSettings', 28))
     _, _, count, ref = words(get(s[60], 'resolutionInfo', 16))
+    lane_ref, = [k for k, (name, _) in records.items() if name == 'laneAssign']
+    lane_assign, = struct.unpack('<H', get(lane_ref, 'laneAssign', 2))
     modes = []
     for m in struct.iter_unpack('<67I', get(ref, 'resolutionData', count*268)):
         streams = []
@@ -70,7 +72,13 @@ def decode(raw, profile):
         if (not streams or streams[0]['data_type'] != 0x2b or streams[0]['bits'] != 10
                 or not 0 < fps <= 500 or m[21] not in (1,3,4) or m[25] not in (0,1)):
             raise ValueError('unexpected marble mode')
+        # CamX resolutionData. The vendor settle field still needs the
+        # target CSIPHY conversion. Do not write it as a timer count.
+        if not m[14] or not m[24]:
+            raise ValueError('invalid PHY timing')
         modes.append(dict(streams=streams, fps=round(fps, 3), lanes=m[21],
+                          lane_assign=lane_assign, output_pixel_clock_hz=m[14],
+                          settle_time_ns=m[24],
                           phy='C-PHY' if m[25] else 'D-PHY', line_length=m[10],
                           frame_length=m[11], settings=sequence(m[28], m[29])))
     return dict(sensor=sensor, sha256=profile['sha256'], init=sequence(init[1], init[2]),

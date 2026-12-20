@@ -32,6 +32,10 @@ for p, (chip, count, init, width, height, lanes, phy) in zip(profiles, expected)
     for key, value in [('start', 0x90 if chip == 0x2e0 else 1), ('stop', 0)]:
         gate = 0x3e if chip == 0x2e0 else 0x100
         assert [(o['op'], o['values']) for o in row[key] if o['address'] == gate] == [(0, (value,))]
+    if chip == 0x2e0:
+        m = row['modes'][0]
+        assert (m['lane_assign'], m['output_pixel_clock_hz'], m['settle_time_ns']) == (0, 67200000, 24)
+        assert m['output_pixel_clock_hz'] * primary['bits'] // m['lanes'] == 672000000
     if chip == 0x3109:
         assert [len(o['values']) for o in row['init'] if o['op'] == 1] == [1398]
         assert row['stop'][-1]['op'] == 4 and row['stop'][-1]['delay_us'] == 50000

@@ -121,8 +121,8 @@ static unsigned activeStateForDomain(unsigned domain)
 
 static MarbleThermal::Lut thermalLut[3];
 static uint64_t thermalVote[3];
-extern "C" { volatile uint32_t marble_thermal_cpu[9]; }
-extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry)
+extern "C" { volatile uint32_t marble_thermal_cpu[9],marble_thermal_pairs[48]; }
+extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff)
 {
     if (d>=3 || !(configuredDomains&(1u<<d))) return;
     const auto &lut=thermalLut[d];
@@ -134,7 +134,14 @@ extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64
     marble_thermal_cpu[d]=lut.khz[row];
     const unsigned state=__atomic_load_n(&domainState[d],__ATOMIC_RELAXED);
     marble_thermal_cpu[3+d]=state<40?lut.khz[state]:0;
-    marble_thermal_cpu[6+d]=(frequencyRegisters[(d+1)*0x400+0x20/4]&255u)*19200u;
+    auto *regs=frequencyRegisters+(d+1)*0x400;
+    const unsigned before=regs[0x320/4];
+    const unsigned running=(regs[0x20/4]&255u)*19200u;
+    const unsigned after=regs[0x320/4];
+    marble_thermal_cpu[6+d]=running;
+    MarbleThermal::track(marble_thermal_pairs+(panelOff?24:0)+8*d,
+                         state<40?lut.khz[state]:0,running,
+                         before==state && after==state,state==floor);
 }
 
 static void voteForDomain(unsigned domain)
