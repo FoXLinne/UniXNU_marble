@@ -138,7 +138,7 @@ The optional standby probe snapshots CAMCC only after checking MCLK0
 and the powered domain. The last 19 words of marble_camera_power contain a
 version marker, PLL0 mode, opmode, L, alpha, user control, seven branches,
 four source configurations, domain status and the repeated mode word.
-A changed mode or lost power invalidates the sample. The probe makes no
+A changed mode or lost power invalidates the sample. The mode 2 survey makes no
 receiver writes. Inspect the snapshot and paired CPU readings with
 
 ```sh
@@ -181,10 +181,54 @@ lock, output gating and restoration. The host test injects a lost write
 at each of the 34 write positions and checks retry after a failed restore.
 The hardware calibration status is read-only and may legitimately change.
 The simulator cannot establish clock ownership or voltage on the device.
-No device code instantiates this helper.
+Device probes 3 and 4 below use this helper when their guards pass.
 
 ```sh
 clang++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
   package/tests/marble_receiver_pll.cpp -o "$OUT/pll"
 "$OUT/pll"
 ```
+
+## Receiver supply and calibration
+
+Build the existing standby variant with MARBLE_CAMERA_RECEIVER=1 to include
+the receiver probe and a shared TCS0 lock for the WCN, touch and camera
+drivers. Mode 3 reads MXC and MMCX twice in alternating order. It permits a
+PLL0 trial only on adequate existing requests. On system44 both pairs
+were 0 and 1, which map to virtual levels 0 and 64. TCS0 reported command
+status 0x10101 four times. The trial stopped at stage 7 with no PLL writes.
+
+Mode 4 permits one additional operation on DRV 0x20700. If the repeat
+readings match system44, the clock tree is idle and a third MXC read is
+zero, it requests MXC index 2 (virtual level 192). The code verifies
+both requests again before PLL calibration. On exit it disables the PLL,
+restores its configuration, checks for ownership changes and releases
+only its own MXC request. A failed PLL restore prevents a voltage drop.
+The observer treats a nonzero sensor cleanup mask as a recovery event.
+There are no writes to the MMCX or PHY supplies in this trial.
+
+The [Sheng power sequence](https://github.com/UniXNU/QcomCamera/blob/e84684dd850a3c9e4bd5dd3c1ed680af861c92af/src/QcomCamHw.c#L163-L229)
+also resolves the board's ARC levels from CMD DB. Its SM8550 regulators,
+index table and interconnect votes differ from Marble's.
+
+```sh
+clang -std=c11 -fsanitize=undefined -c package/QcomRpmh.c -o "$OUT/rpmh.o"
+for test in camera_arc receiver_clocks receiver_pll; do
+  clang++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    "package/tests/marble_$test.cpp" "$OUT/rpmh.o" -o "$OUT/$test" && "$OUT/$test"
+done
+python3 scripts/tests/check_marble_camera_arc_result.py
+python3 scripts/marble_camera_arc_result.py "$RUN"
+```
+
+MarbleReceiverClocks.h is currently a host model. It exercises four
+400 MHz root clocks, seven branches, timeout paths and 46 individual
+write faults. It assumes all shared consumers have already been excluded.
+Do not enable it based solely on a successful PLL test.
+
+The system45 device trial reached stage 10. The observed MXC/MMCX indices
+were 0/1, then 2/1, then 0/1. Both write status words were 0x10101.
+PLL0 reported MODE 0xe0000005, OPMODE 1, L 0x4444003e, ALPHA 0x8000
+and USER_CTL 0x8407. After restore MODE was 0x100 and OPMODE was zero.
+All four root commands were 0x80000000 before the trial. The GC02M1
+cleanup mask was zero. This verifies the parent PLL without a stream.

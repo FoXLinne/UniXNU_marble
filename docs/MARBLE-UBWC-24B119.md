@@ -1,11 +1,9 @@
 # Marble UBWC decision
 
-The sheng backend is tied to SM8550 DPU9 and MDSS UBWC 4.0 registers. Its
-`0x58`, `0x144`, `0x150` and `0x154` programming, HBB encoding and companion
-surface layout cannot be copied to marble's SM7475 display path. No verified
-marble decoder version, highest-bank-bit contract or companion metadata layout
-is present in the current device tree, so enabling it would risk a blank panel
-or a permanent CTL flush stall.
+The stock Marble display module confirms the same four MDSS offsets as
+[Sheng](https://github.com/UniXNU/UniXNU-sheng/blob/358df514adf25918951b6391954964776d215315/package/ShengDpu9Backend.cpp#L82-L103).
+The decoder-dependent control value needs a Marble readback. An unverified
+surface could stall a CTL flush or blank the panel.
 
 `package/MarbleUbwcPolicy.h` adds the safe part of the sheng approach. A future
 backend must prove the decoder version and HBB at runtime, validate every
@@ -18,9 +16,23 @@ is therefore unclaimed. Current scanout uses linear surfaces.
 
 The full marble Android DTS declares UBWC mode 4, SDE version 0x400,
 static 1 and swizzle 6. The highest-bank-bit property is a vector
-of four cells (8, 3, 7, 2). It does not establish a single runtime HBB
-value for this board. None of these properties proves the format and
-layout of a specific GPU allocation.
+of two DDR type and bank code pairs (8, 3) and (7, 2). Both the full and
+repository DTS specify DDR type 8. The stock msm_drm.ko sde_top_parse_dt
+(.text 0xdf27c–0xdf33c) walks 8-byte pairs and stores the matching code
+at catalog offset 0x970. The code is 3, equivalent to HBB 16 in Sheng.
+
+At .text 0xf19e4 sde_hw_reset_ubwc reads MDSS+0x58. For decoder high
+halves 0x4000 and 0x4003 the stock path combines swizzle 6, spread 1,
+code 3 and macrotile 1 as 0x103e at 0x144. With the DTS 4.0 format
+the respective CTRL_2 values at 0x150 are 2 and 3. Prediction at 0x154
+is 1. Sheng deliberately uses 2 for both. These are conditional offline
+results. The actual decoder, producer and GPU allocation remain unverified.
+
+```sh
+dump.erofs --cat --path=/lib/modules/msm_drm.ko "$VENDOR_DLKM" > "$OUT/msm_drm.ko"
+python3 scripts/marble_ubwc_profile.py "$OUT/msm_drm.ko" "$DTS" firmware/inputs/marble_live.dts
+python3 scripts/tests/check_marble_ubwc_profile.py
+```
 
 The reference is [ubwcCovers in the Sheng SoC feed](https://github.com/UniXNU/UniXNU-sm8550-common/blob/507be685956d29a7e0f256f44547b732618c5375/kits/Sm8550Platform/dpu/Sm8550Dpu9Planes.h#L268-L274).
 The host test models 1080×2400 visible pixels, a 4352-byte pixel pitch,

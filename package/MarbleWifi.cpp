@@ -263,6 +263,18 @@ IOLock *wcnLock() {
     return __atomic_load_n(&wcnPowerLock,__ATOMIC_ACQUIRE);
 }
 }
+#if MARBLE_CAMERA_RECEIVER
+extern "C" bool marble_tcs0_acquire() {
+    IOLock *gate=__atomic_load_n(&wcnPowerLock,__ATOMIC_ACQUIRE);
+    if(!gate)gate=wcnLock();
+    if(!gate)return false;
+    IOLockLock(gate);
+    return true;
+}
+extern "C" void marble_tcs0_release() {
+    IOLockUnlock(__atomic_load_n(&wcnPowerLock,__ATOMIC_ACQUIRE));
+}
+#endif
 extern "C" int marble_wcn_power_get(unsigned radio) {
     if(radio>MARBLE_WCN_BLUETOOTH)return EINVAL;
     IOLock *gate=__atomic_load_n(&wcnPowerLock,__ATOMIC_ACQUIRE);

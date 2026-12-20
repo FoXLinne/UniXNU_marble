@@ -17,6 +17,13 @@
 #include <pexpert/pexpert.h>
 #include <kern/thread.h>
 #include "QcomRpmh.h"
+#if MARBLE_CAMERA_RECEIVER
+#include "MarbleCameraArc.h"
+#include "MarbleTcs0.h"
+#include "MarbleReceiverPll.h"
+extern "C" {volatile uint32_t marble_receiver_probe[64];}
+static QcomRpmhResource receiverArc[2];
+#endif
 extern "C" {volatile uint32_t marble_camera_power[64],marble_camera_resources[24];}
 namespace {
 struct CameraWindow {
@@ -57,6 +64,10 @@ void cameraParents() {
     for (unsigned i=0;i<8;++i) {
         QcomRpmhResource res={};
         if (!qcom_cmd_db_find(copy,0x20000,names[i],&res)) {
+#if MARBLE_CAMERA_RECEIVER
+            if(i==4)receiverArc[0]=res;
+            if(i==2)receiverArc[1]=res;
+#endif
             marble_camera_resources[8+i]=res.address;
             marble_camera_resources[16+i]=res.level_count;
         }
@@ -145,6 +156,9 @@ struct CameraClockIo {
     uint32_t read(unsigned r){return cc[r/4];} void write(unsigned r,uint32_t v){cc[r/4]=v;__asm__ volatile("dsb sy":::"memory");}
     uint32_t mclkPin(){return pins.config(100);} void setMclkPin(uint32_t v){pins.config(100,v);} void delayUs(unsigned us){IODelay(us);}
 };
+#if MARBLE_CAMERA_RECEIVER
+#include "MarbleReceiverProbe.inc"
+#endif
 void cameraMacroId(volatile uint32_t *pinsBase) {
     // Separate stage, cleanup and ACK data from the chip ID itself.
     auto *log=marble_camera_power+32;
@@ -196,10 +210,14 @@ void cameraMacroId(volatile uint32_t *pinsBase) {
 #if MARBLE_GC02M1_STANDBY
             unsigned requested=0;
             if(success && PE_parse_boot_argn("marble-camera-id-probe",&requested,sizeof(requested)) &&
-               requested==2) {
+               requested>=2) {
                 // A failed transaction always goes through the same power-down.
-                if (MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8))
+                if (MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8)) {
                     MarbleReceiverSurvey::snapshot(log+13,[&](unsigned r){return cio.read(r);});
+#if MARBLE_CAMERA_RECEIVER
+                    if(requested>=3 && !cameraReceiverTrial(cio,requested==4))log[1]|=32;
+#endif
+                }
             }
 #endif
         };
@@ -255,7 +273,9 @@ void cameraPowerSurvey(const volatile uint32_t *pins,const volatile uint32_t *gc
      * A system candidate must therefore boot without doing I2C at startup.
      */
     unsigned probe=0;
-#if MARBLE_GC02M1_STANDBY
+#if MARBLE_CAMERA_RECEIVER
+    constexpr unsigned maxProbe=4;
+#elif MARBLE_GC02M1_STANDBY
     constexpr unsigned maxProbe=2;
 #else
     constexpr unsigned maxProbe=1;
