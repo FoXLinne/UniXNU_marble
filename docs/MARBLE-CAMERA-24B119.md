@@ -3,6 +3,11 @@
 The iOS 27 boot driver publishes a read-only route inventory and samples
 the MCLK and RESET pin state. It does not enable camera rails, issue CCI
 transactions or start DMA. The camera is still unavailable for capture.
+The optional power/CCI ID probe is deferred until after XNU owns the system.
+Normal candidates may keep `rootstage-runtime-usb=3` for the read-only survey,
+but must omit `marble-camera-id-probe=1` during firmware handoff. The explicit
+flag is reserved for a controlled system-state diagnostic because the probe
+changes PMIC, GPIO and MCLK state and can otherwise prevent handoff.
 The integrated system32d build returned four routes and a valid TLMM mapping.
 The IDs below come from the stock module files. None was read from a live chip.
 
@@ -18,6 +23,8 @@ against the live DTS and its recorded digest. It retains wire widths, delays,
 stream controls and non-scalar operations. The GC02M1 host transaction tests
 use the 201 register pairs from the local vendor module. The power and sensor
 templates are host-tested only. They are not connected to the boot driver.
+`marble-camera-id-probe=1` enables the existing diagnostic sequence after the
+read-only survey has passed. It is not a capture path.
 
 ## Reproduce offline
 
