@@ -4,6 +4,7 @@ extern "C" void marble_boot_milestone(unsigned);
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <kern/cpu_number.h>
+#include "MarbleFlashlight.h"
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -265,6 +266,8 @@ void native_resident_configure(uint64_t address)
 extern "C" __attribute__((used)) void native_resident_panic_return(void)
 {
 #ifdef MARBLE_IOS27
+
+  native_marble_flashlight_quiesce();
   // The firmware USB CPU owns its controller and watchdog independently.
   // Retain that owner and the kernel mappings when a userspace or kernel
   // panic reaches this entry. Host memory reads and reboot-bootloader remain

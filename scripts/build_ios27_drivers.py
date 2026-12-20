@@ -833,7 +833,23 @@ BOUND_CLASSES = {
         'alias_prefix': 'unclassified'},
     'AppleUSBXDCI': {
         'bundle': 'com.apple.driver.AppleUSBXDCI',
-        'base': 'IOService', 'header': 'OriginalUsbXdciABI.h'},
+        'base': 'IOService', 'header': 'OriginalUsbXdciABI.h',
+        # Qualified forwards in UsbXdciMethods.inc must import the original
+        # controller implementation, including slots inherited from IOService.
+        'overrides': [
+            'bool init(OSDictionary * = nullptr) override;',
+            'void free() override;',
+            'IOReturn setProperties(OSObject *) override;',
+            'bool start(IOService *) override;',
+            'void stop(IOService *) override;',
+            'bool terminate(IOOptionBits = 0) override;',
+            'IOWorkLoop *getWorkLoop() const override;',
+            'IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *) override;',
+            'IOReturn setPowerState(unsigned long, IOService *) override;',
+            'unsigned long maxCapabilityForDomainState(IOPMPowerFlags) override;',
+            'unsigned long initialPowerStateForDomainState(IOPMPowerFlags) override;',
+            'IOReturn powerStateWillChangeTo(IOPMPowerFlags, unsigned long, IOService *) override;',
+            'IOReturn powerStateDidChangeTo(IOPMPowerFlags, unsigned long, IOService *) override;']},
     'IOAcceleratorES': {
         'bundle': 'com.apple.iokit.IOGPUFamily',
         'base': 'IOService', 'header': 'OriginalAcceleratorABI.h'},
@@ -1168,6 +1184,11 @@ def compile_source(record, source, obj, extra_include=None, warn_error=True,
     # Keep RELEASE configuration while emitting inspectable Mach-O objects.
     command += ['-fno-lto', '-DMARBLE_IOS18=1', '-DMARBLE_IOS18_GPU=1',
                 '-DMARBLE_IOS27=1', '-DMARBLE_IOS27_GPU=1']
+    if os.environ.get('MARBLE_ALS_BRIDGE') == '1':
+        require(os.environ.get('MARBLE_ALS_PROBE') != '1', 'Choose either the light bridge or the diagnostic streams')
+        command.append('-DMARBLE_ALS_BRIDGE=1')
+    if os.environ.get('MARBLE_ALS_PROBE') == '1':
+        command.append('-DMARBLE_ALS_PROBE=1')
     command += ['-Wall', '-Wextra', '-Wno-unused-parameter',
                 '-Wno-incompatible-sysroot', '-Wno-c99-designator',
                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
@@ -1451,13 +1472,14 @@ BOOT_SOURCES = [
     'MarbleSystemOS.c', 'MarbleMetal.c', 'MarbleUiPolicy.c', 'MarbleSetupPolicy.c',
     'MarbleAppPublication.c', 'RootWatchdogPolicy.c', 'MarbleDisplay.cpp', 'MarbleSurfaceClock.c',
     'MarbleScanout.cpp', 'MarbleNativePanel.cpp', 'MarblePanel.cpp',
-    'MarbleBacklight.cpp', 'MarbleButtons.cpp', 'MarbleTouch.cpp',
+    'MarbleBacklight.cpp', 'MarbleButtons.cpp', 'MarbleFlashlight.cpp', 'MarbleCamera.cpp', 'MarbleTouch.cpp',
     'MarbleHid18.cpp', 'NativeHomeInput.cpp', 'NativeResident.cpp',
     'RuntimeUsb.cpp', 'MarbleUsb.cpp',
     'KeyStoreEvents.cpp', 'MarbleBattery.cpp', 'MarbleBatteryProbe.cpp',
     'MarbleCharging.cpp', 'MarbleAdsp.cpp', 'MarbleAudio.cpp',
     'MarbleHaptics.cpp', 'MarbleHapticsRuntime.cpp',
-    'MarbleRuntime18.cpp',
+    'MarbleRuntime18.cpp', 'MarbleCodecDevice.cpp', 'MarbleModem.cpp',
+    'MarbleAppsSmmu.c', 'MarbleIpaFirmware.c',
     'MarbleQrtr.c', 'MarbleSsc.c', 'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomQrtr.c',
     'QcomRpmh.c', 'QcomSmem.c', 'QcomSmp2p.c', 'GeniI2c.c', 'MarbleBattmgr.c',
     'MarbleWifi.cpp', 'MarbleWifiNet.cpp', 'MarbleWifiRuntime.cpp',
@@ -1532,7 +1554,8 @@ FAMILY_VTABLE_AUDIT = {
         'MarbleUsb': [('appleusbxdci', '__ZTV12QcomDwc3Xdci')],
         'NativeAES': [('ioaesaccelerator', '__ZTV9NativeAES')],
         'NativeHomeInput': [('iohiddevice', '__ZTV15NativeHomeInput'),
-                            ('iohiddevice', '__ZTV22NativeMarbleTouchInput')],
+                            ('iohiddevice', '__ZTV22NativeMarbleTouchInput'),
+                            ('iohiddevice', '__ZTV17MarbleSensorInput')],
         'NativeLegacyDisplay': [('iomobileframebufferlegacy',
                                  '__ZTV19NativeLegacyDisplay')]},
     'marble-gpu': {
@@ -1652,7 +1675,8 @@ def board_firmware(family, out):
         for name, filename, expected in [
             ('gmu', 'gmu_gen70000.bin', 'b2d3f0e2a98fd6259ab9ffef16df63265542e6cc9a970d53d476e823d432042a'),
             ('sqe', 'a730_sqe.fw', 'e67d1829f57fc8326d806234b932dc3b78e28a9940df34c70752f17d5f38b7aa'),
-            ('zap', 'a730_zap.mbn', 'f03e732d07046c01250998d7f1ee2a2fae3e3ae28872320cdd38334e60e9a10e')]:
+            # Local marble ZAP, verified against the original iOS 18 build and HANDOFF.md.
+            ('zap', 'a730_zap.mbn', '7241962951911a8adf865334793bff2fdf6f1653827da8d78e8d0744cb939de7')]:
             path = root / filename
             require(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == expected,
                     f'Marble GPU firmware identity differs: {path}')
@@ -1777,6 +1801,17 @@ def stage_hid(include):
         destination.mkdir(parents=True, exist_ok=True)
         for header in source.glob('*.h'):
             shutil.copyfile(header, destination / header.name)
+    hidevent = include / 'IOKit/hidevent'
+    hidevent.mkdir(parents=True, exist_ok=True)
+    service_header = reference / 'IOHIDFamily/IOHIDEventService.h'
+    if service_header.exists():
+        shutil.copyfile(service_header, hidevent / 'IOHIDEventService.h')
+    # 24B119's pinned IOHIDFamily source omits this private SDK header. Keep
+    # the small ABI declaration next to the project sources so kernel clients
+    # can construct standard events without importing a host SDK definition.
+    local = Path(__file__).resolve().parents[1] / 'package/IOKit/hid/IOHIDEventTypes.h'
+    if local.exists():
+        shutil.copyfile(local, include / 'IOKit/hid/IOHIDEventTypes.h')
 
 
 def qualify_source_class(obj, classname, bundle, collection):
@@ -2010,7 +2045,7 @@ def resolve_object_bindings(obj, derived_all, collection):
 
 
 def build_family(family, tree, kernelcache, out_root, collection=None,
-                 strict=True):
+                 strict=True, shared_abi=None):
     """Compile, bind and archive one driver family.
 
     Fails (report + no archive) on a pending bound-class ABI, a missing
@@ -2031,7 +2066,7 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
     collection = collection or Collection(kernelcache)
 
     # 1. Derive bound-class ABI; a pending class blocks the family.
-    _, derived_all = derive_abi(kernelcache)
+    _, derived_all = shared_abi if shared_abi is not None else derive_abi(kernelcache)
     pending_abi = [c for c, i in derived_all.items()
                    if not (isinstance(i, tuple) and isinstance(i[1], dict))]
     # derive_abi only keeps derived classes in derived_all; re-derive the
@@ -2049,36 +2084,41 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
     generated = out / 'generated'
     generated_sources = []
     audio_slots = None
-    cellular = family == 'marble-boot' and os.environ.get('MARBLE_CELLULAR') == '1'
     if family == 'marble-boot':
         subprocess.run(
             [sys.executable, str(ROOT / 'ios27/sources/QcaBluetooth/tools/prepare-linux.py')],
             check=True)
         stage_hid(include)
-    if cellular:
         import build_ios27_ioaudio as audio
-        from prepare_marble_voice import header
-        from marble_xigua import prepare_bridge, qcom_source
+        from marble_xigua import prepare_bridge
         generated.mkdir(parents=True, exist_ok=True)
-        qcom = qcom_source()
-        if not os.environ.get('MARBLE_VOICE_DIR'):
-            raise ValueError('Set MARBLE_VOICE_DIR to the local Forte pack directory')
-        voice = Path(os.environ['MARBLE_VOICE_DIR']).resolve()
-        header(voice / 'single.pack', generated / 'MarbleVoiceInputs.inc', voice)
-        generated_sources.append(prepare_bridge(qcom, generated))
+        from prepare_marble_voice import header
+        qcom = Path(os.environ.get('MARBLE_QCOM_BASEBAND') or
+                    Path(out_root)/'port13/marble-v98-source-only/work/upstream/QcomBaseband')
+        require((qcom/'baseband/QcomBaseband.h').is_file(), 'Set MARBLE_QCOM_BASEBAND to the QcomBaseband checkout')
+        voice = Path(os.environ.get('MARBLE_VOICE_DIR') or Path(out_root)/'voice')
+        header(voice/'single.pack', generated/'MarbleVoiceInputs.inc', voice)
+        # Only a dedicated sensor build embeds the offline vendor archive.
+        sensor_data = b''
+        if os.environ.get('MARBLE_SENSOR_VENDOR') == '1':
+            from prepare_marble_sensor_registry import pack
+            sensor_data, _ = pack(Path(out_root)/'port20/vendor-config')
+            require(hashlib.sha256(sensor_data).hexdigest() ==
+                    '3215bde97f35160ec03e262447a924461eb81fbb369cf0f953f7cd1953d43a1b',
+                    'Unexpected marble sensor archive')
+        (generated/'MarbleVendorData.inc').write_text(
+            'static const uint8_t vendorBytes[]={' +
+            (','.join(map(str,sensor_data)) if sensor_data else '0') + '};\n')
         audio.prepare(generated)
         audio_slots = audio.stock(collection, derive_class)
+        generated_sources.append(prepare_bridge(qcom, generated))
     if family == 'marble-storage':
         try:
             generated_sources.append(stage_storage(tree, include, generated))
         except SystemExit as e:
             report['pending'].append({'stage': 'storage-base', 'evidence': str(e)})
     sources = []
-    board_sources = FAMILIES[family]
-    if cellular:
-        board_sources = [*board_sources, 'MarbleCodecDevice.cpp', 'MarbleModem.cpp',
-                         'MarbleAppsSmmu.c', 'MarbleIpaFirmware.c']
-    for name in board_sources:
+    for name in FAMILIES[family]:
         found = find_source(name, tree)
         if found is None:
             report['missing'].append(name)
@@ -2137,8 +2177,7 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
     extra_includes = [include, ROOT / 'package', ROOT / 'package/Protocol',
                       tree / 'build' / family, tree / 'kits/marble',
                       tree / 'kits/marble/audio', generated]
-    if cellular:
-        source_flags['MarbleRuntime18.cpp'] = ['-DMARBLE_CELLULAR=1']
+    if family == 'marble-boot':
         extra_includes += [qcom/'baseband', qcom/'ipa', tree/'kits/ArmSmmu4K', ROOT/'package/audio']
         source_flags.update({'MarbleAudio.cpp':['-DMARBLE_VOICE_INPUTS=1','-Oz'],
                              'MarbleModem.cpp':['-Oz'], 'MarbleCodecDevice.cpp':['-Oz'],
@@ -2310,7 +2349,8 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
 
 def build_all(tree, kernelcache, output=None):
     out = Path(output) if output else SCRATCH
-    return {f: build_family(f, tree, kernelcache, out)
+    abi = derive_abi(Path(kernelcache).resolve())
+    return {f: build_family(f, tree, kernelcache, out, shared_abi=abi)
             for f in ('marble-boot', 'marble-storage', 'marble-gpu')}
 
 

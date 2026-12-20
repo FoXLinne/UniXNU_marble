@@ -36,3 +36,50 @@ static inline double marbleAdjust(MarbleLightState *s,double time,double slider,
     if (marbleAbs(target-s->last)<0.04) s->reference=lux;
     return s->last;
 }
+
+// TCS3701 under OLED. A strong relative-light excursion may temporarily
+// raise the slider, but the panel itself contributes to the reading. Never
+// cascade increases, expose the signal as lux, or lower the user's baseline.
+typedef struct {
+    double base, last, holdUntil, since, applied, seen;
+    uint32_t sequence;
+    int initialized, boosted, direction;
+} MarbleRelativeLight;
+static inline double marbleRelativeAdjust(MarbleRelativeLight *s,double time,double slider,
+                                          uint32_t sequence,uint32_t signal) {
+    if (!sequence || sequence==s->sequence || signal>INT32_MAX || !(slider>=0 && slider<=1)) return -1;
+    s->sequence=sequence;s->seen=time;
+    if (!s->initialized) {
+        s->initialized=1;s->base=s->last=slider;
+    } else if (marbleAbs(slider-s->last)>0.035) {
+        // Yield to a manual adjustment, another system owner, or a failed write.
+        s->last=s->base=slider;s->boosted=s->direction=0;s->holdUntil=time+45;
+        return -1;
+    }
+    if (time<s->holdUntil) {s->direction=0;return -1;}
+    // Debug thresholds are in milli-units of the uncorrected second channel.
+    // system29 measured 628..815 under direct light and 84..163 after removal.
+    const int dir=s->boosted?(signal<300000?-1:0):(signal>500000?1:0);
+    if (dir!=s->direction) {s->direction=dir;s->since=time;return -1;}
+    if (!dir || time-s->since<1.4 || time-s->applied<1.4) return -1;
+    double target=s->base;
+    if (dir>0) {
+        if (slider>=0.80) return -1;
+        target=slider+0.12;
+        if (target>0.84) target=0.84;
+    }
+    s->boosted=dir>0;s->direction=0;s->last=target;s->applied=time;
+    return target;
+}
+
+// When updates stop, undo only an outstanding change we still own.
+static inline double marbleRelativeExpire(MarbleRelativeLight *s,double time,double slider) {
+    s->direction=0;
+    if (!s->boosted || time-s->seen<6 || !(slider>=0 && slider<=1)) return -1;
+    s->boosted=0;
+    if (marbleAbs(slider-s->last)>0.035) {
+        s->last=s->base=slider;s->holdUntil=time+45;return -1;
+    }
+    s->last=s->base;s->applied=time;
+    return s->base;
+}

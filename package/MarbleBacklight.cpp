@@ -14,6 +14,8 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
+#include <sys/proc.h>
+#include "MarbleFlashlight.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -241,10 +243,17 @@ public:
         auto *properties=OSDynamicCast(OSDictionary,object);
         if (!properties) return kIOReturnBadArgument;
 #if defined(MARBLE_IOS27)
+        if (auto *value=OSDynamicCast(OSNumber,properties->getObject("MarbleTorchStep"))) {
+            char process[32]={};
+            proc_selfname(process,sizeof(process));
+            if (strcmp(process,"SpringBoard")) return kIOReturnNotPermitted;
+            if (value->unsigned64BitValue()>4) return kIOReturnBadArgument;
+            return marble_torch_request(value->unsigned32BitValue())?kIOReturnIOError:kIOReturnSuccess;
+        }
         // Aggregate diagnostics only, never use acknowledgements to drive hardware.
         if (auto *ack=OSDynamicCast(OSNumber,properties->getObject("MarbleMotionAck26"))) {
             const unsigned v=ack->unsigned32BitValue(),idx=v>>24;
-            if (idx<6) marble_motion_panel[5+idx]=v&0xffffff;
+            if (idx<7) marble_motion_panel[5+idx]=v&0xffffff;
             return kIOReturnSuccess;
         }
 #endif
@@ -298,6 +307,22 @@ extern "C" void native_marble_backlight_start(void) {
 }
 
 #if defined(MARBLE_IOS27)
+extern "C" void marble_torch_publish(unsigned step) {
+    if (auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE))
+        p->setProperty("MarbleTorchActual",step,32);
+}
+#if MARBLE_ALS_BRIDGE
+extern "C" bool marble_light_publish(uint32_t seq,uint32_t now,uint32_t signal) {
+    auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE);
+    if (!p) return false;
+    const uint32_t sample[]={seq,now,signal};
+    auto *data=OSData::withBytes(sample,sizeof(sample));
+    if (!data) return false;
+    const bool ok=p->setProperty("MarbleRelativeLight",data);
+    data->release();
+    return ok;
+}
+#endif
 extern "C" void marble_motion_publish(const uint32_t *state,bool cover) {
     if (auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE)) p->motion(state,cover);
 }

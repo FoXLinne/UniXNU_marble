@@ -21,6 +21,8 @@ from capture_ios27 import symbols_for
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--candidate', required=True, type=Path)
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--sensor-stats', action='store_true',
+                    help='Record the Marble sensor policy, UI acknowledgements and panel state')
 parser.add_argument('--attach', action='store_true', help='Attach to the same candidate already running on RootStage')
 parser.add_argument('--poll-interval', type=int, default=2, choices=range(1,61), help='Seconds between USB status observations; local requests interrupt the wait')
 parser.add_argument('--context-process', action='append', default=[], help='Process name prefix for live thread capture')
@@ -357,6 +359,25 @@ try:
                     (args.output/f'{index:03}-{name}.bin').write_bytes(raw)
                     early[name]=raw.split(b'\0')[0].decode(errors='replace') if count>8 else hex(int.from_bytes(raw,'little'))
                 record(f'early-{index:03}.json',early)
+                if args.sensor_stats and state.get('phase') == 'kernel' and virtual and physical:
+                    sample = {'time': state['time'], 'index': index}
+                    for name, fmt in (('_marble_motion_stats', '24I'), ('_marble_motion_panel', '12I'),
+                                      ('_marble_backlight_stats', '8I'), ('_native_ssc_stats', '16i'),
+                                      ('_native_slpi_stats', '16i'), ('_native_ssc_samples', '28i'),
+                                      ('_native_battery_stats', '16i'), ('_native_charger_stats', '16i'),
+                                      ('_marble_camera_stats', '32I'), ('_marble_flashlight_stats', '32I'),
+                                      ('_native_als_probe', '72I')):
+                        if name not in kernel_symbols:
+                            continue
+                        address = kernel_symbols[name] - virtual + physical
+                        size = struct.calcsize('<' + fmt)
+                        channel.command(f'oem memory-read:{address:016x}:{size:08x}')
+                        raw = channel.read_back()
+                        if len(raw) == size:
+                            sample[name[1:]] = struct.unpack('<' + fmt, raw)
+                    with (args.output / 'system-sample.jsonl').open('a') as stream:
+                        print(json.dumps(sample), file=stream)
+
                 if early.get('_gPhysBase') not in (None, '0x0') and early.get('_cpu_ttep') not in (None,'0x0'):
                     from capture_ios18_resident import RetainedKernel
                     class LiveMemory(RetainedKernel):
