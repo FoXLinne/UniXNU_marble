@@ -72,6 +72,13 @@ int marble_ssc_encode_attr_request(MarbleSscSuid suid, uint16_t txn, uint8_t *ou
     return encode_client(txn, suid, 1, inner, sizeof inner, out, cap);
 }
 
+int marble_ssc_encode_light_stream(MarbleSscSuid suid, uint16_t txn, uint8_t *out, size_t cap) {
+    if (!suid.low && !suid.high) return -1;
+    // TCS3701 advertises 5 Hz as the lowest continuous rate on marble.
+    static const uint8_t rate[] = {0x0d, 0, 0, 0xa0, 0x40};
+    return encode_client(txn, suid, MARBLE_SSC_MSG_ENABLE_CONT, rate, sizeof rate, out, cap);
+}
+
 int marble_ssc_encode_enable(MarbleSscSuid suid, int on_change, uint16_t txn, uint8_t *out, size_t cap) {
     if (!suid.low && !suid.high) return -1;
     if (on_change) return encode_client(txn, suid, MARBLE_SSC_MSG_ENABLE_CHANGE, NULL, 0, out, cap);

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Feed framed QRTR and SSC fixtures through the real board callbacks on the host."""
+import os
 import struct
 import subprocess
 import tempfile
@@ -76,6 +77,27 @@ sample('short_vector', uid, 1025, field(10, struct.pack('<f', 2)))
 sample('bad_number', uid, 1025, field(10, struct.pack('<3f', 1, float('nan'), 3)))
 sample('empty_event', uid, 1025, bytes([16, 3]))
 sample('error_event', uid, 130, bytes([8, 1]))
+aux = suid(91, 95)
+aux_name = field(10, b'ambient_light_cal_strm')
+frames['aux_found'] = wire(1, report(lookup + event(768, aux_name + field(18, aux))))
+frames['aux_removed'] = wire(1, report(lookup + event(768, aux_name)))
+for name, rate in [('aux_attr', 5.0), ('aux_wrong_rate', 10.0)]:
+    sample(name, aux, 128, attribute(6, struct.pack('<Bf', 29, rate)) +
+           attribute(16, struct.pack('<BQ', 33, 0)))
+def light_fixture(name, signal, ticks, gain=256, count=16, accuracy=3):
+    values = [0, signal, gain, 20, 1370, 580, 600, 315] + [0] * 8
+    data = field(10, struct.pack(f'<{count}f', *values[:count]))
+    sample(name, aux, 1025, data + (bytes([16, accuracy]) if accuracy is not None else b''), ticks)
+light_fixture('aux_high', 628.45, 100)
+light_fixture('aux_repeat', 84.42, 100)
+light_fixture('aux_old', 84.42, 99)
+light_fixture('aux_nan', float('nan'), 101)
+light_fixture('aux_gain', 120, 102, gain=0)
+light_fixture('aux_short', 120, 103, count=8)
+light_fixture('aux_unknown', 120, 104, accuracy=None)
+light_fixture('aux_unreliable', 120, 105, accuracy=0)
+light_fixture('aux_negative', -1, 106)
+light_fixture('aux_low', 84.42, 107)
 pd_path=b'msm/slpi/sensor_pd'
 def pd_frame(kind,msg,tlvs,src=78,tx=1):
     return wire(1,struct.pack('<BHHH',kind,tx,msg,len(tlvs))+tlvs,port=3,src=src)
@@ -173,7 +195,12 @@ int marble_slpi_send(MarbleAdspChannel *c,const void *bytes,uint32_t len) {
         memcpy(&id, pb+23, 4);
         if (id == 513) {
             static const uint8_t rate[] = {0x22, 7, 0x12, 5, 13, 0, 0, 0x20, 0x41};
-            assert(size == 42 && !memcmp(pb+33, rate, sizeof rate));
+            const uint8_t *expected = rate;
+#if MARBLE_ALS_BRIDGE
+            static const uint8_t slow[] = {0x22, 7, 0x12, 5, 13, 0, 0, 0xa0, 0x40};
+            if (continuous == 2 || continuous == 3) expected = slow;
+#endif
+            assert(size == 42 && !memcmp(pb+33, expected, sizeof rate));
             ++continuous;
         } else if (id == 514) {
             assert(size == 35 && pb[33] == 0x22 && !pb[34]); ++onchange;
@@ -187,6 +214,8 @@ int marble_slpi_send(MarbleAdspChannel *c,const void *bytes,uint32_t len) {
 int main(void) {
 '''
 for name, data in frames.items():
+    if name.startswith('aux_') and os.getenv('MARBLE_ALS_BRIDGE') != '1':
+        continue
     source += f'    uint8_t {name}[] = {{{",".join(map(str, data))}}};\n'
 source += r'''
     uint32_t s[115];
@@ -206,7 +235,31 @@ source += r'''
     assert(queries == 6 && s[32] == 1 && s[33] == 0x12345678 && s[34] == 2 && s[35] == 1);
     assert(s[24] == 1 && s[23] == 1 && s[19] == 4);
     RX(gyro_found); RX(ambient_light_found); RX(proximity_found);
+#if MARBLE_ALS_BRIDGE
+    extern uint64_t marble_light_snapshot(void);
+    assert(queries == 13 && continuous == 2 && onchange == 2);
+    RX(aux_found); RX(aux_wrong_rate); RX(aux_high);
+    assert(queries == 14 && !marble_light_snapshot());
+    RX(aux_attr); RX(aux_attr); RX(aux_found);
+    assert(queries == 15 && continuous == 3 && onchange == 2);
+    RX(aux_high);
+    const uint64_t high = (UINT64_C(1)<<32) | 628450;
+    assert(marble_light_snapshot() == high);
+    RX(aux_repeat); RX(aux_old); RX(aux_nan); RX(aux_gain); RX(aux_short);
+    RX(aux_unknown); RX(aux_unreliable); RX(aux_negative);
+    assert(marble_light_snapshot() == high);
+    RX(aux_low);
+    assert(marble_light_snapshot() == ((UINT64_C(2)<<32) | 84420));
+    assert(marble_ssc_diagnostics(s) && !s[94] && !s[98]);
+    RX(aux_removed); RX(aux_high);
+    assert(!marble_light_snapshot());
+    RX(aux_found); RX(aux_attr); RX(aux_high);
+    assert(marble_light_snapshot() && queries == 17);
+    const unsigned extra = 5;
+#else
     assert(queries == 12 && continuous == 2 && onchange == 2);
+    const unsigned extra = 0;
+#endif
     assert(marble_ssc_diagnostics(s) && s[108] == 15 && s[109] == 1);
     audio.receive(NULL, accel_event, sizeof accel_event);
     RX(bad_near); RX(bad_class); RX(no_time); RX(short_vector); RX(bad_number); RX(empty_event); RX(error_event);
@@ -219,23 +272,27 @@ source += r'''
     RX(far_event); RX(near_event);
     assert(marble_ssc_diagnostics(s) && s[30] == 5 && s[103] == 2 && !s[105] && s[106] == 55);
     RX(gone);
+#if MARBLE_ALS_BRIDGE
+    assert(!marble_light_snapshot());
+    puts("PASS 5 Hz auxiliary ALS, malformed/stale samples, standard HID isolation, removal and reset");
+#endif
     assert(marble_ssc_diagnostics(s) && !s[108] && !s[83] && !s[104]);
     assert(marble_ssc_snapshot(s) && !s[28] && !s[29] && !s[32] && !s[48]);
-    RX(available); assert(queries == 16); RX(lookup); RX(accel_event);
+    RX(available); assert(queries == extra + 16); RX(lookup); RX(accel_event);
     assert(marble_ssc_diagnostics(s) && s[108] == 1 && s[30] == 6 && s[84] == 1250);
-    channel.state(link_ctx,0); assert(marble_ssc_snapshot(s) && !s[16] && !s[48] && queries == 18);
+    channel.state(link_ctx,0); assert(marble_ssc_snapshot(s) && !s[16] && !s[48] && queries == extra + 18);
     uint32_t reply,found,round;
     marble_ssc_probe(&reply,&found,&round);
-    assert(!reply && !found && !round && queries == 18);
+    assert(!reply && !found && !round && queries == extra + 18);
     channel.state(link_ctx,1); RX(hello); RX(available); RX(lookup);
-    assert(queries == 24);
+    assert(queries == extra + 24);
     marble_ssc_probe(&reply,&found,&round);
-    assert(!reply && !found && round == 1 && queries == 30);
+    assert(!reply && !found && round == 1 && queries == extra + 30);
     RX(registry_probe); RX(resampler_probe); RX(timer_probe);
     marble_ssc_probe(&reply,&found,&round);
-    assert(reply == 7 && found == 6 && round == 2 && queries == 34);
+    assert(reply == 7 && found == 6 && round == 2 && queries == extra + 34);
     for (unsigned i=0;i<40;++i) marble_ssc_probe(&reply,&found,&round);
-    assert(round == 30 && queries == 34+28*4);
+    assert(round == 30 && queries == extra + 34+28*4);
     for (unsigned i=1;i<=60;++i) {
         if (!(i%5)) { RX(confirmed); assert(resumes == i/5); }
         else RX(response);
@@ -263,7 +320,8 @@ with tempfile.TemporaryDirectory(prefix='ssc-link-') as tmp:
     src = Path(tmp) / 'probe.c'
     src.write_text(source)
     exe = src.with_suffix('')
-    subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+    flags = ['-DMARBLE_ALS_BRIDGE=1'] if os.getenv('MARBLE_ALS_BRIDGE') == '1' else []
+    subprocess.run(['xcrun', 'clang', *flags, '-std=c11', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', PKG, src,
                     PKG/'MarbleSsc.c', PKG/'MarbleQrtr.c', PKG/'QcomQrtr.c', '-o', exe], check=True)
     subprocess.run([exe], check=True)

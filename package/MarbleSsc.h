@@ -66,6 +66,7 @@ int marble_ssc_capabilities(const uint8_t *, size_t, uint32_t *, uint32_t *);
 int marble_ssc_decode_report(const MarbleSscQmi *, MarbleSscEventFn, void *);
 int marble_ssc_encode_lookup_mode(const char *, int, uint16_t, uint8_t *, size_t);
 int marble_ssc_encode_suid_lookup(const char *data_type, uint16_t txn, uint8_t *out, size_t cap);
+int marble_ssc_encode_light_stream(MarbleSscSuid suid, uint16_t txn, uint8_t *out, size_t cap);
 int marble_ssc_encode_enable(MarbleSscSuid suid, int on_change, uint16_t txn, uint8_t *out, size_t cap);
 int marble_ssc_encode_attr_request(MarbleSscSuid suid, uint16_t txn, uint8_t *out, size_t cap);
 int marble_ssc_parse_qmi(const uint8_t *packet, size_t length, MarbleSscQmi *out);

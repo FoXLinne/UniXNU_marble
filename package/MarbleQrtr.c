@@ -183,6 +183,84 @@ static void reset_sensor(unsigned i)
     if (native_ssc_samples[i * 7 + 3]) publish_sample(i, 0, 0, empty, 0);
 }
 
+#if MARBLE_ALS_PROBE || MARBLE_ALS_BRIDGE
+// Keep relative light separate from the standard HID lux report. The
+// bridge needs only the calibrated stream, never the ~47 Hz raw channel.
+#if MARBLE_ALS_BRIDGE
+enum {kAuxLights=1};
+static uint64_t lightTicks, lightSnapshot;
+uint64_t marble_light_snapshot(void) {
+    return __atomic_load_n(&lightSnapshot,__ATOMIC_ACQUIRE);
+}
+static void light_reset(void) {
+    lightTicks=0;
+    __atomic_store_n(&lightSnapshot,0,__ATOMIC_RELEASE);
+}
+static void light_capture(const MarbleSscStdEvent *ev, uint64_t ticks) {
+    // Stock 16-channel report. Require a reliable sample and valid gain,
+    // integration time and normalized C/R/G/B channels. data[1] includes
+    // the panel contribution, so it must not be exposed as absolute lux.
+    if (ticks<=lightTicks || ev->total_count!=16 || ev->count!=8 ||
+        !ev->has_accuracy || ev->accuracy!=3 || !ev->valid[1] ||
+        ev->value_milli[1]<0 || ev->value_milli[1]>INT32_MAX) return;
+    for (unsigned k=2;k<8;++k)
+        if (!ev->valid[k] || ev->value_milli[k]<(k<4?1:0)) return;
+    lightTicks=ticks;
+    uint32_t seq=(uint32_t)(marble_light_snapshot()>>32)+1;
+    if (!seq) seq=1;
+    __atomic_store_n(&lightSnapshot,((uint64_t)seq<<32)|(uint32_t)ev->value_milli[1],__ATOMIC_RELEASE);
+}
+#else
+enum {kAuxLights=2};
+#endif
+volatile uint32_t native_als_probe[3][24];
+static struct SensorQuery gLightAux[kAuxLights] = {
+    {.name="ambient_light_cal_strm"},
+#if MARBLE_ALS_PROBE
+    {.name="ambient_light_raw"},
+#endif
+};
+static void light_trace(unsigned index, const MarbleSscStdEvent *ev)
+{
+    volatile uint32_t *row = native_als_probe[index];
+    row[4] = ev->has_accuracy ? (uint32_t)ev->accuracy : UINT32_MAX;
+    row[5] = ev->total_count;
+    for (unsigned j=0; j<8; ++j) {
+        uint32_t bits = j<ev->count ? ev->raw_f32[j] : 0;
+        row[6+j] = bits;
+        // Unsigned IEEE-754 ordering applies only to nonnegative finite values.
+        if (bits < 0x7f800000u && bits > row[14+j]) row[14+j] = bits;
+    }
+    row[22] = MARBLE_SSC_MSG_STD_EVENT;
+    ++row[3];
+}
+static void light_query(void)
+{
+    if (!gCapture || native_ssc_stats[12] != 15) return;
+    for (unsigned i=0; i<kAuxLights; ++i) {
+        struct SensorQuery *q=&gLightAux[i];
+        volatile uint32_t *row=native_als_probe[i+1];
+        uint8_t packet[256];
+        int n;
+        if (!q->asked) {
+            n=marble_ssc_encode_suid_lookup(q->name,++gSscTxn,packet,sizeof packet);
+            if (n>0 && !ssc_send(packet,(size_t)n)) {q->asked=1; row[0]=1;}
+        } else if (!q->attr && (q->suid.low || q->suid.high)) {
+            n=marble_ssc_encode_attr_request(q->suid,++gSscTxn,packet,sizeof packet);
+            if (n>0 && !ssc_send(packet,(size_t)n)) {q->attr=1; row[0]=3;}
+        } else if (q->attr && !q->requested && q->stream) {
+#if MARBLE_ALS_BRIDGE
+            if (q->stream!=1 || q->rate!=5000) continue;
+            n=marble_ssc_encode_light_stream(q->suid,++gSscTxn,packet,sizeof packet);
+#else
+            n=marble_ssc_encode_enable(q->suid,q->stream==2,++gSscTxn,packet,sizeof packet);
+#endif
+            if (n>0 && !ssc_send(packet,(size_t)n)) {q->requested=1; row[0]=5;}
+        }
+    }
+}
+#endif
+
 static void clear_queries(void)
 {
     for (unsigned i = 0; i < kSensorCount; ++i) {
@@ -190,6 +268,14 @@ static void clear_queries(void)
         gSensors[i].asked = 0;
         gSensors[i].suid = (MarbleSscSuid){0, 0};
     }
+#if MARBLE_ALS_PROBE || MARBLE_ALS_BRIDGE
+#if MARBLE_ALS_BRIDGE
+    light_reset();
+#endif
+    for (unsigned i=0; i<kAuxLights; ++i) gLightAux[i]=(struct SensorQuery){.name=gLightAux[i].name};
+    for (unsigned i=0; i<3; ++i)
+        for (unsigned j=0; j<24; ++j) native_als_probe[i][j]=0;
+#endif
     if (gSscPublication)
         native_ssc_stats[11] = native_ssc_stats[12] = native_ssc_stats[13] = 0;
     gControlReply = gControlFound = gProbeRound = 0;
@@ -234,6 +320,9 @@ static void ssc_send_queries(void)
             sensor->requested = 1;
         }
     }
+#if MARBLE_ALS_PROBE || MARBLE_ALS_BRIDGE
+    light_query();
+#endif
 }
 
 // Called only by the GLINK owner, never from the snapshot thread. Alternate
@@ -259,9 +348,52 @@ static void ssc_event(void *ctx, MarbleSscSuid source, uint32_t id, uint64_t tic
 {
     (void)ctx;
     const MarbleSscSuid lookup = {MARBLE_SSC_SUID_LOOKUP_LOW, MARBLE_SSC_SUID_LOOKUP_HIGH};
+#if MARBLE_ALS_PROBE || MARBLE_ALS_BRIDGE
+    for (unsigned i=0; i<kAuxLights; ++i) {
+        struct SensorQuery *q=&gLightAux[i];
+        if (!q->attr || !same_suid(q->suid,source)) continue;
+        volatile uint32_t *row=native_als_probe[i+1];
+        row[22]=id;
+        if (id==MARBLE_SSC_MSG_ATTR_EVENT && length) {
+            if (marble_ssc_capabilities(data,length,&q->rate,&q->stream)) {++row[23];return;}
+            row[1]=q->stream; row[2]=q->rate;
+            if (!q->requested) row[0]=4;
+        } else if (q->requested && id==MARBLE_SSC_MSG_STD_EVENT && length && ticks) {
+            MarbleSscStdEvent ev;
+            if (!marble_ssc_decode_std_event(data,length,&ev) && ev.count) {
+                light_trace(i+1,&ev);
+#if MARBLE_ALS_BRIDGE
+                light_capture(&ev,ticks);
+#endif
+            }
+            else ++row[23];
+        } else if (id==130) ++row[23];
+        return;
+    }
+#endif
     if (id == MARBLE_SSC_MSG_SUID_EVENT && same_suid(source, lookup)) {
         MarbleSscSuidEvent event;
         if (marble_ssc_decode_suid_event(data, length, &event)) { native_ssc_stats[4]++; return; }
+#if MARBLE_ALS_PROBE || MARBLE_ALS_BRIDGE
+        for (unsigned i=0; i<kAuxLights; ++i) {
+            struct SensorQuery *q=&gLightAux[i];
+            if (strcmp(event.data_type,q->name)) continue;
+            MarbleSscSuid next=event.count ? event.suids[0] : (MarbleSscSuid){0,0};
+            for (unsigned j=0; j<kSensorCount; ++j)
+                if (same_suid(next,gSensors[j].suid)) next=(MarbleSscSuid){0,0};
+            for (unsigned j=0;j<kAuxLights;++j)
+                if (i!=j && same_suid(next,gLightAux[j].suid)) next=(MarbleSscSuid){0,0};
+            if (!same_suid(q->suid,next)) {
+#if MARBLE_ALS_BRIDGE
+                light_reset();
+#endif
+                *q=(struct SensorQuery){.name=q->name,.asked=1,.suid=next};
+                for (unsigned j=0;j<24;++j) native_als_probe[i+1][j]=0;
+            }
+            if (!q->attr) native_als_probe[i+1][0]=(next.low || next.high)?2:1;
+            return;
+        }
+#endif
         native_ssc_stats[3]++;
         for (unsigned i = 0; i < 3; ++i) {
             if (strcmp(event.data_type,gControls[i])) continue;
@@ -310,6 +442,14 @@ static void ssc_event(void *ctx, MarbleSscSuid source, uint32_t id, uint64_t tic
                 if (marble_ssc_decode_std_event(data, length, &event) || event.count < count) {
                     native_ssc_stats[4]++; return;
                 }
+#if MARBLE_ALS_PROBE || MARBLE_ALS_BRIDGE
+                if (i==2) {
+                    native_als_probe[0][0]=5;
+                    native_als_probe[0][1]=gSensors[i].stream;
+                    native_als_probe[0][2]=gSensors[i].rate;
+                    light_trace(0,&event);
+                }
+#endif
                 for (unsigned value = 0; value < count; ++value) {
                     int64_t v = event.value_milli[value];
                     if (!event.valid[value] || v > INT32_MAX || v < INT32_MIN || (i == 2 && v < 0)) {

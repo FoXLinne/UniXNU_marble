@@ -1184,6 +1184,11 @@ def compile_source(record, source, obj, extra_include=None, warn_error=True,
     # Keep RELEASE configuration while emitting inspectable Mach-O objects.
     command += ['-fno-lto', '-DMARBLE_IOS18=1', '-DMARBLE_IOS18_GPU=1',
                 '-DMARBLE_IOS27=1', '-DMARBLE_IOS27_GPU=1']
+    if os.environ.get('MARBLE_ALS_BRIDGE') == '1':
+        require(os.environ.get('MARBLE_ALS_PROBE') != '1', 'Choose either the light bridge or the diagnostic streams')
+        command.append('-DMARBLE_ALS_BRIDGE=1')
+    if os.environ.get('MARBLE_ALS_PROBE') == '1':
+        command.append('-DMARBLE_ALS_PROBE=1')
     command += ['-Wall', '-Wextra', '-Wno-unused-parameter',
                 '-Wno-incompatible-sysroot', '-Wno-c99-designator',
                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
@@ -1467,7 +1472,7 @@ BOOT_SOURCES = [
     'MarbleSystemOS.c', 'MarbleMetal.c', 'MarbleUiPolicy.c', 'MarbleSetupPolicy.c',
     'MarbleAppPublication.c', 'RootWatchdogPolicy.c', 'MarbleDisplay.cpp', 'MarbleSurfaceClock.c',
     'MarbleScanout.cpp', 'MarbleNativePanel.cpp', 'MarblePanel.cpp',
-    'MarbleBacklight.cpp', 'MarbleButtons.cpp', 'MarbleTouch.cpp',
+    'MarbleBacklight.cpp', 'MarbleButtons.cpp', 'MarbleFlashlight.cpp', 'MarbleTouch.cpp',
     'MarbleHid18.cpp', 'NativeHomeInput.cpp', 'NativeResident.cpp',
     'RuntimeUsb.cpp', 'MarbleUsb.cpp',
     'KeyStoreEvents.cpp', 'MarbleBattery.cpp', 'MarbleBatteryProbe.cpp',
@@ -2088,11 +2093,18 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
         import build_ios27_ioaudio as audio
         from marble_xigua import prepare_bridge
         generated.mkdir(parents=True, exist_ok=True)
-        qcom = Path(out_root)/'port13/marble-v98-source-only/work/upstream/QcomBaseband'
+        qcom = Path(os.environ.get('MARBLE_QCOM_BASEBAND') or
+                    Path(out_root)/'port13/marble-v98-source-only/work/upstream/QcomBaseband')
         voice = Path(out_root)/'port13/MarbleVoiceInputs.inc'
+        if os.environ.get('MARBLE_VOICE_DIR'):
+            from prepare_marble_voice import header
+            packs = Path(os.environ['MARBLE_VOICE_DIR'])
+            voice = generated/'MarbleVoiceInputs.inc'
+            header(packs/'single.pack', voice, packs)
         require(hashlib.sha256(voice.read_bytes()).hexdigest() ==
                 '64c0b7167f4a2228b16244603d2934e95f328c819e36ff0bfd144bb8c4d48817', 'Unknown marble voice inputs')
-        shutil.copyfile(voice, generated/voice.name)
+        if voice != generated/voice.name:
+            shutil.copyfile(voice, generated/voice.name)
         sensor_data = b''
         if os.environ.get('MARBLE_SENSOR_VENDOR') == '1':
             from prepare_marble_sensor_registry import pack
@@ -2113,9 +2125,6 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
             report['pending'].append({'stage': 'storage-base', 'evidence': str(e)})
     sources = []
     board_sources = FAMILIES[family]
-    if cellular:
-        board_sources = [*board_sources, 'MarbleCodecDevice.cpp', 'MarbleModem.cpp',
-                         'MarbleAppsSmmu.c', 'MarbleIpaFirmware.c']
     for name in board_sources:
         found = find_source(name, tree)
         if found is None:

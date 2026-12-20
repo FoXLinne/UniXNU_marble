@@ -11,6 +11,7 @@ static bool motionSB;
 static uint32_t motionLastWake, motionDirection, motionCount;
 static BOOL motionSeen;
 static MarbleLightState motionLight;
+static MarbleRelativeLight relativeLight;
 static void motionAck(unsigned kind,unsigned n) {
     typedef kern_return_t (*WriteMetric)(io_registry_entry_t,CFStringRef,CFTypeRef);
     WriteMetric writeMetric=(WriteMetric)dlsym(RTLD_DEFAULT,"IORegistryEntrySetCFProperty");
@@ -61,18 +62,94 @@ static unsigned motionRaise(void) {
     else return 2;
     return 0;
 }
+// 24B119 DisplayModule uses these same BackBoardServices calls for its slider.
+// A transaction owns exactly one update. Do not change auto-brightness settings.
+typedef struct {
+    float (*read)(void);
+    bool (*available)(void);
+    CFTypeRef (*begin)(CFAllocatorRef);
+    void (*set)(float, bool);
+} MarbleDisplayLight;
+static const MarbleDisplayLight *motionDisplayLight(void) {
+    static MarbleDisplayLight api;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        void *bks=dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
+                         RTLD_LAZY|RTLD_LOCAL);
+        if (!bks) return;
+        api.read=(float (*)(void))dlsym(bks,"BKSDisplayBrightnessGetCurrent");
+        api.available=(bool (*)(void))dlsym(bks,"BKSDisplayBrightnessIsBrightnessLevelControlAvailable");
+        api.begin=(CFTypeRef (*)(CFAllocatorRef))dlsym(bks,"BKSDisplayBrightnessTransactionCreate");
+        api.set=(void (*)(float,bool))dlsym(bks,"BKSDisplayBrightnessSet");
+    });
+    return api.read && api.available && api.begin && api.set ? &api : NULL;
+}
+// Ack 6 bytes, low to high: decision, last readback percentage + 1, last outcome.
+// 1 preference, 2 missing API, 3 stale, 4 hold, 5 sent, 6 covered/call, 7 off,
+// 8 match, 9 mismatch, 10 unavailable, 11 no transaction, 12 invalid, 13 exception.
+static unsigned motionLightPercent;
+static void motionLightStatus(unsigned status) {
+    static unsigned last,readback;
+    if (status==8 || status==9 || status>=11) readback=status;
+    unsigned packed=(readback<<16)|(motionLightPercent<<8)|status;
+    if (last!=packed) {motionAck(6,packed);last=packed;}
+}
 static void motionBrightness(int32_t lux) {
-    if (lux<0 || !motionPreference(CFSTR("AutoBrightnessEnable"),CFSTR("com.apple.CoreBrightness")) ||
-        !motionPreference(CFSTR("AutoBrightness"),CFSTR("com.apple.springboard"))) return;
-    id screen=motionObject((id)objc_lookUpClass("UIScreen"),"mainScreen");
-    SEL read=sel_registerName("brightness"),write=sel_registerName("setBrightness:");
-    if (!screen || !signature(class_getInstanceMethod(object_getClass(screen),read),'d',0,"") ||
-        !signature(class_getInstanceMethod(object_getClass(screen),write),'v',1,"d")) return;
-    double slider=((double(*)(id,SEL))objc_msgSend)(screen,read);
-    double target=marbleAdjust(&motionLight,NSProcessInfo.processInfo.systemUptime,slider,lux);
-    if (target<0) return;
-    ((void(*)(id,SEL,double))objc_msgSend)(screen,write,target);
-    motionAck(4,(unsigned)(target*1000)+1);
+    if (!motionPreference(CFSTR("AutoBrightnessEnable"),CFSTR("com.apple.CoreBrightness")) ||
+        !motionPreference(CFSTR("AutoBrightness"),CFSTR("com.apple.springboard"))) {
+        relativeLight=(MarbleRelativeLight){0};motionLight=(MarbleLightState){0};
+        motionLightStatus(1);return;
+    }
+    const MarbleDisplayLight *api=motionDisplayLight();
+    if (!api) {motionLightStatus(2);return;}
+    if (!api->available()) {relativeLight.direction=0;motionLightStatus(10);return;}
+    double now=NSProcessInfo.processInfo.systemUptime;
+    double slider=api->read();
+    if (!(slider>=0 && slider<=1)) {motionLightPercent=0;motionLightStatus(12);return;}
+    const MarbleRelativeLight previousRelative=relativeLight;
+    const MarbleLightState previousLight=motionLight;
+    double target=-1;
+    uint32_t sample[3]={};
+    if (lux==0) {
+        CFTypeRef raw=IORegistryEntryCreateCFProperty(motionService,CFSTR("MarbleRelativeLight"),NULL,0);
+        if (raw) {
+            if (CFGetTypeID(raw)==CFDataGetTypeID() && CFDataGetLength(raw)==sizeof(sample))
+                CFDataGetBytes(raw,CFRangeMake(0,sizeof(sample)),(UInt8 *)sample);
+            CFRelease(raw);
+        }
+    }
+    const uint32_t age=(uint32_t)(uint64_t)(now*1000)-sample[1];
+    if (sample[0] && age<=2500) {
+        target=marbleRelativeAdjust(&relativeLight,now,slider,sample[0],sample[2]);
+    } else if (lux<=0 && (sample[0] || relativeLight.initialized)) {
+        target=marbleRelativeExpire(&relativeLight,now,slider);
+        if (target<0) {motionLightStatus(3);return;}
+    } else if (lux>=0) {
+        relativeLight=(MarbleRelativeLight){0};
+        target=marbleAdjust(&motionLight,now,slider,lux);
+    } else {motionLightStatus(3);return;}
+    if (target<0) {motionLightStatus(4);return;}
+    CFTypeRef transaction=api->begin(NULL);
+    if (!transaction) {
+        relativeLight=previousRelative;motionLight=previousLight;
+        motionLightPercent=0;motionLightStatus(11);return;
+    }
+    @try {
+        api->set((float)target,true);
+    } @finally {
+        CFRelease(transaction);
+    }
+    motionAck(4,(unsigned)(target*1000+0.5)+1);
+    motionLightStatus(5);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC/2),dispatch_get_main_queue(),^{
+        motionLightPercent=0;
+        @try {
+            double actual=api->read();
+            if (!(actual>=0 && actual<=1)) {motionLightStatus(12);return;}
+            motionLightPercent=(unsigned)(actual*100+0.5)+1;
+            motionLightStatus(marbleAbs(actual-target)<0.035?8:9);
+        } @catch (NSException *exception) {(void)exception;motionLightStatus(13);}
+    });
 }
 static void motionRead(void) {
     @autoreleasepool {
@@ -100,8 +177,12 @@ static void motionRead(void) {
                 if (!v[3] && !v[4] && !v[7] && (uint32_t)(now-v[6])<1800)
                     motionAck(3,(motionRaise()<<16)|(v[5]&65535));
             }
-            if (!v[4]) {motionLight=(MarbleLightState){0};return;}
+            if (!v[4]) {
+                motionLight=(MarbleLightState){0};relativeLight.direction=0;
+                motionLightStatus(7);return;
+            }
             if (!v[3] && !v[7] && !v[8]) motionBrightness((int32_t)v[2]);
+            else {relativeLight.direction=0;motionLightStatus(6);}
         } @catch (NSException *exception) { (void)exception;motionAck(5,motionSB?2:1); }
     }
 }
@@ -109,6 +190,7 @@ static void motionChanged(void *ctx,io_service_t svc,natural_t type,void *arg) {
     (void)ctx;(void)svc;(void)arg;
     if (type==0xe04d5326u) motionRead();
 }
+#include "MarbleTorchUI.inc"
 static void motionAttach(void) {
     if (!motionService) {
         motionService=IOServiceGetMatchingService(0,IOServiceNameMatching("AppleARMBacklight"));
@@ -122,7 +204,7 @@ static void motionAttach(void) {
             }
         }
     }
-    if (motionService) motionRead();
+    if (motionService) {motionRead();torchReconcile();}
     // Slow reconciliation also covers late HID startup and missed/coalesced edges.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(motionInterest?2*NSEC_PER_SEC:NSEC_PER_SEC/2)),
                    dispatch_get_main_queue(),^{motionAttach();});

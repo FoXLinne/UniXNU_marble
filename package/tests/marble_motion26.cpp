@@ -54,6 +54,31 @@ int main(){
     double indoor=marbleAdjust(&dark,2,.36,500);
     assert(indoor>=.27 && indoor<.36);
     puts("PASS light: dark floor, bright ceiling, hysteresis, slew and manual override");
+    MarbleRelativeLight a={};
+    assert(marbleRelativeAdjust(&a,0,.36,1,815000)<0);
+    assert(marbleRelativeAdjust(&a,2,.36,1,815000)<0); // repeated snapshot
+    assert(marbleRelativeAdjust(&a,2,.36,2,628450)==.48);
+    assert(marbleRelativeAdjust(&a,4,.48,3,2050000)<0); // no feedback staircase
+    assert(marbleRelativeAdjust(&a,6,.48,4,300000)<0);
+    assert(marbleRelativeAdjust(&a,8,.48,5,84420)<0);
+    assert(marbleRelativeAdjust(&a,10,.48,6,161370)==.36);
+    assert(marbleRelativeAdjust(&a,12,.36,7,815000)<0);
+    assert(marbleRelativeAdjust(&a,14,.36,8,815000)==.48);
+    assert(marbleRelativeAdjust(&a,16,.27,9,84420)<0 && !a.boosted);
+    assert(marbleRelativeAdjust(&a,58,.27,10,815000)<0);
+    assert(marbleRelativeAdjust(&a,61,.27,11,815000)<0);
+    assert(marbleRelativeAdjust(&a,63,.27,12,815000)==.39);
+    assert(marbleRelativeExpire(&a,66,.39)<0);
+    MarbleRelativeLight changed=a;
+    assert(marbleRelativeExpire(&changed,70,.55)<0 && !changed.boosted);
+    assert(marbleRelativeExpire(&a,70,.39)==.27);
+    assert(marbleRelativeExpire(&a,72,.27)<0);
+    MarbleRelativeLight limit={};
+    assert(marbleRelativeAdjust(&limit,0,.79,1,600000)<0);
+    assert(marbleRelativeAdjust(&limit,2,.79,2,600000)==.84);
+    assert(marbleRelativeAdjust(&limit,4,.84,3,0)<0);
+    assert(marbleRelativeAdjust(&limit,6,.84,4,0)==.79);
+    puts("PASS relative light: initial glare, deduplication, hysteresis, restore, manual override and cap");
     RadioIdle r;
     for(int i=0;i<127;++i)assert(r.delay(true,false,false)==2);
     assert(r.delay(true,false,false)==8);
