@@ -158,3 +158,35 @@ CPU7 was active 46.336% of the measured screen-off interval.
 The battery ranged from 30.1 to 32.6 °C and the highest host TSENS
 sample was 87.6 °C. This boot sample cannot establish a change in
 steady-state temperature, energy or sustained performance.
+
+## Gold and Prime observations
+
+The full Marble DTS groups CPU4–6 and CPU7 under the voltage cooling
+device `thermal-cluster-1-2`. [Sheng's Gold policy](https://github.com/UniXNU/UniXNU-sheng/blob/358df514adf25918951b6391954964776d215315/package/ThermalPolicy.h#L459-L480)
+accounts for both clusters on VDD_APC1. Its limits are specific to SM8550.
+
+`python3 scripts/marble_epss_pairs.py "$RUN"` requires both panel
+indicators to be off, matching publication counters, unchanged request
+rows, matching PDMEM mirrors and consistent frequency samples. The
+registers are read in sequence. These are filtered host observations,
+not atomic snapshots or an exhaustive history.
+
+| Gold request and state (MHz) | Prime request (MHz) | Prime state (MHz) | system47 | system48 | system49 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 633.6 | 787.2 | 787.2 | 2 | 0 | 0 |
+| 1209.6 | 787.2 | 1536 | 0 | 4 | 5 |
+| 1209.6 | 1171.2 | 1536 | 5 | 7 | 6 |
+
+The two lowest Gold samples came from a single boot. A shared limit
+is plausible, but workload, firmware and sample timing could also
+account for this association. No voltage change follows from it.
+
+In system50 the worker completed 252 checks and skipped three busy
+locks. It refreshed 53 decisions with a maximum prior age of 1.001 s.
+All 151 accepted screen-off Prime measurements exceeded the request.
+CPU7 was active for 28.456% of the measured 150.15 seconds. The stricter
+joint filter retained ten host samples with Gold at 1209.6 MHz and
+Prime at 1536 MHz. Three requested 787.2 MHz and seven requested
+1171.2 MHz on Prime. The filter discards later samples once a missed
+publication causes the sequence counters to differ. This reduces
+coverage and cannot establish a workload-independent frequency floor.

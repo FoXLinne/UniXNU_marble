@@ -105,6 +105,24 @@ for i in [*range(64,74),*range(117,133),*range(134,157)]:
     except ValueError:
         continue
     raise AssertionError(i)
+axi=fabric.copy()
+axi[117:121]=axi[153:157]=[1,0x80000110,0x80000110,1]
+axi[133]=0x80000000
+axi[157:160]=[0x41584901,0x111,0x111]
+assert decode(axi)['gcc_axi']['both_running_observed']
+for i in (117,118,119,120,133,153,154,155,156,157,158,159):
+    bad=axi.copy()
+    bad[i]^=1
+    try:
+        decode(bad)
+    except ValueError:
+        continue
+    raise AssertionError(i)
+axi[158]|=0x80000000
+assert decode(axi)['gcc_axi']['requests_verified'] and not decode(axi)['gcc_axi']['both_running_observed']
+axi[157]=1
+assert not decode(axi)['gcc_axi']['requests_verified']
+print('PASS GCC AXI request versus halt, cold state, previous modes and restoration')
 fabric[116]=1
 fabric[0]=7
 fabric[100],fabric[57]=2,2

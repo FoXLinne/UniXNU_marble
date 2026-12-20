@@ -61,7 +61,20 @@ struct CameraFabricIo {
         return true;
     }
 };
-bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uint32_t *gcc) {
+struct CameraAxiIo {
+    CameraWindow &window;
+    CameraFabricIo &fabric;
+    uint32_t read(unsigned r){return CameraWindow::read(&window,r);}
+    void write(unsigned r,uint32_t v){CameraWindow::write(&window,r,v);}
+    void delayUs(unsigned us){IODelay(us);}
+    bool ready(){
+        return fabric.exclusive() && fabric.receiverReady() &&
+               read(0x36004)==1 && read(0x36020)==1 &&
+               fabric.read(0x131b4)==0x80000000u;
+    }
+};
+bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,CameraWindow &gccWindow) {
+    const volatile uint32_t *gcc=gccWindow.va;
     using namespace MarbleCameraArc;
     auto *d=marble_receiver_probe;
     d[0]=1;
@@ -161,7 +174,12 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uin
         using namespace MarbleReceiverClocks;
         Lease<CameraFabricIo,2,3> fabric(fabricIo,fabricRoots,fabricGates);
         const bool fabricOn=requested>=7;
-        const bool fabricOk=!fabricOn || fabric.enable();
+        CameraAxiIo axiIo{gccWindow,fabricIo};
+        MarbleCameraAxi::Lease<CameraAxiIo> axi(axiIo);
+        const bool trial=requested==9;
+        const bool axiOk=!trial || axi.enable();
+        if(trial)d[157]=axiOk?2:1;
+        const bool fabricOk=axiOk && (!fabricOn || fabric.enable());
         if(fabricOn){
             d[134]=fabric.rootsHeld();d[135]=fabric.gatesHeld();
             if(fabricOk)d[116]=3;
@@ -175,6 +193,7 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uin
             for(unsigned i=0;i<3;++i)d[dest+4+i]=cc.read(fabricGates[i]);
         };
         if(fabricOn)snapshotBus(136);
+        if(trial)for(unsigned i=0;i<2;++i)d[158+i]=axiIo.read(MarbleCameraAxi::reg[i]);
         if(gates) {
             d[101]=roots.gatesHeld();
             for(unsigned i=0;i<7;++i)d[102+i]=cc.read(MarbleReceiverClocks::gates[i]);
@@ -184,7 +203,11 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uin
         for(unsigned i=0;i<4;++i){
             d[84+i]=cc.read(cmd[i]);d[88+i]=cc.read(cmd[i]+4);
         }
-        if(!roots.restore() && !roots.restore())return false;
+        const bool rootsReleased=roots.restore() || roots.restore();
+        if(!rootsReleased){
+            if(trial && !axi.restore())(void)axi.restore();
+            return false;
+        }
         for(unsigned i=0;i<4;++i){
             d[92+i]=cc.read(cmd[i]);d[96+i]=cc.read(cmd[i]+4);
         }
@@ -193,7 +216,12 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uin
             if(configured)d[100]=4;
         }
         if(fabricOn){
-            if(!fabric.restore() && !fabric.restore())return false;
+            const bool fabricReleased=fabric.restore() || fabric.restore();
+            if(trial){
+                if(!axi.restore() && !axi.restore())return false;
+                if(axiOk && configured && fabricReleased)d[157]=MarbleCameraAxi::done;
+            }
+            if(!fabricReleased)return false;
             snapshotBus(143);
             d[150]=cc.read(0x10034);d[151]=cc.read(0x10038);d[152]=cc.read(0x131f0);
             for(unsigned i=0;i<4;++i)d[153+i]=gcc[gccRegs[i]/4];

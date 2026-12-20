@@ -20,6 +20,7 @@
 #if MARBLE_CAMERA_RECEIVER
 #include "MarbleCameraArc.h"
 #include "MarbleIfeSurvey.h"
+#include "MarbleCameraAxi.h"
 #include "MarbleTcs0.h"
 #include "MarbleReceiverPll.h"
 #include "MarbleReceiverClocks.h"
@@ -217,7 +218,7 @@ void cameraMacroId(volatile uint32_t *pinsBase) {
                 if (MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8)) {
                     MarbleReceiverSurvey::snapshot(log+13,[&](unsigned r){return cio.read(r);});
 #if MARBLE_CAMERA_RECEIVER
-                    if(requested>=3 && !cameraReceiverTrial(cio,requested,gcc.va))log[1]|=32;
+                    if(requested>=3 && !cameraReceiverTrial(cio,requested,gcc))log[1]|=32;
 #endif
                 }
             }
@@ -247,7 +248,7 @@ void cameraIdWorker(void *, wait_result_t) {
 #if MARBLE_CAMERA_RECEIVER
     unsigned requested=0;
     if(PE_parse_boot_argn("marble-camera-id-probe",&requested,sizeof(requested)) &&
-       requested==8 && marble_camera_power[39] && !marble_camera_power[33] &&
+       (requested==8 || requested==9) && marble_camera_power[39] && !marble_camera_power[33] &&
        marble_receiver_probe[116]==4 && marble_receiver_probe[100]==4){
         CameraWindow smmu;
         if(smmu.open(MarbleCameraHardware::kCamSmmu,0x1000)){
@@ -291,7 +292,7 @@ void cameraPowerSurvey(const volatile uint32_t *pins,const volatile uint32_t *gc
      */
     unsigned probe=0;
 #if MARBLE_CAMERA_RECEIVER
-    constexpr unsigned maxProbe=8;
+    constexpr unsigned maxProbe=9;
 #elif MARBLE_GC02M1_STANDBY
     constexpr unsigned maxProbe=2;
 #else

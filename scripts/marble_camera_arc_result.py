@@ -77,6 +77,19 @@ def decode(d):
                     or d[150:153]!=[d[68],d[69],d[65]]):
                 raise ValueError('fabric ownership, readback or restoration mismatch')
             result['fabric_verified']=True
+        if d[157]:
+            status=d[157]
+            if status not in (1,2,0x41584901):
+                raise ValueError('unknown GCC camera AXI stage')
+            complete=status==0x41584901
+            if complete and (not result['fabric_verified'] or not result['branches_verified']
+                             or d[117:121]!=[1,0x80000110,0x80000110,1]
+                             or d[133]!=0x80000000
+                             or any(v not in (0x111,0x80000111) for v in d[158:160])):
+                raise ValueError('GCC camera AXI ownership or restore mismatch')
+            result['gcc_axi']=dict(stage=hex(status),active=list(map(hex,d[158:160])),
+                                   requests_verified=complete,
+                                   both_running_observed=complete and d[158:160]==[0x111]*2)
     if len(d)==176:
         survey = []
         for start in (160,168):

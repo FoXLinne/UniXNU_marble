@@ -380,3 +380,46 @@ copies of those two observations.
 The survey never selects a context bank. It cannot reserve a stream
 or prove that a later mapping is safe. A future owner must serialize
 with other clients and recheck the stream table at acquisition.
+
+## IFE Lite write traffic and GCC branch evidence
+
+The stock vendor boot ramdisk contains `gcc-waipio.ko`,
+`clk-qcom.ko` and `qnoc-waipio.ko`. The complete board tree places
+the ife3 through ife7 raw write clients under level1-ifelite. Their
+parents lead through level2-rt0-wr to level3-rt0-rd-wr-sum and
+`cam_hf_0`. The ELF node links and BCM membership pointers give
+the following path.
+
+| Node | ID | BCM membership |
+| --- | ---: | --- |
+| qnm_camnoc_hf | 16 | MM1 |
+| qns_mem_noc_hf | 566 | MM0 |
+| qnm_mnoc_hf | 26 | |
+| qns_llcc | 565 | SH0 |
+| llcc_mc | 3 | |
+| ebi | 512 | ACV and MC0 |
+
+```sh
+python3 scripts/tests/check_marble_camera_interconnect.py
+python3 scripts/marble_camera_interconnect.py "$MODULES/qnoc-waipio.ko" \
+  "$MODULES/gcc-waipio.ko" firmware/source/Resources/DTBs/marble.dts
+```
+
+[QcomCamera's rail setup](https://github.com/UniXNU/QcomCamera/blob/e84684dd850a3c9e4bd5dd3c1ed680af861c92af/src/QcomCamHw.c#L180-L187)
+issues CN0, MM0 and MM1 votes on Sheng. Marble also has shared
+display, cache and memory clients. Membership alone cannot determine
+which votes are needed or authorize replacing another client's vote.
+
+The GCC branch structures at data offsets 0xc68 and 0xd10 select
+0x36010 and 0x36018. Both have enable mask 1, HWCG bit 1 and halt
+policy 3. In clk-qcom the enable and disable paths at 0xef30 and
+0xf198 call the regmap helpers, then skip the halt test for that
+policy. Mode 9 distinguishes a latched enable request from an observed
+running clock. The trial requires the original 0x80000110 state and
+restores the branches in reverse order after releasing CAMCC.
+
+System50 observed both GCC branches at 0x111 with the receiver
+clocks enabled. Each returned to 0x80000110. The two stream-table
+surveys again found no overlap. The 38 completed standby records
+retained the same result. The sensor never entered streaming mode.
+No CPAS, PHY, SMMU or BCM programming was performed.
