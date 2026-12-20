@@ -19,10 +19,11 @@
 #include "QcomRpmh.h"
 #if MARBLE_CAMERA_RECEIVER
 #include "MarbleCameraArc.h"
+#include "MarbleIfeSurvey.h"
 #include "MarbleTcs0.h"
 #include "MarbleReceiverPll.h"
 #include "MarbleReceiverClocks.h"
-extern "C" {volatile uint32_t marble_receiver_probe[160];}
+extern "C" {volatile uint32_t marble_receiver_probe[176];}
 static QcomRpmhResource receiverArc[2];
 #endif
 extern "C" {volatile uint32_t marble_camera_power[64],marble_camera_resources[24];}
@@ -243,6 +244,21 @@ void cameraIdWorker(void *, wait_result_t) {
     OSSafeReleaseNULL(memory);
     auto *pins=map?reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()):nullptr;
     if (pins) cameraMacroId(pins);
+#if MARBLE_CAMERA_RECEIVER
+    unsigned requested=0;
+    if(PE_parse_boot_argn("marble-camera-id-probe",&requested,sizeof(requested)) &&
+       requested==8 && marble_camera_power[39] && !marble_camera_power[33] &&
+       marble_receiver_probe[116]==4 && marble_receiver_probe[100]==4){
+        CameraWindow smmu;
+        if(smmu.open(MarbleCameraHardware::kCamSmmu,0x1000)){
+            for(unsigned pass=0;pass<2;++pass){
+                if(pass)IOSleep(50);
+                MarbleIfeSurvey::observe(marble_receiver_probe+160+8*pass,
+                    [&](unsigned reg){return CameraWindow::read(&smmu,reg);});
+            }
+        }
+    }
+#endif
     OSSafeReleaseNULL(map);
     thread_terminate(current_thread());
 }
@@ -275,7 +291,7 @@ void cameraPowerSurvey(const volatile uint32_t *pins,const volatile uint32_t *gc
      */
     unsigned probe=0;
 #if MARBLE_CAMERA_RECEIVER
-    constexpr unsigned maxProbe=7;
+    constexpr unsigned maxProbe=8;
 #elif MARBLE_GC02M1_STANDBY
     constexpr unsigned maxProbe=2;
 #else

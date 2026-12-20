@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def decode(d):
-    if len(d) not in (48, 64, 104, 128, 160) or not 1 <= d[0] <= 10:
+    if len(d) not in (48, 64, 104, 128, 160, 176) or not 1 <= d[0] <= 10:
         raise ValueError('no receiver transaction')
     stage = d[0]
     result = dict(stage=stage, drv_id=hex(d[1]), tcs_idle=d[2], tcs_control=hex(d[3]),
@@ -57,7 +57,7 @@ def decode(d):
                     or any(v&0x80000001!=0x80000000 for v in d[58:64])):
                 raise ValueError('clock root programming or restore mismatch')
             result['roots_verified']=True
-    if len(d)==160:
+    if len(d)>=160:
         result.update(fabric_stage=d[116],gcc_before=list(map(hex,d[117:121])),
                       fabric_peers=list(map(hex,d[121:133])),dcd_xo=hex(d[133]),
                       fabric_held=d[134:136],fabric_active=list(map(hex,d[136:143])),
@@ -77,6 +77,21 @@ def decode(d):
                     or d[150:153]!=[d[68],d[69],d[65]]):
                 raise ValueError('fabric ownership, readback or restoration mismatch')
             result['fabric_verified']=True
+    if len(d)==176:
+        survey = []
+        for start in (160,168):
+            tag,ctl,id0,id1,id2,count,used,hits=d[start:start+8]
+            valid=tag==0x49464501
+            if valid and (not 0<count<=128 or count!=id0&255 or not 0<=hits<=used<=count
+                          or ctl&1 or not ctl&1024 or id0&256 or not id2&4096
+                          or id0&0x48000000!=0x48000000 or id1==0xffffffff or id2==0xffffffff):
+                raise ValueError('inconsistent IFE stream survey')
+            survey.append(dict(valid=valid,control=hex(ctl),ids=list(map(hex,(id0,id1,id2))),
+                               slots=count,used=used,overlap=hits))
+        stable=survey[0]['valid'] and survey[0]==survey[1]
+        result['ife']=dict(observations=survey,stable=stable,
+                           no_overlap_observed=stable and not survey[0]['overlap'],
+                           route_installed=False)
     if stage < 7:
         return result
     if (d[14] or d[6:8] != d[8:10] or d[2] != 1 or d[4] or
@@ -117,6 +132,12 @@ def run(path):
     samples = [r for r in rows if r.get('marble_camera_power', [0]*64)[39]]
     if len(samples) < 2:
         raise ValueError('waiting for completed standby')
+    # The opt-in stream survey runs after the power lease has been released.
+    # Ignore an in-flight first sample only while the later counter is filling.
+    if len(samples[-1]['marble_receiver_probe'])==176 and samples[-1]['marble_receiver_probe'][168]:
+        samples=[r for r in samples if r['marble_receiver_probe'][168]]
+        if len(samples)<2:
+            raise ValueError('waiting for repeated IFE observation')
     first = samples[0]['marble_receiver_probe']
     for row in samples:
         p = row['marble_camera_power']

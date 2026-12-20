@@ -34,6 +34,7 @@ static bool mismatchPending[3];
 static unsigned l3Tier(unsigned state) {
     return state == l3Minimum ? 0 : state == l3Maximum ? 3 : state == l3MidState ? 1 : 2;
 }
+static bool policySuspended = false;
 static bool displayOn = true, l3Low = false, dvfsEnabled = true;
 static bool l3Available = false;
 static uint64_t idleSince[8], idleElapsed[8], idleExits[8];
@@ -316,6 +317,35 @@ static void updateDvfs(uint64_t now)
     dvfsLastSample = now;
 }
 
+// Normally the idle path has just handled this window. If all cores
+// remain active, service the same governor after the TSENS votes arrive.
+extern "C" { volatile uint64_t marble_dvfs_recheck[8]; }
+extern "C" void marble_thermal_recheck(bool panelOff) {
+    if(!__atomic_load_n(&votesReady,__ATOMIC_ACQUIRE))return;
+    const bool interrupts=ml_set_interrupts_enabled(false);
+    unsigned expected=0;
+    if(!__atomic_compare_exchange_n(&voteLock,&expected,1u,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
+        ml_set_interrupts_enabled(interrupts);
+        ++marble_dvfs_recheck[1];return;
+    }
+    const uint64_t now=counterTicks();
+    ++marble_dvfs_recheck[0];
+    if(MarbleThermal::staleDecision(now,dvfsLastSample,dvfsSampleTicks,policySuspended,
+                                    displayOn!=panelOff,dvfsEnabled)){
+        auto *d=marble_dvfs_recheck;
+        const uint64_t age=dvfsLastSample?now-dvfsLastSample:0;
+        ++d[2+unsigned(panelOff)];
+        if(age>d[4])d[4]=age;
+        const unsigned before=lastRequest[2];
+        updateDvfs(now);
+        if(lastRequest[2]!=before)++d[5];
+        if(dvfsLastSample!=now)++d[6];
+        d[7]=dvfsSampleTicks;
+    }
+    __atomic_store_n(&voteLock,0u,__ATOMIC_RELEASE);
+    ml_set_interrupts_enabled(interrupts);
+}
+
 // Existing CPU idle transitions carry the workload signal. The last idle
 // CPU can release the vote immediately without scheduling a timer.
 static void updateIdleL3(uint64_t now)
@@ -418,6 +448,7 @@ extern "C" void native_marble_cpu_l3_sleep(bool asleep)
         __asm__ volatile("yield");
     // Background wake keeps the retention vote. The workload sampler can
     // raise it for CPU work, and display wake restores it immediately.
+    policySuspended=asleep;
     marble_thermal_sleep(asleep);
     if (asleep) {
         for(unsigned d=0;d<3;++d) __atomic_store_n(&thermalVote[d],0ull,__ATOMIC_RELEASE);

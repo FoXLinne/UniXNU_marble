@@ -349,3 +349,34 @@ The GCC camera AHB, HF AXI, SF AXI and XO snapshots before and after
 were 1, 0x80000110, 0x80000110 and 1. Both AXI branches were off.
 CAMNOC DCD XO was also off. This verifies CAMCC clock state only.
 It does not prove an accessible CPAS register window or a DMA path.
+
+## First acquire and CSIPHY 2.1.3 reset selection
+
+The pinned module stores the first acquire's phase byte at
+`g_csiphy[cell]+8` (text 0x128bd0 through 0x128bf4, stride 40).
+The diagnostic at 0x12a088 identifies that byte as `is_3phase`.
+The slot copy at 0x128b4c uses the same byte. For the single GC02M1
+D-PHY mode, the phase and both combo flags are zero.
+
+Reset entry uses two records. Configuration processes the common,
+lane and IRQ tables before the reset exit dispatch at 0x12960c.
+The halfword table at rodata 0x74d26 dispatches types 5, 6 and 8
+to 0x129678, 0x1296a0 and 0x1296d0. Only type 5 applies here.
+It writes 2 to offset 0x1000 with no additional delay. The driver
+leaves the loop after the selected write. Replaying the entire exit
+table would program two other modes. The offline `--macro` check
+reports the selection without issuing any register writes.
+
+## Read-only IFE stream survey on system49
+
+Mode 8 waits for camera cleanup and clock restoration. It scans global
+stream match registers twice in opposite directions per observation
+and repeats the survey after 50 ms. The device reported control
+0x260406 and IDs 0x4c017e71, 0x6000004b and 0x5111. Both observations
+had 113 entries, 10 valid and zero matches overlapping the eight
+stream IDs covered by 0x800/0x460. The additional host samples are
+copies of those two observations.
+
+The survey never selects a context bank. It cannot reserve a stream
+or prove that a later mapping is safe. A future owner must serialize
+with other clients and recheck the stream table at acquisition.

@@ -111,3 +111,18 @@ fabric[100],fabric[57]=2,2
 fabric[40]=0
 assert not decode(fabric)['fabric_verified']
 print('PASS fabric clock plan, shared peer exclusion, restoration and early rejection')
+
+ife = fabric + [0x49464501,1024,0x48000080,0x60000060,0x1000,128,13,0]*2
+assert decode(ife)['ife']['no_overlap_observed']
+ife[167]=1
+assert not decode(ife)['ife']['stable']
+ife[175]=1
+assert decode(ife)['ife']['stable'] and not decode(ife)['ife']['no_overlap_observed']
+ife[175]=14
+try:
+    decode(ife)
+except ValueError:
+    pass
+else:
+    raise AssertionError('overlap count')
+print('PASS stream survey rejects changing counts and preserves existing IFE ownership')

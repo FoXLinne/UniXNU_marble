@@ -41,3 +41,10 @@ s = decode(extended)
 assert s['maximum_age_periods']==6 and s['active_floor_over_four_periods']==1
 assert s['decisions'][-1]['identical']==22
 print('PASS decision age and active floor records')
+
+extended[-1]['marble_dvfs_recheck']=[40,2,8,2,640,3,0,16]
+s = decode(extended)
+assert s['recheck']['max_age_periods']==40 and s['recheck']['prime_row_changes']==3
+extended[-1]['marble_dvfs_recheck'][2]=39
+assert 'recheck' not in decode(extended)
+print('PASS recheck counters reject inconsistent samples')

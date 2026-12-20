@@ -11,9 +11,19 @@ def decode(rows):
                        above_both_ticks=0, above_both_idle_ticks=0)
             for name in ('screen_on','screen_off')}
     decisions = []
+    recheck = None
     previous = None
     skipped = duplicates = misses = 0
     for row in rows:
+        counters = row.get('marble_dvfs_recheck')
+        if counters is not None:
+            if len(counters)!=8 or any(x<0 for x in counters):
+                raise ValueError('invalid DVFS counters')
+            calls,misses_now,on,off,age,changes,failed,period = counters
+            if on+off<=calls and changes<=on+off and failed<=on+off and (period or not on+off):
+                recheck = dict(calls=calls,lock_misses=misses_now,screen_on=on,screen_off=off,
+                               max_age_periods=round(age/period,3) if period else None,
+                               prime_row_changes=changes,rejected=failed)
         a = row.get('marble_prime_activity', [])
         if (len(a) not in (12,18) or not all(isinstance(x,int) and 0<=x<2**64 for x in a)
                 or not a[0] or a[0]!=a[10] or not a[1] or a[4] not in (0,128)
@@ -60,6 +70,8 @@ def decode(rows):
         g['floor_pct'] = round(100*g['floor_ticks']/t,3) if t else None
         g['idle_pct_above_both'] = round(100*g['above_both_idle_ticks']/over,3) if over else None
     result = dict(groups=bins,invalid=skipped,duplicates=duplicates,lock_misses=misses)
+    if recheck is not None:
+        result['recheck']=recheck
     if decisions:
         result.update(decisions=decisions,maximum_age_periods=max(x['age_periods'] for x in decisions),
                       active_floor_over_four_periods=sum(x['active'] and x['at_floor'] and

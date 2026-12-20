@@ -2,6 +2,13 @@
 #pragma once
 #include "MarbleThermalPolicy.h"
 namespace MarbleThermal {
+// Reuse the existing worker only after four missed nominal windows.
+// Do not act across suspend, display changes, or a reversed clock.
+inline bool staleDecision(uint64_t now,uint64_t last,uint64_t period,
+                          bool asleep,bool panelMatches,bool enabled) {
+    return enabled && !asleep && panelMatches && period && now && (!last ||
+           (now>last && (now-last)/period>=4));
+}
 inline int32_t decode(uint32_t raw) {
     if (!(raw & (1u<<21)) || raw==UINT32_MAX) return kNone;
     int32_t t=raw&4095;
@@ -57,4 +64,5 @@ inline unsigned apply(uint64_t vote,uint64_t now,unsigned target,const Lut &tabl
 extern "C" void marble_thermal_probe_start(uint64_t hz);
 extern "C" void marble_thermal_sleep(bool asleep);
 extern "C" void marble_thermal_display(bool on);
+extern "C" void marble_thermal_recheck(bool panelOff);
 extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff);

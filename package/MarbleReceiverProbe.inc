@@ -126,7 +126,7 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uin
         }
     }
     constexpr unsigned gccRegs[]={0x36004,0x36010,0x36018,0x36020};
-    if(requested==7){
+    if(requested>=7){
         using namespace MarbleReceiverClocks;
         d[116]=1;
         for(unsigned i=0;i<4;++i)d[117+i]=gcc[gccRegs[i]/4];
@@ -160,7 +160,7 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uin
         CameraFabricIo fabricIo{rootIo};
         using namespace MarbleReceiverClocks;
         Lease<CameraFabricIo,2,3> fabric(fabricIo,fabricRoots,fabricGates);
-        const bool fabricOn=requested==7;
+        const bool fabricOn=requested>=7;
         const bool fabricOk=!fabricOn || fabric.enable();
         if(fabricOn){
             d[134]=fabric.rootsHeld();d[135]=fabric.gatesHeld();

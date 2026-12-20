@@ -135,3 +135,28 @@ associates a retained companion with the linear allocation. On Marble
 the association also needs the completed swap sequence. Keep the
 linear path valid until the companion is ready, prohibit replacement
 while displayed or pending, and retain both buffers on latch failure.
+
+## Host ownership test
+
+`MarbleUbwcCompanion.h` models three slots. An accepted compressed
+submission must have a fresh sequence, a unique retained descriptor
+token, a matching completed producer sequence, and a ready linear
+fallback. Only a matching latch releases the previous token. A missing
+acknowledgement holds both slots. A decoder fault disables subsequent
+compressed submissions for this presenter instance.
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  package/tests/marble_ubwc_companion.cpp -o "$OUT/companion"
+"$OUT/companion"
+```
+
+This is a host model. The caller still has to retain actual GPU
+descriptors and provide a completed compressed surface. The device
+image continues to use the linear presenter.
+
+The system49 device run recorded 287 native 1080 × 2400 transfers,
+285 latch acknowledgements and no wait timeouts or late latches.
+The panel switched 60 → 120 → 60 Hz with zero panel errors.
+These are linear boot and lock-screen observations. They establish
+neither application frame rate nor a UBWC performance benefit.

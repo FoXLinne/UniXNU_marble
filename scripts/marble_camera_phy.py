@@ -96,6 +96,44 @@ def lane_plan(module, sensor):
     return b''.join(struct.pack('<HBB',*op) for op in ops)
 
 
+
+def reset_exit(records, *, three_phase, combo, mixed):
+    """Only the pinned single D-PHY acquisition is implemented."""
+    if three_phase is not False or combo is not False or mixed is not False:
+        raise ValueError('unsupported PHY acquisition')
+    if list(records) != [(0x1000,2,0,5),(0x1000,0,0,8),(0x1000,14,3048,6)]:
+        raise ValueError('unexpected 2.1.3 exit table')
+    return (0x1000,2,0,5)
+
+
+def reset_evidence(module, sensor):
+    # Verify both binary identities and the non-combo lane configuration first.
+    lane_plan(module,sensor)
+    data,ro,text = (memoryview(module)[i:] for i in (0x163bb0,0x231768,0x1000))
+    counts=struct.unpack_from('<7I',data,0x8e3c8+40)
+    if counts!=(11,20,4,2,3,23,28):
+        raise ValueError('unexpected CSIPHY table sizes')
+    # The first acquire stores is_3phase into g_csiphy[cell]+8. Confirm
+    # the store and the branch polarity for the D-PHY and C-PHY handlers.
+    ops={0x128bd4:0x35000188,0x128be4:0x385d63a7,0x128bf0:0x9b0970c9,
+         0x128bf4:0x39002127,0x129690:0x9b0c3dce,0x129694:0x394021ce,
+         0x129698:0x35fffd6e,0x12969c:0x1400000a,0x1296bc:0x394021ce,
+         0x1296c0:0x34fffc2e}
+    dispatch=[0x129678+4*x for x in struct.unpack_from('<6H',ro,0x74d26)]
+    if (any(struct.unpack_from('<I',text,pc)[0]!=insn for pc,insn in ops.items())
+            or b'is_3phase' not in bytes(ro[0x269eb:0x269eb+70]).split(b'\0')[0]
+            or [dispatch[k-5] for k in (5,6,8)]!=[0x129678,0x1296a0,0x1296d0]):
+        raise ValueError('unexpected reset dispatch')
+    enter=list(struct.iter_unpack('<4I',data[0x8e470:0x8e490]))
+    if enter!=[(0x1014,0,0,1),(0x1000,1,1,0)]:
+        raise ValueError('unexpected reset entry')
+    records=struct.iter_unpack('<4I',data[0x8e490:0x8e4c0])
+    offset,value,delay,kind=reset_exit(records,three_phase=False,combo=False,mixed=False)
+    return dict(reset_enter_records=len(enter),reset_exit_type=kind,reset_exit_offset=hex(offset),
+                reset_exit_value=value,reset_exit_delay_us=delay,irq_records=counts[0],
+                acquisition='first, non-combo D-PHY',reset_executed=False)
+
+
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('hal','module','modes'):
@@ -106,7 +144,9 @@ if __name__=='__main__':
     module = args.module.read_bytes()
     result = inspect(args.hal.read_bytes(),module,json.loads(args.modes.read_text()))
     if args.macro:
-        plan = lane_plan(module,args.macro.read_bytes())
+        sensor = args.macro.read_bytes()
+        plan = lane_plan(module,sensor)
+        result.update(reset_evidence(module,sensor))
         result.update(lane_records=len(plan)//4, lane_sha256=hashlib.sha256(plan).hexdigest())
         if args.lanes_out:
             args.lanes_out.write_bytes(plan)

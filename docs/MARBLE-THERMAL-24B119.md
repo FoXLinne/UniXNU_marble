@@ -133,3 +133,28 @@ decision and do not establish what determined the hardware clock.
 
 A display transition invalidates the timestamp. The host ignores the
 UINT64_MAX sentinel and does not use it to compute the maximum age.
+
+## Thermal worker and DVFS on system49
+
+Mode 2 uses the existing TSENS worker to check for stale decisions
+after publishing the three thermal ceilings. It attempts the vote
+lock once and skips suspend and mismatched panel states. Four missed
+nominal periods trigger a fresh utilization calculation. This leaves
+the normal idle path and thermal thresholds in place. The sampled
+decision age is measured before the worker can refresh that decision.
+
+During the screen-on interval from observations 9 to 12, CPU7 remained
+busy. Three consecutive intervals recorded 7, 8 and 7 identical
+requests. The request stayed at 2918.4 MHz and the decision age was
+between 31 and 33 nominal periods. The worker can therefore service
+a busy interval even when the frequency does not need to change.
+
+The worker obtained the lock 157 times with zero misses. It refreshed
+40 screen-on and 15 screen-off decisions and changed the prime request
+twice. Maximum age at refresh was 62.567 periods (1.001 seconds).
+The host sampled 53 screen-off prime states above the request,
+including 21 minimum requests with the state at or above 1536 MHz.
+CPU7 was active 46.336% of the measured screen-off interval.
+The battery ranged from 30.1 to 32.6 °C and the highest host TSENS
+sample was 87.6 °C. This boot sample cannot establish a change in
+steady-state temperature, energy or sustained performance.

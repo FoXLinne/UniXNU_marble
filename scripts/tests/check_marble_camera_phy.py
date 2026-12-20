@@ -29,3 +29,15 @@ except ValueError:
 else:
     raise AssertionError('unmatched HAL')
 print('PASS GC02M1 64-bit settle conversion, mode and binary identity checks')
+
+from marble_camera_phy import reset_exit
+records=[(0x1000,2,0,5),(0x1000,0,0,8),(0x1000,14,3048,6)]
+for flags in range(8):
+    for table in (records,records[:1],records[::-1],records+records[:1]):
+        try:
+            chosen=reset_exit(table,three_phase=bool(flags&1),combo=bool(flags&2),mixed=bool(flags&4))
+        except ValueError:
+            assert flags or table!=records
+        else:
+            assert not flags and table==records and chosen==(0x1000,2,0,5)
+print('PASS single D-PHY reset choice, unsupported phase and combo, missing or extra exit records')
