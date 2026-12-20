@@ -89,3 +89,34 @@ ranged from 29.9 to 32.0°C and the highest sampled die value was 85.6°C.
 python3 scripts/tests/check_marble_epss_observer.py
 python3 scripts/marble_epss_observer.py "$RUN"
 ```
+
+## CPU7 residency on system47
+
+The existing thermal worker attempts one nonblocking read of CPU7 idle
+accounting after a stable EPSS sample. Idle and minimum-request ticks
+include intervals still in progress. The decoder skips repeated rows,
+torn reads, backwards counters and intervals with different panel states
+at their endpoints. An unobserved display transition can still occur
+between reads. The numbers measure time outside the idle hook and time
+at the requested minimum. They do not measure energy or executed cycles.
+
+Across 13 screen-off intervals CPU7 was active 34.055% of the time and
+requested the minimum 55.706% of the time. The first 16.02 seconds were
+97.92% active. Over a later 35.03 seconds the active fraction fell to
+11.59% and minimum requests covered 74.67% of the interval. The thermal
+worker observed 787.2 MHz again. Of 66 valid screen-off clock samples,
+46 exceeded the request. Battery readings were 30.0–32.5°C and the
+highest observed die temperature was 83.2°C.
+
+During a separate 12.03-second screen-on interval the idle counters did
+not advance, CPU7 was marked active and the minimum-request counter
+advanced by the full duration. This calls for measuring the age of
+the last DVFS decision. Marble currently samples on idle transitions.
+[Sheng's governor](https://github.com/UniXNU/UniXNU-sheng/blob/358df514adf25918951b6391954964776d215315/package/CpuFreqProbe.cpp#L1019-L1069)
+also wakes on an interval. A stale decision and an independent hardware
+vote would require different changes.
+
+```sh
+python3 scripts/tests/check_marble_prime_activity.py
+python3 scripts/marble_prime_activity.py "$RUN"
+```

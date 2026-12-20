@@ -122,6 +122,31 @@ static unsigned activeStateForDomain(unsigned domain)
 static MarbleThermal::Lut thermalLut[3];
 static uint64_t thermalVote[3];
 extern "C" { volatile uint32_t marble_thermal_cpu[9],marble_thermal_pairs[48],marble_epss_observer[24]; }
+extern "C" { volatile uint64_t marble_prime_activity[12]; }
+static void primeActivity(unsigned state,unsigned running,bool panelOff) {
+    // Take a non-blocking, consistent sample of existing idle accounting.
+    // No extra wakeups and no clock or scheduler policy changes.
+    const bool interrupts=ml_set_interrupts_enabled(false);
+    unsigned expected=0;
+    if(!__atomic_compare_exchange_n(&voteLock,&expected,1u,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
+        ml_set_interrupts_enabled(interrupts);
+        ++marble_prime_activity[11];return;
+    }
+    const uint64_t now=counterTicks(),idle=idleElapsed[7]+(idleSince[7]?now-idleSince[7]:0);
+    const uint64_t exits=idleExits[7],active=idlePolicy.active(2);
+    const uint64_t floor=minTicks[2]+(minSince[2]?now-minSince[2]:0);
+    const bool valid=lastRequest[2]==state && displayOn!=panelOff;
+    __atomic_store_n(&voteLock,0u,__ATOMIC_RELEASE);
+    ml_set_interrupts_enabled(interrupts);
+    if(!valid)return;
+    auto *p=marble_prime_activity;
+    const uint64_t seq=p[0]+1;
+    p[0]=seq;p[1]=now;p[2]=idle;p[3]=exits;p[4]=active;
+    p[5]=floor;p[6]=state;p[7]=running;p[8]=panelOff;
+    p[9]=state<40?thermalLut[2].khz[state]:0;
+    __asm__ volatile("dmb ishst" ::: "memory");
+    p[10]=seq;
+}
 extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff)
 {
     if (d>=3 || !(configuredDomains&(1u<<d))) return;
@@ -139,6 +164,8 @@ extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64
     const unsigned running=(regs[0x20/4]&255u)*19200u;
     const unsigned after=regs[0x320/4];
     marble_thermal_cpu[6+d]=running;
+    if(d==2 && before==state && after==state && running && state<40)
+        primeActivity(state,running,panelOff);
     // Mirror the domain and PDMEM requests. On a per-core configuration
     // observe the remaining rows, with no votes to the firmware USB core.
     auto *diag=marble_epss_observer+8*d;

@@ -67,3 +67,22 @@ for i in [0,50,58,63,74,81,82,83,84,88,90,93,99]:
         continue
     raise AssertionError(i)
 print('PASS parent, peer exclusion, paired rail requests and full root rollback')
+
+gates = roots + [0]*24
+assert decode(gates)['roots_verified'] and not decode(gates)['branches_verified']
+gates[84:88] = [0]*4
+gates[100:102] = [4,7]
+gates[102:109] = [0x221]*7
+gates[109:116] = [0x80000220]*7
+assert decode(gates)['branches_verified']
+for i in [65,68,69,100,101,*range(84,88),*range(102,116)]:
+    bad = gates.copy()
+    bad[i] ^= 1
+    try:
+        decode(bad)
+    except ValueError:
+        continue
+    raise AssertionError(i)
+gates[57],gates[100] = 3,2
+assert not decode(gates)['branches_verified']
+print('PASS seven branches, active roots, cold CPAS inputs and failed acquisition')

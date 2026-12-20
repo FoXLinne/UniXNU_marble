@@ -108,3 +108,9 @@ reinterpret the existing linear framebuffer as a compressed surface.
 ```sh
 python3 scripts/marble_ubwc_readback.py "$RUN"
 ```
+
+system47 repeated the stock register match in 15 observations.
+The observer recorded 427 latches without late acknowledgements or
+timeouts and one verified 60 to 120 Hz change. The device stayed asleep
+before returning to the bootloader, so this run did not observe the
+reverse transition. Scanout remained linear.

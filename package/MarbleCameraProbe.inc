@@ -22,7 +22,7 @@
 #include "MarbleTcs0.h"
 #include "MarbleReceiverPll.h"
 #include "MarbleReceiverClocks.h"
-extern "C" {volatile uint32_t marble_receiver_probe[104];}
+extern "C" {volatile uint32_t marble_receiver_probe[128];}
 static QcomRpmhResource receiverArc[2];
 #endif
 extern "C" {volatile uint32_t marble_camera_power[64],marble_camera_resources[24];}
@@ -275,7 +275,7 @@ void cameraPowerSurvey(const volatile uint32_t *pins,const volatile uint32_t *gc
      */
     unsigned probe=0;
 #if MARBLE_CAMERA_RECEIVER
-    constexpr unsigned maxProbe=5;
+    constexpr unsigned maxProbe=6;
 #elif MARBLE_GC02M1_STANDBY
     constexpr unsigned maxProbe=2;
 #else

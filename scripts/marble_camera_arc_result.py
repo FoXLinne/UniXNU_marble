@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def decode(d):
-    if len(d) not in (48, 64, 104) or not 1 <= d[0] <= 10:
+    if len(d) not in (48, 64, 104, 128) or not 1 <= d[0] <= 10:
         raise ValueError('no receiver transaction')
     stage = d[0]
     result = dict(stage=stage, drv_id=hex(d[1]), tcs_idle=d[2], tcs_control=hex(d[3]),
@@ -21,12 +21,19 @@ def decode(d):
                       acquired_indices=d[43:45], before_release=d[45], released_indices=[d[46], d[49]],
                       vote_error=d[47], release_status=hex(d[48]), root_commands=list(map(hex, d[50:54])),
                       pll_phase=d[54], last_register=hex(d[55]), last_value=hex(d[56]))
-    if len(d)==104:
+    if len(d)>=104:
         result.update(root_stage=d[57], peers=list(map(hex,d[58:64])),
                       cpas=list(map(hex,d[64:74])), phy_requests=d[74:82], phy_error=d[82],
                       roots_held=d[83], active_commands=list(map(hex,d[84:88])),
                       programmed_cfg=list(map(hex,d[88:92])), restored_cmd=list(map(hex,d[92:96])),
                       restored_cfg=list(map(hex,d[96:100])), roots_verified=False)
+        branches = len(d)==128 and bool(d[100])
+        if len(d)==128:
+            result.update(branch_stage=d[100], branches_held=d[101],
+                          active_gates=list(map(hex,d[102:109])),
+                          restored_gates=list(map(hex,d[109:116])), branches_verified=False)
+            if d[100]>4 or d[101]>7 or (d[100]==4 and d[57]!=4):
+                raise ValueError('inconsistent branch stage')
         if d[57] not in range(5) or (d[57]>=2 and (d[82] or d[74:78]!=d[78:82])):
             raise ValueError('inconsistent rail readings or root stage')
         if d[57]>=2:
@@ -37,7 +44,15 @@ def decode(d):
                 for name,i in (('ldob5',74),('ldoc10',76))]
         if d[57]==4:
             off=[0x80000000]*4
-            if (stage!=10 or d[83]!=4 or d[50:54]!=off or d[84:88]!=off or
+            if branches:
+                if (d[100:102]!=[4,7] or any(v&0x80000001!=1 for v in d[102:109])
+                        or any(v&0x80000001!=0x80000000 for v in d[109:116])
+                        or any(v&0x80000003 for v in d[84:88])
+                        or d[74:78]!=[0x80000370,0x80000001,0x800004b0,0x80000001]
+                        or d[65] or d[68] or d[69]):
+                    raise ValueError('invalid receiver branch trial')
+                result['branches_verified']=True
+            if (stage!=10 or d[83]!=4 or d[50:54]!=off or (not branches and d[84:88]!=off) or
                     d[88:92]!=[0x105,0x301,0x301,0x301] or d[92:96]!=off or any(d[96:100])
                     or any(v&0x80000001!=0x80000000 for v in d[58:64])):
                 raise ValueError('clock root programming or restore mismatch')
@@ -85,8 +100,12 @@ def run(path):
     first = samples[0]['marble_receiver_probe']
     for row in samples:
         p = row['marble_camera_power']
-        if len(first)==104 and first[57]==4 and any(p[58:62]):
+        if len(first)>=104 and first[57]==4 and any(p[58:62]):
             raise ValueError('unexpected nonzero initial source configuration')
+        if len(first)==128 and first[100]==4:
+            # The survey lists IFE_LITE before CSID. Acquisition reverses this pair.
+            if first[109:116]!=[p[51+i] for i in (0,1,2,5,4,3,6)]:
+                raise ValueError('receiver gate rollback differs from initial survey')
         if (p[32:34] != [12, 0] or p[38:45] != [736, 1, 6, 201, 0, 78644800, 736]
                 or p[45] != 0x43524301 or row['marble_receiver_probe'] != first):
             raise ValueError('unstable receiver survey, standby or cleanup failure')

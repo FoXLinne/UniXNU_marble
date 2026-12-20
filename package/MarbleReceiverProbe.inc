@@ -13,9 +13,12 @@ struct CameraPllIo {
     unsigned mxc,mmcx;
     bool exclusive(){return lease.acquired;}
     bool votesReady(unsigned minimum){return mxc>=minimum && mmcx>=48;}
+    bool powered(){
+        return (cc.read(0x131dc)&0x80000003u)==0x80000000u &&
+               (cc.read(0x15018)&0x80000001u)==1;
+    }
     bool consumersOff(){
-        if((cc.read(0x131dc)&0x80000003u)!=0x80000000u ||
-           (cc.read(0x15018)&0x80000001u)!=1)return false;
+        if(!powered())return false;
         for(unsigned i=5;i<12;++i)
             if((cc.read(MarbleReceiverSurvey::offsets[i])&0x80000001u)!=0x80000000u)return false;
         return true;
@@ -24,13 +27,15 @@ struct CameraPllIo {
     void write(unsigned r,uint32_t v){cc.write(r,v);}
     void delayUs(unsigned us){cc.delayUs(us);}
 };
-// MCLK0 uses XO. All consumers of the four roots must remain gated.
+// MCLK0 uses XO. Unrelated CPHY consumers must remain gated. The lease
+// checks its own branches before programming roots, then releases them
+// before parent PLL restore. Requiring them off during release would fail.
 constexpr unsigned receiverPeers[]={0x15100,0x150fc,0x15140,0x15168,0x15188,0x151a8};
 struct CameraRootIo {
     CameraPllIo &parent;
     bool exclusive(){return parent.exclusive();}
     bool receiverReady(){
-        if(!parent.consumersOff() || !parent.votesReady(192) ||
+        if(!parent.powered() || !parent.votesReady(192) ||
            (read(0)&0x80000105)!=0x80000005 || read(4)!=1 ||
            read(0x18)!=0x8407)return false;
         for(auto reg:receiverPeers)if((read(reg)&0x80000001u)!=0x80000000u)return false;
@@ -78,7 +83,7 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
     constexpr unsigned cmd[]={0x1104c,0x15104,0x13000,0x13024};
     for(unsigned i=0;i<4;++i)d[50+i]=cc.read(cmd[i]);
     if(!pllIo.consumersOff())return true;
-    if(requested==5) {
+    if(requested>=5) {
         d[57]=1;
         for(unsigned i=0;i<6;++i)d[58+i]=cc.read(receiverPeers[i]);
         constexpr unsigned cpas[]={0x13164,0x131f0,0x1316c,0x131ac,
@@ -93,6 +98,16 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
             if(i>=4 && d[74+i]!=d[70+i])return true;
         }
         d[57]=2;
+        if(requested==6) {
+            d[100]=1;
+            // Match both raw system46 snapshots, including the VRM flag.
+            constexpr uint32_t required[]={0x80000370,0x80000001,0x800004b0,0x80000001};
+            for(unsigned i=0;i<4;++i)
+                if(d[74+i]!=required[i] || d[78+i]!=required[i])return true;
+            // No access to CPAS, PHY or IFE registers in this clock test.
+            if(d[68] || d[69] || d[65])return true;
+            d[100]=2;
+        }
     }
     MxcVote<CameraRscIo> vote(io,l,d);
     auto release=[&](){return vote.restore() || vote.restore();};
@@ -108,11 +123,17 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
     d[20]=cc.read(0x14);d[21]=cc.read(0x18);
     d[54]=pll.progress();d[55]=pll.lastReg();d[56]=pll.lastValue();
     if(ok)d[0]=9;
-    if(ok && requested==5) {
+    if(ok && requested>=5) {
         CameraRootIo rootIo{pllIo};
         MarbleReceiverClocks::Lease<CameraRootIo> roots(rootIo);
         d[57]=3;
-        const bool configured=roots.enable(false);
+        const bool gates=requested==6;
+        const bool configured=roots.enable(gates);
+        if(gates) {
+            d[101]=roots.gatesHeld();
+            for(unsigned i=0;i<7;++i)d[102+i]=cc.read(MarbleReceiverClocks::gates[i]);
+            if(configured)d[100]=3;
+        }
         d[83]=roots.rootsHeld();
         for(unsigned i=0;i<4;++i){
             d[84+i]=cc.read(cmd[i]);d[88+i]=cc.read(cmd[i]+4);
@@ -120,6 +141,10 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
         if(!roots.restore() && !roots.restore())return false;
         for(unsigned i=0;i<4;++i){
             d[92+i]=cc.read(cmd[i]);d[96+i]=cc.read(cmd[i]+4);
+        }
+        if(gates){
+            for(unsigned i=0;i<7;++i)d[109+i]=cc.read(MarbleReceiverClocks::gates[i]);
+            if(configured)d[100]=4;
         }
         if(configured)d[57]=4;
     }

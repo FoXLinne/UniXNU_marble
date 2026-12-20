@@ -28,7 +28,11 @@ def inspect(module):
         data, ro = d.read_bytes(), r.read_bytes()
     branches = {}
     for name in ('mclk0','csi1phytimer','csiphy1','ife_lite_ahb',
-                 'ife_lite','ife_lite_cphy_rx','ife_lite_csid','cpas_ife_lite'):
+                 'ife_lite','ife_lite_cphy_rx','ife_lite_csid','cpas_ife_lite',
+                 'core_ahb','cpas_ahb','cpas_fast_ahb','camnoc_axi','camnoc_dcd_xo',
+                 'bps_ahb','bps_fast_ahb','icp_ahb','ife_0_fast_ahb','ife_1_fast_ahb',
+                 'ife_2_fast_ahb','ipe_nps_ahb','ipe_nps_fast_ahb','ipe_pps_fast_ahb',
+                 'sbi_ahb','sfe_0_fast_ahb','sfe_1_fast_ahb'):
         at,size = names['cam_cc_'+name+'_clk']
         halt, = struct.unpack_from('<I', data, at+4)
         gate,mask = struct.unpack_from('<2I', data, at+72)
@@ -36,7 +40,10 @@ def inspect(module):
             raise ValueError('unexpected branch '+name)
         branches[name] = hex(gate)
     sources = {}
-    for name in ('cphy_rx','csi1phytimer','ife_lite','ife_lite_csid'):
+    required = dict(cphy_rx=400000000,csi1phytimer=400000000,ife_lite=400000000,
+                    ife_lite_csid=400000000,slow_ahb=80000000,fast_ahb=100000000,
+                    camnoc_axi=300000000)
+    for name,target in required.items():
         at,size = names['cam_cc_'+name+'_clk_src']
         cmd, = struct.unpack_from('<I', data, at)
         parent, table = ro_refs[at+8], ro_refs[at+16]
@@ -49,9 +56,11 @@ def inspect(module):
             if not rate:
                 break
             rates.append(dict(hz=rate,parent_index=src,mux=pairs[src],hid=hid))
-        if not any(row['hz']==400000000 for row in rates):
-            raise ValueError('missing 400 MHz '+name)
-        sources[name] = dict(command=hex(cmd),rates=rates)
+        matches = [row for row in rates if row['hz']==target]
+        if len(matches)!=1:
+            raise ValueError('missing or ambiguous low-SVS rate '+name)
+        cfg = (matches[0]['mux'] << 8) | matches[0]['hid']
+        sources[name] = dict(command=hex(cmd),rates=rates,low_svs_cfg=hex(cfg))
     if branches['mclk0']!='0x15018' or sources['csi1phytimer']['command']!='0x15104':
         raise ValueError('wrong CAMCC layout')
     return dict(sha256=DIGEST,camcc_base='0xade0000',branches=branches,sources=sources,

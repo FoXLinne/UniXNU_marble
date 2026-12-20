@@ -221,7 +221,7 @@ python3 scripts/tests/check_marble_camera_arc_result.py
 python3 scripts/marble_camera_arc_result.py "$RUN"
 ```
 
-MarbleReceiverClocks.h is currently a host model. It exercises four
+The host test for MarbleReceiverClocks.h exercises four
 400 MHz root clocks, seven branches, timeout paths and 46 individual
 write faults. It assumes all shared consumers have already been excluded.
 Do not enable it based solely on a successful PLL test.
@@ -281,3 +281,25 @@ The two VRM replies repeated exactly. Using the [Linux VRM masks](https://github
 ldob5 and ldoc10 reported enabled requests for 880 and 1200 mV. These
 are AP requests. No physical voltage was measured and no shared supply
 was changed. The CPAS AHB, fast AHB and CAMNOC AXI branches remained off.
+
+## Receiver branches on system47
+
+Mode 6 checks both PHY requests against the system46 readings before
+acquiring the roots. It keeps the other six CPHY users gated and rejects
+a changed slow AHB configuration. The root lease checks the power domain,
+MCLK0, PLL, votes and other users during release. Checking its own gates
+for an off state at this point would prevent their release.
+
+With the seven gates enabled, all four root commands read zero.
+Timer, PHY1, IFE Lite AHB, CSID, CPHY, core and CPAS IFE Lite read
+1, 1, 1, 0x221, 1, 0x221 and 1 respectively. Their restored words
+matched the original survey in hardware order. All four root commands
+returned to 0x80000000, their configurations returned to zero and PLL0
+and MXC returned to their initial states. Sensor cleanup reported zero.
+No CSIPHY, CPAS, CSID, IFE or SMMU register was programmed.
+
+The separate CPAS clock list in the stock DTS calls for slow AHB,
+fast AHB and CAMNOC AXI at 80, 100 and 300 MHz for low SVS. The pinned
+camcc-waipio.ko yields mux/HID configurations 0x20e, 0x20b and 0x203.
+The existing slow AHB command read zero and has shared consumers.
+Preserve its current state until all users have been accounted for.
