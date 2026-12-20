@@ -1456,7 +1456,7 @@ BOOT_SOURCES = [
     'RuntimeUsb.cpp', 'MarbleUsb.cpp',
     'KeyStoreEvents.cpp', 'MarbleBattery.cpp', 'MarbleBatteryProbe.cpp',
     'MarbleCharging.cpp', 'MarbleAdsp.cpp', 'MarbleAudio.cpp',
-    'MarbleHaptics.cpp', 'MarbleHapticsRuntime.cpp',
+    'MarbleHaptics.cpp', 'MarbleHapticsRuntime.cpp', 'MarbleCamera.cpp',
     'MarbleRuntime18.cpp',
     'MarbleQrtr.c', 'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomQrtr.c',
     'QcomRpmh.c', 'QcomSmem.c', 'QcomSmp2p.c', 'GeniI2c.c', 'MarbleBattmgr.c',
