@@ -22,7 +22,11 @@ static inline double marbleAdjust(MarbleLightState *s,double time,double slider,
     }
     if (time<s->holdUntil || time-s->appliedAt<1.4) return -1;
     double delta=marbleAbs((double)lux-s->reference);
-    if (delta<3500 || delta<s->reference*0.25) return -1;
+    // A first ALS reading is often zero while the phone is in a dark room.
+    // Keep a small absolute deadband for that case so ordinary indoor light
+    // can take ownership of the slider, while retaining the relative filter
+    // for an already-established ambient level.
+    if (delta<100 || (s->reference && delta<s->reference*0.25)) return -1;
     double target=marbleTarget(lux);
     double step=target-slider;
     if(marbleAbs(step)<0.04) {s->reference=lux;return -1;}

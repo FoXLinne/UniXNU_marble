@@ -5,6 +5,7 @@
 namespace MarbleMotion {
 struct Policy {
     uint32_t candidate=0, orientation=0, since=0, restAt=0, armedAt=0, raisedAt=0, lastWake=0, offAt=0;
+    int armX=0, armY=0, armZ=0;
     bool rest=false, armed=false, raising=false, off=false;
     static int abs(int n) { return n<0?-n:n; }
     static unsigned direction(int x,int y,int z) {
@@ -22,14 +23,20 @@ struct Policy {
         if (on || blocked) { rest=armed=raising=off=false;return false; }
         if (!off) {off=true;offAt=now;}
         if (now-offAt<900 || (lastWake && now-lastWake<5000)) return false;
-        if (stable && (z>810 || y< -660 || (abs(x)>790 && abs(y)<380))) {
+        // A handset can be left in several valid stationary poses. The old
+        // fixed-axis rest test rejected the normal ~40 degree desk/hand pose
+        // seen on marble, so it never armed lift-to-wake. Arm from any stable
+        // one-g state and require a real gravity-vector change before waking.
+        if (!armed && stable) {
             if (!rest) {rest=true;restAt=now;}
-            if (now-restAt>=340) {armed=true;armedAt=now;}
+            if (now-restAt>=340 && !armed) {
+                armed=true;armedAt=now;armX=x;armY=y;armZ=z;
+            }
             raising=false;return false;
         }
-        rest=false;
         if (!armed || now-armedAt>2200) {armed=raising=false;return false;}
-        if (!stable || y<525 || abs(x)>490 || z< -120 || z>860) {raising=false;return false;}
+        const unsigned delta=unsigned(abs(x-armX))+unsigned(abs(y-armY))+unsigned(abs(z-armZ));
+        if (delta<260) {raising=false;return false;}
         if (!raising) {raising=true;raisedAt=now;return false;}
         if (now-raisedAt<140) return false;
         armed=raising=false;lastWake=now;return true;

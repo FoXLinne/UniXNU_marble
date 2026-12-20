@@ -45,7 +45,9 @@ static void motionUpdate(const uint32_t *s) {
         if (lastAccel!=s[80] && MarbleSensorHid::decode(0,s,0,tick,val)) {
             if (lastTime && now-lastTime>500) policy=MarbleMotion::Policy{};
             lastTime=now;lastAccel=s[80];++m[3];
-            if (policy.input(now,-val[0],-val[1],-val[2],on,receiver || near || !haveProx)) {
+            // Missing proximity reports must not disable lift-to-wake. The
+            // receiver/near state is a positive block only when available.
+            if (policy.input(now,-val[0],-val[1],-val[2],on,receiver || near)) {
                 ++m[4];m[5]=now;
             }
         }
