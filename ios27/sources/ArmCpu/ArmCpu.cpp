@@ -323,6 +323,10 @@ static bool gRemoteGic = false; // smp-gic=1: the boot CPU prepares a new core's
 struct ArmCpuSpi {uint32_t id; void (*handler) (void *); void *context; volatile uint64_t count;};
 static ArmCpuSpi gSpi[ARMCPU_SPI_SLOTS];
 static uint32_t gSpiRoutes[1024];
+// Count a shared hardware line once, before dispatching its individual handlers.
+// Only the target core handles a routed SPI. No new locking or tracing in IRQ.
+static uint32_t gSpiFirstWake[ARMCPU_SPI_SLOTS];
+static uint32_t gSelfSent[8];
 static volatile uint32_t gSpiUsed = 0;
 static uint64_t gBootAffinity = 0;
 static IOLock *gSpiRegistrationLock;
@@ -337,11 +341,14 @@ static IOLock *spiRegistrationLock (void)
   }
   return candidate;
 }
-static bool spiDispatch (uint32_t intid)
+static bool spiDispatch (uint32_t intid, bool firstWake)
 {
   bool handled = false;
   if (intid < 32 || intid >= 1024) { return false; }
   uint32_t routes = __atomic_load_n (&gSpiRoutes[intid], __ATOMIC_ACQUIRE);
+  // Slots are append-only. The lowest handler index identifies a shared line.
+  if (firstWake && routes)
+    __atomic_fetch_add (&gSpiFirstWake[__builtin_ctz(routes)], 1u, __ATOMIC_RELAXED);
   while (routes) {
     const uint32_t slot = __builtin_ctz (routes); routes &= routes - 1;
     ArmCpuSpi &spi = gSpi[slot];
@@ -906,9 +913,10 @@ void ArmCpu::interrupt (void)
     } else {
       const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
       core.deviceInterrupts = core.deviceInterrupts + 1;
+      const bool firstWake = core.wakeOpen != 0;
       wokenBy (core, 2);
       armcpu_irq_phase = 7;
-      if (spiDispatch (intid)) {
+      if (spiDispatch (intid, firstWake)) {
       } else if (intid >= 32 && gDist != 0) {
         armcpu_spi_unhandled = armcpu_spi_unhandled + 1;
         armcpu_spi_unhandled_id = intid;
@@ -939,6 +947,7 @@ void ArmCpu::signalCPU (IOCPU *target)
   // initCPU runs in thread context, where the handler could run inside the timed send.
   ArmCpuCoreStats &core = gCore[logicalId & 7];
   core.sent = core.sent + 1;
+  if (gStats && peer == this) __atomic_fetch_add (&gSelfSent[logicalId & 7], 1u, __ATOMIC_RELAXED);
   const bool timed = gStats && peer != this;
   uint64_t before = 0;
   if (timed) {
@@ -1282,6 +1291,54 @@ extern "C" uint64_t armcpu_spi_count (uint32_t intid)
     if (gSpi[slot].id == intid) { return gSpi[slot].count; }
   }
   return 0;
+}
+
+// Read-only counters, not a synchronous cross-call. Samples may straddle
+// an IRQ. Never expose thread IDs, handler addresses or the debug PC ring.
+extern "C" bool armcpu_wake_snapshot (uint32_t *out, unsigned words)
+{
+  static_assert (ARMCPU_SMP_SLOTS == 8 && ARMCPU_SPI_SLOTS == 24);
+  if (!gStats || !out || words != 8 + 8 * 16 + 24 * 3) return false;
+  out[0] = 1;
+  out[1] = __atomic_load_n (&gCoreSeen, __ATOMIC_ACQUIRE);
+  out[2] = gIdleLatencyNs;
+  out[3] = armcpu_cpu_init_completed;
+  out[4] = static_cast<uint32_t> (armcpu_spi_unhandled);
+  out[5] = static_cast<uint32_t> (armcpu_irq_long_drains);
+  out[6] = armcpu_irq_drain_most;
+  out[7] = 0;
+  for (unsigned c = 0; c < 8; ++c) {
+    uint32_t *r = out + 8 + c * 16;
+    const ArmCpuCoreStats &core = gCore[c];
+    for (unsigned i = 0; i < 4; ++i) {
+      r[i] = __atomic_load_n (&core.wokenBy[i], __ATOMIC_RELAXED);
+      r[4+i] = __atomic_load_n (&core.idlePeriods[i], __ATOMIC_RELAXED);
+    }
+    r[8] = armcpu_core_timer[c];
+    r[9] = armcpu_core_sgi[c];
+    r[10] = __atomic_load_n (&core.deviceInterrupts, __ATOMIC_RELAXED);
+    r[11] = __atomic_load_n (&core.sent, __ATOMIC_RELAXED);
+    r[12] = __atomic_load_n (&core.sentDeferred, __ATOMIC_RELAXED);
+    r[13] = __atomic_load_n (&core.cancelled, __ATOMIC_RELAXED);
+    r[14] = __atomic_load_n (&gSelfSent[c], __ATOMIC_RELAXED);
+    r[15] = __atomic_load_n (&core.wakeOpen, __ATOMIC_RELAXED);
+  }
+  const unsigned used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
+  uint32_t *spi = out + 8 + 8 * 16;
+  for (unsigned i = 0; i < 24 * 3; ++i) spi[i] = 0;
+  for (unsigned i = 0; i < used && i < ARMCPU_SPI_SLOTS; ++i) {
+    const uint32_t id = gSpi[i].id;
+    if (id < 32 || id >= 1020) continue;
+    bool duplicate = false;
+    for (unsigned j = 0; j < i; ++j) if (gSpi[j].id == id) duplicate = true;
+    if (duplicate) continue;
+    spi[0] = id;
+    spi[1] = static_cast<uint32_t> (gSpi[i].count);
+    spi[2] = __atomic_load_n (&gSpiFirstWake[i], __ATOMIC_RELAXED);
+    spi += 3;
+    ++out[7];
+  }
+  return true;
 }
 
 // One text row of the statistics for a board log. Row 0, always there: the IPI totals, whether the scheduler got

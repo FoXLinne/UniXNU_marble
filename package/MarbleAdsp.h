@@ -24,6 +24,12 @@ MarbleAdspChannel *marble_adsp_channel(const char *name, uint32_t intent_size, u
 /* Queues one message (at most MARBLE_ADSP_MAX_MESSAGE bytes): 0 queued, -1 queue full or too big, -2 bad arguments. */
 int marble_adsp_send(MarbleAdspChannel *channel, const void *data, uint32_t length);
 
+/* The independent SLPI GLINK endpoint. It uses the same channel ABI as ADSP,
+ * but has its own SMEM FIFOs and remote processor lifecycle. */
+MarbleAdspChannel *marble_slpi_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
+                                      const MarbleAdspClient *client, void *context) __attribute__((weak_import));
+int marble_slpi_send(MarbleAdspChannel *channel, const void *data, uint32_t length) __attribute__((weak_import));
+
 /* Shared IPCC / AOSS QMP hooks for peer subsystems (e.g. MarbleModem). */
 typedef void (*MarbleMpssIrqFn)(uint32_t signal, void *context);
 void marble_adsp_set_mpss_irq(MarbleMpssIrqFn fn, void *context);

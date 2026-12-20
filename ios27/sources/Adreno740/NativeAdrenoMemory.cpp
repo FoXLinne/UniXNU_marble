@@ -6,6 +6,12 @@ extern "C" {volatile uint32_t native_adreno_trace_stage;}
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <kern/task.h>
+#if defined(MARBLE_IOS27_GPU)
+#include <mach/vm_param.h>
+static constexpr size_t kCpuPage=PAGE_SIZE;
+#else
+static constexpr size_t kCpuPage=4096;
+#endif
 extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);
 
 static bool outputWidth(unsigned bits)
@@ -191,18 +197,21 @@ IOReturn NativeAdrenoMemory::allocate(size_t bytes,unsigned bits,bool contiguous
     uint64_t limit=UINT64_C(1)<<bits;
     IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
     if(contiguous)options|=kIOMemoryPhysicallyContiguous;
-    descriptor_=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,bytes,(limit-1)&~UINT64_C(4095));
+    // Own whole CPU pages for cache mode changes. The SMMU sees only the requested logical bytes.
+    if(bytes>SIZE_MAX-(kCpuPage-1))return kIOReturnBadArgument;
+    const size_t backing=(bytes+kCpuPage-1)&~(kCpuPage-1);
+    descriptor_=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,backing,(limit-1)&~uint64_t(kCpuPage-1));
     if(!descriptor_) {noteKernelFailure(1,kIOReturnNoMemory,bytes,bits,contiguous);return kIOReturnNoMemory;}
     status=descriptor_->prepare();
     if(status!=kIOReturnSuccess) {noteKernelFailure(2,status,bytes,bits,contiguous);descriptor_->release();descriptor_=nullptr;return status;}
     prepared_=true;bytes_=bytes;mapping_=descriptor_->getBytesNoCopy();
     status=kIOReturnUnsupported;
-    if(!mapping_ || ((uintptr_t)mapping_&4095) || bytes>UINTPTR_MAX-(uintptr_t)mapping_ ||
-        descriptor_->getLength()!=bytes)goto failed;
+    if(!mapping_ || ((uintptr_t)mapping_&(kCpuPage-1)) || backing>UINTPTR_MAX-(uintptr_t)mapping_ ||
+        descriptor_->getLength()!=backing)goto failed;
     status=takeSegments(descriptor_,bytes,limit,contiguous);
     if(status!=kIOReturnSuccess)goto failed;
-    bzero(mapping_,bytes);
-    status=NativeAdrenoMaintainOwnedPages(mapping_,bytes,NativeAdrenoClean);
+    bzero(mapping_,backing);
+    status=NativeAdrenoMaintainOwnedPages(mapping_,backing,NativeAdrenoClean);
     if(status!=kIOReturnSuccess)goto failed;
     NativeAdrenoNotePhase(NativeAdrenoPhaseAllocate,bytes);
     noteOwned(spans_,span_count_,true);owned_=true;
@@ -238,14 +247,14 @@ static IOBufferMemoryDescriptor *systemDescriptor(size_t bytes,bool write_combin
     if(failedBytes && now-failedAt>=backoff)failedBytes=0;
     if(contigKiB && bytes>=size_t(contigKiB)*1024 && bytes<=contigMax && !(failedBytes && bytes>=failedBytes)) {
         IOBufferMemoryDescriptor *run=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(nullptr,
-            (options&~static_cast<IOOptionBits>(kIOMemoryPageable))|static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),bytes,UINT64_C(0xfffffffff000));
+            (options&~static_cast<IOOptionBits>(kIOMemoryPageable))|static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),bytes,UINT64_C(0xffffffffffff)&~uint64_t(kCpuPage-1));
         if(run && run->prepare()==kIOReturnSuccess) {native_adreno_bo_contig[0]=native_adreno_bo_contig[0]+1;return run;}
         if(run)run->release();
         native_adreno_bo_contig[1]=native_adreno_bo_contig[1]+1;
         if(!failedBytes || bytes<failedBytes)failedBytes=bytes;
         failedAt=now;
     }
-    IOBufferMemoryDescriptor *descriptor=IOBufferMemoryDescriptor::inTaskWithOptions(nullptr,options,bytes,4096);
+    IOBufferMemoryDescriptor *descriptor=IOBufferMemoryDescriptor::inTaskWithOptions(nullptr,options,bytes,kCpuPage);
     if(made)*made=mach_absolute_time();
     if(descriptor && descriptor->prepare()!=kIOReturnSuccess) {descriptor->release();descriptor=nullptr;}
     if(wired)*wired=mach_absolute_time();
@@ -485,7 +494,7 @@ IOReturn NativeAdrenoMemory::release()
          * of system memory maps its VM object, which keeps the pages until the view goes. */
         for(size_t i=0;i<span_count_ && i<64;++i) {
             char name[17]={};void *pmap=nullptr;uint64_t va=0;
-            if(native_pmap_user_mappings((ppnum_t)(spans_[i].physical>>12),&pmap,&va,name)) {
+            if(native_pmap_user_mappings((ppnum_t)(spans_[i].physical/kCpuPage),&pmap,&va,name)) {
                 native_adreno_free_user_mapped[0]=native_adreno_free_user_mapped[0]+1;
                 native_adreno_free_user_mapped[1]=(uint32_t)(va>>12);
                 break;

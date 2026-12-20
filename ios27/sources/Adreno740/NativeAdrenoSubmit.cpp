@@ -89,7 +89,8 @@ static bool indirectBuffer(uint32_t header) {return (header>>28)==7u && ((header
 static void findIb2(const NativeAdrenoVm *vm,const uint32_t *ring_words,size_t ring_count,uint32_t ib2_low)
 {
     uint32_t out[14]={};
-    static uint32_t chunk[1024];
+    uint32_t *chunk=static_cast<uint32_t *>(IOMalloc(1024*sizeof(uint32_t)));
+    if(!chunk)return;
     uint32_t index=0;
     for(size_t i=0;i+3<ring_count && index<256;++i) {
         if(!indirectBuffer(ring_words[i]))continue;
@@ -114,6 +115,7 @@ static void findIb2(const NativeAdrenoVm *vm,const uint32_t *ring_words,size_t r
         }
         ++index;
     }
+    IOFree(chunk,1024*sizeof(uint32_t));
     for(unsigned i=0;i<14;++i)native_adreno_stall_find[i]=out[i];
 }
 /* Where the stalled job's commands hold the faulting address: every IB1 of the job and every IB2 those name (up to 512) are read for
@@ -125,9 +127,17 @@ static void findIb2(const NativeAdrenoVm *vm,const uint32_t *ring_words,size_t r
 extern "C" {volatile uint32_t native_adreno_stall_fault[32];}
 static void findFault(const NativeAdrenoVm *vm,const uint32_t *ring_words,size_t ring_count,uint32_t far_low)
 {
+    struct Scratch {
+        uint32_t chunk[1024];
+        uint64_t ib2s[512];
+        uint32_t ib2_size[512];
+    };
+    Scratch *s=static_cast<Scratch *>(IOMalloc(sizeof(Scratch)));
+    if(!s)return;
     uint32_t out[32]={};
-    static uint32_t chunk[1024];
-    static uint64_t ib2s[512];static uint32_t ib2_size[512];
+    uint32_t *chunk=s->chunk;
+    uint64_t *ib2s=s->ib2s;
+    uint32_t *ib2_size=s->ib2_size;
     uint32_t ib2_count=0,best=0xffffffffu;
     auto scan=[&](uint64_t ib,uint32_t dwords,uint32_t level) {
         ++out[30];
@@ -160,6 +170,7 @@ static void findFault(const NativeAdrenoVm *vm,const uint32_t *ring_words,size_t
         i+=3;
     }
     for(uint32_t i=0;i<ib2_count;++i)scan(ib2s[i],ib2_size[i],2);
+    IOFree(s,sizeof(Scratch));
     for(unsigned i=0;i<32;++i)native_adreno_stall_fault[i]=out[i];
 }
 static uint32_t stall_fence,stall_timeouts,stall_stage;   /* stage: 0 none yet, 1 write pointer given again, 2 translations dropped, 3 bus drained */

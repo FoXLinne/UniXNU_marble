@@ -46,6 +46,8 @@ void qcom_qrtr_init(QcomQrtr *q, uint32_t local_node, QcomQrtrSend send, void *s
 /* Adds one of our services (instance as announced: version | instance << 8) on port; announced to the remote after its hello, or at
  * once when that has been. Returns 0, or -1 when full. */
 int qcom_qrtr_add_service(QcomQrtr *q, uint32_t service, uint32_t instance, uint32_t port, QcomQrtrReceive receive, void *context);
+/* Adds a receive-only local endpoint without announcing a server to the remote. */
+int qcom_qrtr_add_endpoint(QcomQrtr *q, uint32_t port, QcomQrtrReceive receive, void *context);
 /* The link is up: says hello. */
 void qcom_qrtr_start(QcomQrtr *q);
 /* One received packet. Returns 0, or -1 when it was not a valid packet. */

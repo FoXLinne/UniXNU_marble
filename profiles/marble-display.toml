@@ -21,3 +21,26 @@ corner_radius_pixels = 100.0
 sensor_width_pixels = 288.0
 sensor_height_pixels = 84.0
 sensor_top_pixels = 18.0
+
+# iOS 27 only. Panel overlay from android_device_xiaomi_marble at
+# 4a7dfc0fc8b08aac6cecf2a9e76324228d1f006d, Frameworks/res/values/{config,dimens}.xml.
+# The rectangle is the centered cutout exclusion, not the lens diameter.
+[layout_ios27]
+logical_width = 360.0
+reference_height = 800.0
+home_screen = "D52"
+standard_width_pixels = 1080
+standard_height_pixels = 2400
+zoomed_width_pixels = 972
+zoomed_height_pixels = 2160
+zoomed_screen_category = 12
+# Android's software panel radius. Keep keyboard styling independent.
+corner_radius_pixels = 70.0
+# Physical camera keep-out measured from the top edge, centered horizontally.
+cutout_width_pixels = 56.0
+cutout_height_pixels = 94.0
+# SpringBoard's horizontal aperture, independent of the physical keep-out.
+sensor_width_pixels = 288.0
+sensor_height_pixels = 84.0
+sensor_top_pixels = 18.0
+single_cutout = true
