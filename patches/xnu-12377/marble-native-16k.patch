@@ -1,0 +1,13 @@
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -24,7 +24,9 @@
+ #define __ARM_VFP__               4
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
+-#define __ARM64_PMAP_SUBPAGE_L1__ 1
++/* SM7475: full L1, 47-bit TTBR0 and TTBR1, native 16 KiB translations. */
++#define __ARM_16K_PG__            1
++#define MARBLE_NATIVE_16K          1
+ /* sheng: the ADT marks A510 cores as an E cluster and the rest as a P cluster, scheduled by Edge. */
+ #define __ARM_AMP__               1
+ 

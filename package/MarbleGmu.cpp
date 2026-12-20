@@ -13,6 +13,9 @@
 #include "MarbleGpu.h"
 #include "MarbleGpuIdlePolicy.h"
 #include <kern/clock.h>
+#ifdef MARBLE_IOS27
+extern "C" void marble_render_submit(void);
+#endif
 
 extern "C" const uint8_t marble_gmu_firmware[];
 extern "C" const uint64_t marble_gmu_firmware_size;
@@ -407,6 +410,9 @@ struct Gmu {
 Gmu *device;
 bool ready;
 MarbleGpuIdlePolicy idlePolicy;
+#ifdef MARBLE_IOS27
+MarbleGpuQuiet gpuQuiet;
+#endif
 uint64_t runtimeMicros() {
     clock_sec_t seconds=0;clock_usec_t micros=0;
     clock_get_system_microtime(&seconds,&micros);
@@ -421,7 +427,11 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
     const bool panelOn=marble_backlight_stats[7]!=0;
     marble_gpu_idle_power[0]=1;marble_gpu_idle_power[9]=panelOn;
     marble_gpu_idle_power[10]=pending;
+#ifdef MARBLE_IOS27
+    const bool idle=gpuQuiet.eligible(mayIdle,panelOn,pending,runtimeMicros());
+#else
     const bool idle=mayIdle && !panelOn && !pending;
+#endif
     const int status=idlePolicy.change(idle,[](unsigned level,unsigned bandwidth)->int {
         ++marble_gpu_idle_power[level==1?2:3];
         const uint64_t began=runtimeMicros();
@@ -440,6 +450,11 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
         }
         return result;
     });
+#ifdef MARBLE_IOS27
+    if(!status && !mayIdle && panelOn) marble_render_submit();
+    if(!status && !marble_gpu_idle_power[11] && !idlePolicy.needsRestore())
+        marble_gpu_idle_power[11]=580000000;
+#endif
     marble_gpu_idle_power[1]=idlePolicy.lowConfirmed();
     marble_gpu_idle_power[13]=idlePolicy.needsRestore();
     marble_gpu_idle_power[14]=idlePolicy.idleDisabled();

@@ -21,7 +21,8 @@ typedef struct { CHAR8 Name[16]; UINT32 Size, Reserved; } PAYLOAD_BLOB;
 
 STATIC UINT8 *mVolume;
 STATIC UINTN mVolumeSize;
-STATIC BOOLEAN mRootStage, mRootStorage;
+STATIC BOOLEAN mRootStage, mRootStorage, mSensorOnly;
+EFI_STATUS MarbleSensorSeed(CONST VOID *Seed, UINTN Bytes);
 STATIC BOOLEAN mResidentUsb;
 STATIC BOOLEAN mNativeUsb;
 STATIC BOOLEAN mGicAwake;
@@ -252,6 +253,7 @@ FindVolume(VOID)
     PAYLOAD_BLOB *Blob = (VOID *)Cursor;
     if (!Blob->Name[0] || Blob->Size > (UINTN)(End - Cursor - sizeof(*Blob))) break;
     if (CompareMem(Blob->Name,"root.gicawake",sizeof("root.gicawake"))==0) mGicAwake=TRUE;
+    if (CompareMem(Blob->Name, "root.sensors", sizeof("root.sensors")) == 0) mSensorOnly = TRUE;
     if (CompareMem(Blob->Name, "root.storage", sizeof("root.storage")) == 0) mRootStorage = TRUE;
     if (CompareMem(Blob->Name, "root.usb", sizeof("root.usb")) == 0) mResidentUsb = TRUE;
     if (CompareMem(Blob->Name, "root.nativeusb", sizeof("root.nativeusb")) == 0) mNativeUsb = TRUE;
@@ -299,7 +301,9 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
   MarbleRootUsbSetPreviousBootLog(mPreviousBootLog);
   ZeroMem((VOID *)(UINTN)0xB7000000, 0x100000);
   RecordFirmwareBootEvent(1);
-  if (mRootStorage) {
+  if (mSensorOnly && (!mResidentUsb || mRootStorage || mRootStage || mKernelPatch ||
+      mNativeUsb || !mTemporaryKernel)) return EFI_COMPROMISED_DATA;
+  if (mRootStorage || mSensorOnly) {
     if (mResidentUsb) {
       Status=mNativeUsb?MarbleRootUsbEnableNative():MarbleRootUsbEnableResident();
       if (EFI_ERROR(Status)) return BootReturn(Status,9);
@@ -316,7 +320,13 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     Status=MarbleRootUsbPrepare(NULL);
     if (EFI_ERROR(Status)) Print(L"RootStage USB: %r\r\n",Status);
     if (!EFI_ERROR(Status) && mTraceOffset) MarbleRootUsbConfigureBootLog(mTraceOffset);
-    Status=MarbleRootStorage(mTemporaryKernel,mTemporaryKernelBytes);
+    if (mSensorOnly) {
+      if (EFI_ERROR(Status)) return Status;
+      Status=MarbleSensorSeed(mTemporaryKernel,mTemporaryKernelBytes);
+      if (EFI_ERROR(Status)) return Status;
+    } else {
+      Status=MarbleRootStorage(mTemporaryKernel,mTemporaryKernelBytes);
+    }
     if (EFI_ERROR(Status)) { Print(L"UFS boot: %r\r\n",Status); return Status; }
     if (mKernelPatch) {
       Status=MarbleRootStoragePatch(mKernelPatch,mKernelPatchBytes);

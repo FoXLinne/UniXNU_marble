@@ -11,6 +11,7 @@
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/SimpleTextInEx.h>
 #include "../MarblePac.h"
+#include "../MarbleSensorSnapshot.h"
 #include "GunyahWatchdog.h"
 #include "MarbleCpuOwnership.h"
 #include "../MarbleUsbHealth.h"
@@ -22,12 +23,16 @@ BOOLEAN MarbleRootReadRegister(UINT32 *Destination, CONST VOID *Source, UINTN Re
 #define TRANSFER_BYTES 0x400000
 #define EP_OUT 0x01
 #define EP_IN 0x81
-#define KERNEL_ALIGNMENT_SLACK 0x200000ULL
+#define KERNEL_ALIGNMENT_SLACK 0x2000000ULL
 
 STATIC ROOT_USB_PROTOCOL *mUsb;
 STATIC EFI_CPU_ARCH_PROTOCOL *mCpu;
 STATIC UINT8 *mRx, *mTx;
 STATIC ROOT_STAGE_TABLE *mStage;
+STATIC BOOLEAN mSensorOnly;
+STATIC UINT64 mSensorStart;
+EFI_STATUS MarbleRootUsbResume(ROOT_STAGE_TABLE *Stage);
+STATIC EFI_STATUS SensorReturn(VOID) { return MarbleRootUsbResume(mStage); }
 STATIC UINTN mDisk;
 STATIC UINTN mLastBytes;
 STATIC UINT64 mLastOffset;
@@ -225,10 +230,14 @@ STATIC VOID ServiceWatchdog(VOID)
 {
   extern VOID MarbleRtcService(VOID);
   extern VOID MarbleDisplayService(VOID);
-  MarbleRtcService();
-  MarbleDisplayService();
+  if (!mSensorOnly) { MarbleRtcService(); MarbleDisplayService(); }
   if (!mWatchdogService) return;
   UINT64 Counter=RootCounter();
+  // Bound the diagnostic session if USB or kernel initialization stalls.
+  if (mSensorOnly && mSensorStart && Counter-mSensorStart > 120*mWatchdogFrequency) {
+    MarbleWatchdogCall(0x84000009,0,0,NULL);
+    return;
+  }
   if (Counter-mWatchdogLastPet<mWatchdogFrequency) return;
   // The resident service owns watchdog progress. USB cable removal and host
   // inactivity leave a running kernel independent of the diagnostic client.
@@ -747,7 +756,7 @@ STATIC EFI_STATUS InitializeUsb(VOID)
   mStage->WaitForHost = (UINTN)&MarbleRootUsb;
   mStage->KernelBytes = 0x200000000ULL;
   // DarwinBoot preserves the kernel virtual base's offset within a 2 MiB block.
-  mStage->KernelBase = (UINTN)AllocateAlignedPages(EFI_SIZE_TO_PAGES(mStage->KernelBytes+KERNEL_ALIGNMENT_SLACK),0x200000);
+  mStage->KernelBase = (UINTN)AllocateAlignedPages(EFI_SIZE_TO_PAGES(mStage->KernelBytes+KERNEL_ALIGNMENT_SLACK),KERNEL_ALIGNMENT_SLACK);
   if (!mStage->KernelBase) return EFI_OUT_OF_RESOURCES;
   Print(L"Kernel RAM: 0x%lx bytes\r\n",mStage->KernelBytes);
   Print(L"Kernel base: %p\r\n",(VOID *)(UINTN)mStage->KernelBase);
@@ -755,6 +764,66 @@ STATIC EFI_STATUS InitializeUsb(VOID)
   if (EFI_ERROR(Status)) return Status;
 StartUsb:
   return RestartUsb();
+}
+
+// DarwinBoot consumes Disks[2] independently of DiskCount. There are no
+// root volumes in this mode, no GPT lookup and no SHNGROOT fallback.
+EFI_STATUS MarbleSensorSeed(CONST VOID *Seed, UINTN Bytes)
+{
+  if (!mStage || !mResidentService || mNativeTransport || !Seed ||
+      Bytes<=0x100000 || Bytes%4096 || mStage->DiskCount || mStage->Disks[2].Count ||
+      ((UINTN)mStage&4095)) return EFI_INVALID_PARAMETER;
+  CONST UINT8 *Mailbox=(CONST UINT8 *)Seed+Bytes-0x100000;
+  if (CompareMem(Mailbox,"ROOTLOG1",8) || CompareMem(Mailbox+MARBLE_SLPI_DESCRIPTOR,"SLPIFW1",8) ||
+      ReadUnaligned64((CONST UINT64 *)(Mailbox+56)) || Mailbox[64] ||
+      CompareMem(Mailbox+8192,"SENSOR01",8)) return EFI_COMPROMISED_DATA;
+  VOID *Ram=AllocateAlignedPages(EFI_SIZE_TO_PAGES(Bytes),16384);
+  if (!Ram) return EFI_OUT_OF_RESOURCES;
+  CopyMem(Ram,Seed,Bytes);
+  ROOT_STAGE_DISK *Kernel=&mStage->Disks[2];
+  Kernel->Bytes=Kernel->Received=Bytes;
+  Kernel->Count=1;
+  Kernel->Extents[0]=(ROOT_STAGE_EXTENT){(UINTN)Ram,Bytes};
+  MARBLE_SENSOR_SNAPSHOT *View=(VOID *)((UINT8 *)mStage+MARBLE_SENSOR_OFFSET);
+  ZeroMem(View,sizeof(*View));
+  View->magic=MARBLE_SENSOR_MAGIC;
+  View->version=1;
+  View->bytes=sizeof(*View);
+  // Allocate USB DMA before DarwinBoot finalizes its memory map. On a
+  // kernel return keep exactly one consumer on the resident service core.
+  if (!mExport && EFI_ERROR(mUsb->AllocateTransferBuffer(TRANSFER_BYTES,(VOID **)&mExport)))
+    return EFI_OUT_OF_RESOURCES;
+  mStage->WaitForHost=(UINTN)&SensorReturn;
+  mSensorStart=RootCounter();
+  mSensorOnly=TRUE;
+  // A single PMIC observer read satisfies IOKitInitializeTime. Neither
+  // disk-based calibration nor the firmware clock-update service runs.
+  extern VOID MarbleRtcPrepare(ROOT_STAGE_TABLE *Stage);
+  MarbleRtcPrepare(mStage);
+  EFI_STATUS Status=mCpu->FlushDataCache(mCpu,(UINTN)Ram,Bytes,EfiCpuFlushTypeWriteBack);
+  if (EFI_ERROR(Status)) return Status;
+  return mCpu->FlushDataCache(mCpu,(UINTN)mStage,4096,EfiCpuFlushTypeWriteBack);
+}
+
+// Invalidate only XNU's dedicated cache lines. Refuse a torn copy even
+// when the kernel is updating the snapshot during a host transfer.
+STATIC BOOLEAN SensorSnapshot(VOID)
+{
+  volatile MARBLE_SENSOR_SNAPSHOT *View=(VOID *)((UINT8 *)mStage+MARBLE_SENSOR_OFFSET);
+  for (UINTN Attempt=0;Attempt<4;Attempt++) {
+    for (UINTN Offset=0;Offset<sizeof(*View);Offset+=64)
+      __asm__ volatile("dc ivac, %0" :: "r"((UINTN)View+Offset) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+    UINT32 Before=View->sequence;
+    if (!Before || (Before&1)) continue;
+    CopyMem(mExport,(CONST VOID *)View,sizeof(*View));
+    __asm__ volatile("dsb sy\n\tdc ivac, %0\n\tdsb sy" :: "r"((UINTN)View) : "memory");
+    if (Before==View->sequence && ((MARBLE_SENSOR_SNAPSHOT *)mExport)->sequence==Before) {
+      mExportBytes=sizeof(*View);
+      return TRUE;
+    }
+  }
+  return FALSE;
 }
 
 EFI_STATUS MarbleRootUsbPrepare(ROOT_STAGE_TABLE *Stage)
@@ -846,6 +915,31 @@ EFI_STATUS MarbleRootUsbContinue(VOID)
     CHAR8 *Command = (CHAR8 *)mRx;
     ROOT_STAGE_DISK *Disk = &mStage->Disks[mDisk];
     if (AsciiStrCmp(Command,"upload")) mExportBytes=0;
+    if (mSensorOnly) {
+      if (!AsciiStrCmp(Command,"oem sensors")) {
+        if (!mExport && EFI_ERROR(mUsb->AllocateTransferBuffer(TRANSFER_BYTES,(VOID **)&mExport))) {
+          Reply("FAIL","snapshot buffer unavailable"); continue;
+        }
+        if (mKernelRunning && SensorSnapshot()) Reply("OKAY","");
+        else Reply("FAIL","sensor snapshot pending");
+        continue;
+      }
+      if (!AsciiStrCmp(Command,"getvar:sensor-state")) {
+        CHAR8 Text[56];
+        Hex(Text,mKernelRunning,1); Text[1]=':';
+        Hex(Text+2,mServiceStarted,1); Text[3]=':';
+        Hex(Text+4,mStage->ReturnCount,16); Text[20]=':';
+        Hex(Text+21,mStage->UsbKernel.Ready,8); Text[29]=':';
+        Hex(Text+30,mUsbErrors,8); Text[38]=0;
+        Reply("OKAY",Text); continue;
+      }
+      if (AsciiStrCmp(Command,"getvar:version") && AsciiStrCmp(Command,"getvar:kernel-ready") &&
+          AsciiStrCmp(Command,"oem firmware-log") && AsciiStrCmp(Command,"getvar:usb-stats") &&
+          AsciiStrCmp(Command,"getvar:watchdog") && AsciiStrCmp(Command,"oem boot-log") &&
+          AsciiStrCmp(Command,"reboot-bootloader") && (AsciiStrCmp(Command,"upload") || !mExportBytes)) {
+        Reply("FAIL","sensor diagnostics only"); continue;
+      }
+    }
     if (!AsciiStrCmp(Command,"getvar:version")) Reply("OKAY","RootStage2");
     else if (!AsciiStrCmp(Command,"getvar:return-usb-status")) {
       CHAR8 Text[17]; Hex(Text,mReturnUsbStatus,16); Reply("OKAY",Text);

@@ -13,11 +13,13 @@
 #include <pexpert/pexpert.h>
 #include <Protocol/RootStage.h>
 #include "MarbleScanout.h"
+#include "MarbleBootBar.h"
 #include "MarbleScanoutWire.h"
 
 extern "C" {
 IOReturn native_marble_kernel_panel_control(uint32_t,uint32_t,volatile MARBLE_SCANOUT *);
 volatile uint64_t marble_scanout_state[17];
+extern volatile int32_t native_battery_stats[16];
 volatile uint64_t marble_panel_dcs_state[8];
 volatile uint32_t marble_panel_mode_state[12];
 volatile uint64_t marble_scanout_latch_ticks[2048];
@@ -28,6 +30,32 @@ uint32_t marble_scanout_registers[8][8];
 volatile uint32_t native_ufs_dpu_smmu[24];
 volatile uint32_t native_ufs_dpu_state;
 volatile uint32_t native_ufs_dpu_check[8];
+}
+extern "C" { volatile uint32_t marble_boot_bar[4]; }
+// Only update the firmware's marked strip before the first native scanout.
+// Neither the kernel's text console nor an iOS surface is a progress target.
+extern "C" void marble_boot_milestone(unsigned stage) {
+    if (stage<5 || stage>8 || marble_scanout_latch_count) return;
+    PE_Video v={};
+    if (PE_current_console(&v) || v.v_baseAddr!=MarbleSplashBase || v.v_depth!=32 ||
+        v.v_rotate || v.v_width!=1080 || v.v_height!=2400 || v.v_rowBytes!=4320) return;
+    auto *mem=IODeviceMemory::withRange(MarbleSplashBase+MARBLE_BAR_Y*4320ULL,16u*4320u);
+    auto *map=mem?mem->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+    OSSafeReleaseNULL(mem);
+    if (!map) return;
+    auto *strip=reinterpret_cast<volatile unsigned *>(map->getVirtualAddress());
+    if (strip && map->getLength()>=16u*4320u && !marble_scanout_latch_count &&
+        (strip[5*1080+310]&0xffffffu)==MARBLE_BAR_INK &&
+        (strip[5*1080+769]&0xffffffu)==MARBLE_BAR_TRACK) {
+        unsigned old=__atomic_load_n(marble_boot_bar,__ATOMIC_ACQUIRE);
+        if (stage>old && __atomic_compare_exchange_n(marble_boot_bar,&old,stage,false,
+            __ATOMIC_ACQ_REL,__ATOMIC_RELAXED)) {
+            marbleBootBar(strip,stage);
+            __asm__ volatile("dsb sy" ::: "memory");
+            __atomic_fetch_add(marble_boot_bar+1,1u,__ATOMIC_RELAXED);
+        }
+    } else __atomic_fetch_add(marble_boot_bar+2,1u,__ATOMIC_RELAXED);
+    map->release();
 }
 namespace {
 // Sheng display translation, with marble stream IDs from marble_live.dts.
@@ -229,6 +257,7 @@ bool configure() {
     marble_scanout_state[10]=mailbox->version;marble_scanout_state[11]=video.v_baseAddr;
     marble_scanout_state[12]=video.v_rowBytes;marble_scanout_state[13]=layout.slotBytes;
     marble_scanout_state[16]=mailbox->flush_mask;
+    marble_boot_milestone(7);
     ready=true;failed=false;marble_scanout_state[0]=2;
     IOLog("MarbleScanout: kernel MMIO buffers=%u pipes=%x span=%llu\n",MarbleScanoutSlots,mailbox->pipe_mask,layout.slotBytes);
     return true;
@@ -246,6 +275,7 @@ IOReturn scanoutCommit(uint32_t slot) {
         if (source<mailbox->base || source-mailbox->base>=layout.slotBytes ||
             address+source-mailbox->base>UINT32_MAX) return kIOReturnBadArgument;
     }
+    // GPU fence is complete and the new slot has not been handed to DPU.
     for (unsigned i=0;i<8;++i) if (mask&(1U<<i))
         scanoutMdp[(pipes[i]+0x14)/4]=uint32_t(address+marble_scanout_registers[i][2]-mailbox->base);
     __asm__ volatile("dsb sy" ::: "memory");
@@ -364,6 +394,7 @@ extern "C" IOReturn native_gop_scanout_present(uint32_t slot) {
     if (failed) {IOLockUnlock(scanoutLock);return kIOReturnNotReady;}
     IOReturn status=settlePending();
     if (!status && !ownership.begin(slot)) {IOLockUnlock(scanoutLock);return kIOReturnNotReady;}
+    if (!status && !marble_scanout_latch_count) marble_boot_milestone(8);
     if (!status) {marble_scanout_state[8]=ownership.pending;status=scanoutCommit(slot);}
     if (status) failed=true;
     IOLockUnlock(scanoutLock);return status;

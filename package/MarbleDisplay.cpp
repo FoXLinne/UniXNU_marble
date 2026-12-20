@@ -15,6 +15,9 @@
 #include <kern/thread.h>
 #include "MarbleInputLatency.h"
 #include "MarblePlatformMatch.h"
+#ifdef MARBLE_IOS27
+#include "OriginalLegacyFramebufferABI.h"
+#endif
 
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" kmod_info_t g_kernel_kmod_info;
@@ -53,6 +56,9 @@ extern volatile uint32_t native_legacy_surfaces[14], native_legacy_direct[14];
 volatile uint64_t marble_display_mapping, marble_display_bytes, marble_display_copy_ticks;
 uint32_t *marble_display_pixels;
 uint32_t marble_display_geometry[3];
+#ifdef MARBLE_IOS27
+uint64_t marble_canvas_rects;
+#endif
 uint32_t marble_display_snapshot_ready;
 uint64_t marble_display_timing[17];
 volatile uint32_t marble_display_timing_state, marble_display_timing_error;
@@ -216,6 +222,18 @@ void native_legacy_frame_colors_observed(const uint32_t *colors, const uint64_t 
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *request, const void *surface)
 {
     if(accepted)native_marble_input_swap_begin(request);
+#ifdef MARBLE_IOS27
+    // One coherent snapshot of the last validated surface, in scanout pixels.
+    if (accepted && request && surface) {
+        uint64_t snapshot = 0;
+        for (unsigned i = 0; i < 2; ++i) {
+            uint32_t wh[2];
+            memcpy(wh, static_cast<const uint8_t *>(request) + (i ? kRequestRect1 : kRequestRect0) + 8, sizeof(wh));
+            snapshot |= (uint64_t(wh[0] & 0xffff) | (uint64_t(wh[1] & 0xffff) << 16)) << (32 * i);
+        }
+        __atomic_store_n(&marble_canvas_rects, snapshot, __ATOMIC_RELAXED);
+    }
+#endif
     marble_display_validation = reason;
     if (!accepted) {
         ++marble_display_rejections;
@@ -322,6 +340,19 @@ void native_marble_display_start(void)
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
     OSData *pitch = chosen ? OSDynamicCast(OSData, chosen->getProperty("dot-pitch")) : nullptr;
     if (pitch && pitch->getLength() == sizeof(uint32_t)) nub->setProperty("dot-pitch", pitch);
+#ifdef MARBLE_IOS27
+    OSData *cw = chosen ? OSDynamicCast(OSData, chosen->getProperty("canvas-width")) : nullptr;
+    OSData *ch = chosen ? OSDynamicCast(OSData, chosen->getProperty("canvas-height")) : nullptr;
+    uint32_t width = 0, height = 0;
+    if (cw && ch && cw->getLength() == sizeof(width) && ch->getLength() == sizeof(height)) {
+        memcpy(&width, cw->getBytesNoCopy(), sizeof(width));
+        memcpy(&height, ch->getBytesNoCopy(), sizeof(height));
+        if (width == video.v_width && height == video.v_height) {
+            nub->setProperty("canvas-width", cw);
+            nub->setProperty("canvas-height", ch);
+        }
+    }
+#endif
     OSSafeReleaseNULL(chosen);
     if (!nub->attach(parent) || !nub->start(parent)) panic("MarbleDisplay: provider start");
     nub->registerService(kIOServiceSynchronous);

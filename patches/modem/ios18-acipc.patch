@@ -1,0 +1,373 @@
+diff --git a/coachz_baseband.cpp b/coachz_baseband.cpp
+index fae6161..5ebde58 100644
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -58,14 +58,14 @@ static thread_call_t bb_complete_call;
+ static struct cbq_bridge bb_qmux;
+ static struct cbs_device bb_sahara;
+ static struct cbc_state bb_control;
+-static bb_channel bb_ch[CBH_PUBLISHED];
++static bb_channel *bb_ch;
+ static bb_tx bb_txq[BB_TX];
+ static uint32_t bb_tx_head, bb_tx_count, bb_tx_dropped;
+ static void (*bb_send)(uint32_t local_port, uint32_t node, uint32_t port, const void *message, uint32_t length);
+ static void (*bb_del_client)(uint32_t local_port);
+ static int bb_published;
+ static uint32_t bb_private_seen[64], bb_private_count, bb_ctl_logged;
+-static uint8_t bb_out[BB_FRAME_MAX];     // answers built under the lock
++static uint8_t *bb_out;     // answers built under the lock
+ static struct cbp_client bb_pdp_clients[CBQ_MAX_CLIENTS];
+ static uint32_t bb_pdp_owners[CBQ_MAX_CLIENTS];
+ static struct cbd_setup bb_data;         // the data port setup ModemManager runs for IPA (coachz_bb_data.h)
+@@ -129,6 +129,9 @@ static void bb_init(void)
+ {
+   if (bb_lock) return;
+   bb_lock = IOLockAlloc();
++  bb_ch = static_cast<bb_channel *>(IOMallocData(sizeof(bb_channel) * CBH_PUBLISHED));
++  if (bb_ch) bzero(bb_ch, sizeof(bb_channel) * CBH_PUBLISHED);
++  bb_out = static_cast<uint8_t *>(IOMallocData(BB_FRAME_MAX));
+   bb_complete_call = thread_call_allocate(bb_complete, nullptr);
+   cbq_init(&bb_qmux);
+   bb_esim_in = static_cast<uint8_t *>(IOMallocData(BB_ESIM_BYTES));
+@@ -235,12 +238,17 @@ static void bb_queue_tx(uint32_t local_port, uint32_t node, uint32_t port, const
+ // BBUEUR13Loader pushes the SBL with SendImage on pbl, frees that transport, opens sahara and waits 40 s for the loaded SBL's HELLO there. So the
+ // HELLO goes out when sahara opens after a SendImage.
+ static bool bb_boot_image_sent;
++// Per-boot PBL telemetry. Keep only selector counts and sizes, never image contents or addresses.
++// 0..12 selectors, 13 unknown, 14 async images, 15 reply errors, 16..20 register sizes,
++// 21 last image size, 22 last async reply status, 23 SAHARA HELLO count.
++static uint32_t bb_pbl_stats[24] __attribute__((used));
+ 
+ static void bb_sahara_restart(void)
+ {
+   struct cbs_out o;
+   bb_flush(CBH_SAHARA);
+   cbs_init(&bb_sahara, bb_sahara_images, sizeof bb_sahara_images / sizeof bb_sahara_images[0], 0x10000);
++  __atomic_fetch_add(&bb_pbl_stats[23], 1u, __ATOMIC_RELAXED);
+   cbs_start(&bb_sahara, &o);
+   for (uint32_t i = 0; i < o.count; i++) bb_push(CBH_SAHARA, o.data[i], o.len[i]);
+   printf("COACHZ baseband: sahara hello\n");
+@@ -324,7 +332,7 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
+   if (r.service == CBD_SVC_WDS) bb_pdp_note(r.local_port, r.cid, r.channel, sdu, r.len);
+   bb_sim_request(r, sdu);
+   if (r.service == CBE_SVC_UIM && bb_esim.route_failed) {
+-    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_INTERNAL, nullptr, 0, bb_out, sizeof bb_out);
++    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_INTERNAL, nullptr, 0, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, n);
+     return;
+   }
+@@ -337,7 +345,7 @@ static void bb_to_modem(const struct cbq_result &r, const uint8_t *sdu)
+       bb_uim_held[slot] = { r.local_port, r.node, r.port, r.len, copy };
+       bb_uim_cid[slot] = r.cid;
+     } else {
+-      const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_DEVICE_IN_USE, nullptr, 0, bb_out, sizeof bb_out);
++      const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_DEVICE_IN_USE, nullptr, 0, bb_out, BB_FRAME_MAX);
+       if (n) bb_push(r.channel ? CBH_QMUX2 : CBH_QMUX1, bb_out, n);
+     }
+     return;
+@@ -399,7 +407,7 @@ static void bb_esim_step(void)
+     if (bb_ch[channel].count == BB_QUEUE) break;
+     const uint32_t chunk = bb_esim.done_chunk, pending = bb_esim.done_pending, queued = bb_ch[channel].count;
+     uint8_t qmux = 0;
+-    const uint32_t n = cbe_output(&bb_esim, &qmux, bb_out, sizeof bb_out);
++    const uint32_t n = cbe_output(&bb_esim, &qmux, bb_out, BB_FRAME_MAX);
+     if (!n) break;
+     bb_push(channel, bb_out, n);
+     if (bb_ch[channel].count == queued) { bb_esim.done_chunk = chunk; bb_esim.done_pending = (uint8_t)pending; break; }
+@@ -416,7 +424,7 @@ static void bb_activation_indicate(void)
+   if (!bb_act_known) return;
+   uint8_t tlvs[CBD_ACTIVATION_SIM_TLVS];
+   const uint32_t t = cbd_activation_state(tlvs, sizeof tlvs, bb_iccid_known ? bb_iccid : nullptr, bb_imsi_known ? bb_imsi : nullptr);
+-  const uint32_t n = cbq_private_indication(CBD_BSP_ACTIVATION_REGISTER, CBD_SVC_BSP, bb_act_cid, tlvs, t, bb_out, sizeof bb_out);
++  const uint32_t n = cbq_private_indication(CBD_BSP_ACTIVATION_REGISTER, CBD_SVC_BSP, bb_act_cid, tlvs, t, bb_out, BB_FRAME_MAX);
+   if (n) bb_push(bb_act_channel, bb_out, n);
+ }
+ 
+@@ -458,8 +466,8 @@ static int bb_private_answer(uint32_t channel, const struct cbq_result &r, const
+   const uint32_t message = (uint32_t)(sdu[3] | sdu[4] << 8);
+   if (r.service == CBE_SVC_VINYL) {
+     const uint32_t n = bb_esim_in && bb_esim_resp ?
+-      cbe_host(&bb_esim, r.channel, r.cid, sdu, r.len, bb_out, sizeof bb_out, bb_now_ms()) :
+-      cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_NO_MEMORY, nullptr, 0, bb_out, sizeof bb_out);
++      cbe_host(&bb_esim, r.channel, r.cid, sdu, r.len, bb_out, BB_FRAME_MAX, bb_now_ms()) :
++      cbq_private_answer(sdu, r.service, r.cid, CBE_ERR_NO_MEMORY, nullptr, 0, bb_out, BB_FRAME_MAX);
+     if (!n) return 0;
+     if (n != CBE_DEFERRED) bb_push(channel, bb_out, n);
+     return 1;
+@@ -470,13 +478,13 @@ static int bb_private_answer(uint32_t channel, const struct cbq_result &r, const
+     if (!cbd_bsp_file_segment(sdu, r.len, &f)) return 0;
+     uint8_t tlvs[8];
+     const uint32_t t = cbd_bsp_file_answer(&f, tlvs, sizeof tlvs);
+-    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, tlvs, t, bb_out, sizeof bb_out);
++    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, tlvs, t, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+     if (f.segment + 1u == f.count) {
+       // The file is complete: report it received as an Apple modem does (FileTransferStatus), or CommCenter times out after 22 s.
+       uint8_t done[12];
+       const uint32_t d = cbd_bsp_file_done(&f, done, sizeof done);
+-      const uint32_t m = cbq_private_indication(CBD_BSP_FILE_TRANSFER_STATUS, r.service, r.cid, done, d, bb_out, sizeof bb_out);
++      const uint32_t m = cbq_private_indication(CBD_BSP_FILE_TRANSFER_STATUS, r.service, r.cid, done, d, bb_out, BB_FRAME_MAX);
+       if (m) bb_push(channel, bb_out, m);
+       printf("COACHZ baseband: carrier file type %u taken (%u segments, last %u bytes), dropped, transfer status sent\n", f.type, f.count, f.bytes);
+     }
+@@ -485,18 +493,18 @@ static int bb_private_answer(uint32_t channel, const struct cbq_result &r, const
+   if (r.service == CBD_SVC_BSP && message == CBD_BSP_CHIP_INFO) {
+     uint8_t tlvs[12];
+     const uint32_t t = cbd_bsp_chip_info(CBS_CHIP_ID, CBS_SERIAL, tlvs, sizeof tlvs);
+-    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, tlvs, t, bb_out, sizeof bb_out);
++    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, tlvs, t, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+     return 1;
+   }
+   if (r.service == CBD_SVC_BSP && message == CBD_BSP_SET_CONFIG) {
+-    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, nullptr, 0, bb_out, sizeof bb_out);
++    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, nullptr, 0, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+     printf("COACHZ baseband: baseband config (SetConfig) taken\n");
+     return 1;
+   }
+   if (r.service == CBD_SVC_BSP && message == CBD_BSP_ACTIVATION_REGISTER) {
+-    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, 0, 0, bb_out, sizeof bb_out);
++    const uint32_t n = cbq_private_answer(sdu, r.service, r.cid, 0, 0, 0, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+     bb_act_known = 1; bb_act_channel = (uint8_t)channel; bb_act_cid = r.cid;
+     bb_activation_indicate();
+@@ -535,7 +543,7 @@ static void bb_host_write(uint32_t channel, const uint8_t *data, uint32_t len)
+   if (channel != CBH_QMUX1 && channel != CBH_QMUX2) return;   // counted above, nothing behind it yet
+   const uint32_t qmux = channel == CBH_QMUX1 ? 0 : 1;
+   bb_trace_frame("host", qmux + 1u, data, len);
+-  const struct cbq_result r = cbq_from_host(&bb_qmux, qmux, data, len, bb_out, sizeof bb_out);
++  const struct cbq_result r = cbq_from_host(&bb_qmux, qmux, data, len, bb_out, BB_FRAME_MAX);
+   switch (r.kind) {
+   case CBQ_TO_HOST:
+     bb_push(channel, bb_out, r.len);
+@@ -549,7 +557,7 @@ static void bb_host_write(uint32_t channel, const uint8_t *data, uint32_t len)
+   case CBQ_TO_MODEM:
+     // Apple's report configuration this modem's firmware does not know (coachz_bb_data.h): accepted here, not forwarded.
+     if (cbd_vendor_reporting(r.service, data + CBQ_HDR, r.len)) {
+-      const uint32_t n = cbq_private_answer(data + CBQ_HDR, r.service, r.cid, 0, nullptr, 0, bb_out, sizeof bb_out);
++      const uint32_t n = cbq_private_answer(data + CBQ_HDR, r.service, r.cid, 0, nullptr, 0, bb_out, BB_FRAME_MAX);
+       if (n) bb_push(channel, bb_out, n);
+       break;
+     }
+@@ -559,7 +567,7 @@ static void bb_host_write(uint32_t channel, const uint8_t *data, uint32_t len)
+     const uint8_t *sdu = data + CBQ_HDR;
+     if (bb_private_answer(channel, r, sdu)) break;
+     bb_private_note(r.service, (uint32_t)(sdu[3] | sdu[4] << 8));
+-    const uint32_t n = cbq_private_unsupported(sdu, r.service, r.cid, bb_out, sizeof bb_out);
++    const uint32_t n = cbq_private_unsupported(sdu, r.service, r.cid, bb_out, BB_FRAME_MAX);
+     if (n) bb_push(channel, bb_out, n);
+     break;
+   }
+@@ -657,14 +665,14 @@ static uint8_t *bb_copy_in(task_t task, mach_vm_address_t address, uint32_t len)
+ 
+ static bool bb_async(IOExternalMethodArguments *args) { return args->asyncWakePort != MACH_PORT_NULL && args->asyncReference; }
+ 
+-static void bb_reply(IOExternalMethodArguments *args, IOReturn result, uint32_t count, uint64_t a = 0, uint64_t b = 0)
++static IOReturn bb_reply(IOExternalMethodArguments *args, IOReturn result, uint32_t count, uint64_t a = 0, uint64_t b = 0)
+ {
+   io_user_reference_t values[2] = { a, b };
+   OSAsyncReference64 reference;
+   memset(reference, 0, sizeof reference);
+   memcpy(reference, args->asyncReference, sizeof(io_user_reference_t) *
+          (args->asyncReferenceCount < kOSAsyncRef64Count ? args->asyncReferenceCount : kOSAsyncRef64Count));
+-  CoachzBasebandAsync::send(reference, result, values, count);
++  return CoachzBasebandAsync::send(reference, result, values, count);
+ }
+ 
+ // ------------------------------------------------------------------ AppleBasebandPCIInterface
+@@ -803,6 +811,9 @@ IOReturn AppleBasebandPCIUserClient::readRegister(IOExternalMethodArguments *arg
+   if (args->scalarInputCount < 1) return kIOReturnBadArgument;
+   const uint32_t reg = (uint32_t)args->scalarInput[0];   // pbl
+   static uint32_t seen;
++  if (fChannel == CBH_PBL && reg < 5)
++    __atomic_store_n(&bb_pbl_stats[16 + reg], args->structureOutputDescriptor ?
++                     (uint32_t)args->structureOutputDescriptor->getLength() : (uint32_t)args->structureOutputSize, __ATOMIC_RELAXED);
+   if (reg < 32 && !(__atomic_fetch_or(&seen, 1u << reg, __ATOMIC_RELAXED) & (1u << reg)))
+     printf("COACHZ baseband: %s register %u read, %u bytes\n", cbh_published[fChannel], reg,
+            args->structureOutputDescriptor ? (uint32_t)args->structureOutputDescriptor->getLength() : args->structureOutputSize);
+@@ -833,6 +844,8 @@ IOReturn AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExterna
+                                                     OSObject *, void *)
+ {
+   if (!args) return kIOReturnBadArgument;
++  if (fChannel == CBH_PBL)
++    __atomic_fetch_add(&bb_pbl_stats[selector < 13 ? selector : 13], 1u, __ATOMIC_RELAXED);
+   switch (selector) {
+   case 0: {   // open
+     IOLockLock(bb_lock);
+@@ -861,7 +874,16 @@ IOReturn AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExterna
+     IOLockLock(bb_lock);
+     if (fChannel == CBH_PBL) bb_boot_image_sent = true;
+     IOLockUnlock(bb_lock);
+-    if (bb_async(args)) bb_reply(args, kIOReturnSuccess, 2, args->scalarInputCount > 1 ? args->scalarInput[1] : 0, 0);
++    if (fChannel == CBH_PBL)
++      __atomic_store_n(&bb_pbl_stats[21], args->scalarInputCount > 1 ? (uint32_t)args->scalarInput[1] : 0u, __ATOMIC_RELAXED);
++    if (bb_async(args)) {
++      IOReturn status = bb_reply(args, kIOReturnSuccess, 2, args->scalarInputCount > 1 ? args->scalarInput[1] : 0, 0);
++      if (fChannel == CBH_PBL) {
++        __atomic_fetch_add(&bb_pbl_stats[14], 1u, __ATOMIC_RELAXED);
++        __atomic_store_n(&bb_pbl_stats[22], (uint32_t)status, __ATOMIC_RELAXED);
++        if (status != kIOReturnSuccess) __atomic_fetch_add(&bb_pbl_stats[15], 1u, __ATOMIC_RELAXED);
++      }
++    }
+     return kIOReturnSuccess;
+   case 5:
+     return readRegister(args);
+@@ -1012,6 +1034,100 @@ public:
+ };
+ OSDefineMetaClassAndStructors(AppleBasebandPCIControl, IOService)
+ 
++// iOS 18 (Mav20..Mav23) ACIPC equivalents of AppleBasebandPCIControl / AppleBasebandPCIInterface.
++class AppleConvergedIPCBBControl : public IOService {
++  OSDeclareDefaultStructors(AppleConvergedIPCBBControl)
++public:
++  bool init(OSDictionary *dict = nullptr) override
++  {
++    if (!IOService::init(dict)) return false;
++    setProperty("bootstage", (unsigned long long)2, 32);
++    return true;
++  }
++  IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
++  {
++    static uint32_t seen;
++    if (!__atomic_exchange_n(&seen, 1, __ATOMIC_RELAXED)) printf("COACHZ baseband: first user client on AppleConvergedIPCBBControl\n");
++    return bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
++  }
++  IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override { return newUserClient(t, s, type, nullptr, out); }
++};
++OSDefineMetaClassAndStructors(AppleConvergedIPCBBControl, IOService)
++
++class IOAppleConvergedIPCControl : public IOService {
++  OSDeclareDefaultStructors(IOAppleConvergedIPCControl)
++public:
++  bool init(OSDictionary *dict = nullptr) override
++  {
++    if (!IOService::init(dict)) return false;
++    setProperty("ACIPCControlVariant", "cellular");
++    setProperty("bootstage", (unsigned long long)2, 32);
++    return true;
++  }
++  IOReturn newUserClient(task_t t, void *s, UInt32 type, OSDictionary *p, IOUserClient **out) override
++  {
++    static uint32_t seen;
++    if (!__atomic_exchange_n(&seen, 1, __ATOMIC_RELAXED)) printf("COACHZ baseband: first user client on IOAppleConvergedIPCControl\n");
++    return bb_open<AppleBasebandPCIControlUserClient>(this, t, s, type, p, out);
++  }
++  IOReturn newUserClient(task_t t, void *s, UInt32 type, IOUserClient **out) override { return newUserClient(t, s, type, nullptr, out); }
++};
++OSDefineMetaClassAndStructors(IOAppleConvergedIPCControl, IOService)
++
++class IOAppleConvergedIPCInterface : public IOService {
++  OSDeclareDefaultStructors(IOAppleConvergedIPCInterface)
++  uint32_t fChannel;
++public:
++  bool setup(uint32_t channel)
++  {
++    fChannel = channel;
++    return setProperty("ACIPCInterfaceProtocol", cbh_published[channel]) &&
++           setProperty("ACIPCInterfaceProviderDevice", "cellular");
++  }
++  bool matchPropertyTable(OSDictionary *table, SInt32 *score) override
++  {
++    return IOService::matchPropertyTable(table, score) && matchProtocol(table);
++  }
++  bool matchPropertyTable(OSDictionary *table) override
++  {
++    return IOService::matchPropertyTable(table) && matchProtocol(table);
++  }
++  bool matchProtocol(OSDictionary *table) const
++  {
++    OSString *wanted = OSDynamicCast(OSString, table->getObject("ACIPCInterfaceProtocol"));
++    OSString *dev = OSDynamicCast(OSString, table->getObject("ACIPCInterfaceProviderDevice"));
++    if (dev && !dev->isEqualTo("cellular")) return false;
++    return !wanted || wanted->isEqualTo(cbh_published[fChannel]);
++  }
++  IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **out) override
++  {
++    if (!out) return kIOReturnBadArgument;
++    *out = nullptr;
++    static uint32_t seen;
++    if (!(__atomic_fetch_or(&seen, 1u << fChannel, __ATOMIC_RELAXED) & (1u << fChannel)))
++      printf("COACHZ baseband: first ACIPC user client on %s\n", cbh_published[fChannel]);
++    AppleBasebandPCIUserClient *client = OSTypeAlloc(AppleBasebandPCIUserClient);
++    if (!client) return kIOReturnNoMemory;
++    client->setChannel(fChannel);
++    if (!client->initWithTask(task, security, type, properties) || !client->attach(this)) {
++      client->release();
++      return kIOReturnError;
++    }
++    if (!client->start(this)) {
++      client->detach(this);
++      client->release();
++      return kIOReturnError;
++    }
++    *out = client;
++    return kIOReturnSuccess;
++  }
++  IOReturn newUserClient(task_t task, void *security, UInt32 type, IOUserClient **out) override
++  {
++    return newUserClient(task, security, type, nullptr, out);
++  }
++};
++OSDefineMetaClassAndStructors(IOAppleConvergedIPCInterface, IOService)
++
+ // ------------------------------------------------------------------ AppleBaseband
+ class AppleBasebandUserClient : public IOUserClient {
+   OSDeclareDefaultStructors(AppleBasebandUserClient)
+@@ -1129,8 +1245,12 @@ static Service *bb_publish(IOService *provider, uint32_t channel = ~0u)
+   Service *service = OSTypeAlloc(Service);
+   bool ok = service && service->init();
+   if (ok && channel != ~0u) {
+-    AppleBasebandPCIInterface *interface = OSDynamicCast(AppleBasebandPCIInterface, service);
+-    ok = interface && interface->setup(channel);
++    if (AppleBasebandPCIInterface *interface = OSDynamicCast(AppleBasebandPCIInterface, service))
++      ok = interface->setup(channel);
++    else if (IOAppleConvergedIPCInterface *acipc = OSDynamicCast(IOAppleConvergedIPCInterface, service))
++      ok = acipc->setup(channel);
++    else
++      ok = false;
+   }
+   ok = ok && service->attach(provider);
+   if (ok && !service->start(provider)) {
+@@ -1157,11 +1277,16 @@ extern "C" void coachz_baseband_configure(void (*send)(uint32_t, uint32_t, uint3
+   int made = 0;
+   made += provider && bb_publish<AppleBaseband>(provider);
+   made += provider && bb_publish<AppleBasebandPCIControl>(provider);
+-  for (uint32_t c = 0; c < CBH_PUBLISHED; c++) made += provider && bb_publish<AppleBasebandPCIInterface>(provider, c);
++  made += provider && bb_publish<AppleConvergedIPCBBControl>(provider);
++  made += provider && bb_publish<IOAppleConvergedIPCControl>(provider);
++  for (uint32_t c = 0; c < CBH_PUBLISHED; c++) {
++    made += provider && bb_publish<AppleBasebandPCIInterface>(provider, c);
++    made += provider && bb_publish<IOAppleConvergedIPCInterface>(provider, c);
++  }
+   made += provider && bb_publish<AppleBasebandPCIMAVPDPManager>(provider);
+   made += provider && bb_publish<AppleIPAppender>(provider);
+   bb_published = 1;
+-  printf("COACHZ baseband: %d of %u services published (AppleBaseband, AppleBasebandPCIControl, %u channels, the PDP manager, AppleIPAppender)\n", made, 4u + CBH_PUBLISHED, CBH_PUBLISHED);
++  printf("COACHZ baseband: %d of %u services published (AppleBaseband, PCI and ACIPC controls, %u channels per transport, PDP manager, AppleIPAppender)\n", made, 6u + 2u * CBH_PUBLISHED, CBH_PUBLISHED);
+ }
+ 
+ extern "C" void coachz_baseband_new_server(uint32_t service, uint32_t version_instance, uint32_t node, uint32_t port)
+@@ -1188,7 +1313,7 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
+   if (dst_port < CBQ_PORT_BASE || dst_port >= CBQ_PORT_BASE + CBQ_MAX_CLIENTS) return 0;
+   if (!bb_lock) return 1;
+   IOLockLock(bb_lock);
+-  const struct cbq_result r = cbq_from_modem(&bb_qmux, dst_port, src_node, static_cast<const uint8_t *>(body), size, bb_out, sizeof bb_out);
++  const struct cbq_result r = cbq_from_modem(&bb_qmux, dst_port, src_node, static_cast<const uint8_t *>(body), size, bb_out, BB_FRAME_MAX);
+   if (r.kind == CBQ_TO_HOST && r.channel == CBQ_INTERNAL) {
+     bb_trace("int-rx", 0, r.service, r.cid, static_cast<const uint8_t *>(body), size);
+     if (bb_esim_slot >= 0 && dst_port == CBQ_PORT_BASE + (uint32_t)bb_esim_slot) {
+diff --git a/coachz_bb_sahara.h b/coachz_bb_sahara.h
+index 0593e63..ad9e100 100644
+--- a/coachz_bb_sahara.h
++++ b/coachz_bb_sahara.h
+@@ -36,7 +36,9 @@
+ #define CBS_MODE_COMMAND 3u
+ #define CBS_EXEC_SERIAL 1u
+ #define CBS_EXEC_HW_ID 2u
++#ifndef CBS_CHIP_ID
+ #define CBS_CHIP_ID 0x009540e1u          /* com.apple.EmbeddedSoftwareRestore.Baseband.ChipId of the Mav16 Info.plist */
++#endif
+ #define CBS_SERIAL 0x0c0ac42bu           /* no real serial number leaves this machine */
+ #define CBS_VERSION 2u
+ #define CBS_VERSION_COMPATIBLE 1u

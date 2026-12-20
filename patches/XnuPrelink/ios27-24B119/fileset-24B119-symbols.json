@@ -1125,6 +1125,30 @@
       "function_bytes": 296,
       "native_symbol": "_lck_rw_gate_close",
       "evidence": "Original body reads gate from x1 and preserves x0 lock ABI; native public rw gate wrapper shifts x1 into internal gate argument. APFS caller supplies lock x0 and gate x1."
+    },
+    {
+      "original": "0xfffffff00a409fc8",
+      "original_sha256": "83d17929ed3c3c0c046b7dca35a7472ff7cfc98811d23262ca42ba54907bf06e",
+      "native_symbol": "_decmpfs_init",
+      "evidence": "APFS consumer. Both use com.apple.AppleFSCompression.Type%u, publishResource under IORWLockWrite/Unlock, then ktriage_register_subsystem_strings. Native inlines context creation. Immediately follows decmpfs_decompress_file."
+    },
+    {
+      "original": "0xfffffff00a6fb6f0",
+      "original_sha256": "e09a0aa0bf1f3c63985f3d3199ba934a0f407b9dcc293884dfd400ecfd8d27a0",
+      "native_symbol": "_proc_is64bit",
+      "evidence": "APFS, IOGPU and IOStorage. Null process returns false, otherwise byte bit 2 at proc flags (+1092 original, +1108 native). Same seven instructions except field displacement, after native BTI. Adjacent proc_is64bit_data instead uses a second object and bit 1."
+    },
+    {
+      "original": "0xfffffff00a924248",
+      "original_sha256": "f744e596bc4b3d7ef37f54b1d51f0731f979d7d977b08fa7fe31287cd338d057",
+      "native_symbol": "__ZN9IOService24registerInterestedDriverEPS_",
+      "evidence": "Between registerPowerDriver and deRegisterInterestedDriver. Both check x1 null, check PM state at this+96, perform the same virtual calls and use acquirePMRequest with type 0x85 then submitPMRequest, matching the interested driver registration API."
+    },
+    {
+      "original": "0xfffffff00a925074",
+      "original_sha256": "0149bb2791aa635072689bb4b381bae45d697de138dd1c771ba6a8588ac33c69",
+      "native_symbol": "__ZN9IOService10makeUsableEv",
+      "evidence": "Between requestPowerState and currentCapability. PM at this+96, virtual trace slot 0x628 with code 20, requestPowerState(symbol, UINT32_MAX, 0) on both. Native has trace inlined and a regular return in place of a tail call."
     }
   ],
   "data": [

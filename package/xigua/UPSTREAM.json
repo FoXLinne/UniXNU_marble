@@ -1,0 +1,175 @@
+{
+  "url": "https://github.com/breezeczz/unixnu-xigua.git",
+  "revision": "cba129f3219ab6786309a7ac3ab7e198966a869e",
+  "files": {
+    "CommCenterAbpReset.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterAbpReset.inc",
+      "sha256": "198ed90ea33751aa95837258fa16e1f0a3ccbfeabe3e6139098241c77f27bf61"
+    },
+    "CommCenterAttachProfile.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterAttachProfile.inc",
+      "sha256": "dc41888e6acca0e9c747528e1cc113b60610aa38598d5ccb852c13106215c78e"
+    },
+    "CommCenterBootState.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterBootState.inc",
+      "sha256": "c18ea9a9452448d2ab96f7f9558085ada5585500e763c1d87a15b03f708ccee7"
+    },
+    "CommCenterDdsSelection.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterDdsSelection.inc",
+      "sha256": "c330774d0730b8a57e0e5cee1df7088c61ca06941869cd1d212a0dc3e91bcddb"
+    },
+    "CommCenterDsdBinding.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterDsdBinding.inc",
+      "sha256": "877cfc57ba334613f079d325e1985f4a977af6ea4d4173d63c3610dd532f5c9e"
+    },
+    "CommCenterEmbeddedBearer.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterEmbeddedBearer.inc",
+      "sha256": "0815c810c35c396afbf6bafa0d92687e5b737bf951e7fce4975ebf31c3bb90f1"
+    },
+    "CommCenterNasState.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterNasState.inc",
+      "sha256": "bfff8eb69a01d8f2f822298ab1899b8d40e34bd4d1565a5fca10c7f89372befc"
+    },
+    "CommCenterPowerWake.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterPowerWake.inc",
+      "sha256": "d48f538cc80d86e4429c4f9647f7867fadd4e82e4b20356890955b79208b3c3e"
+    },
+    "CommCenterSignalBinding.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterSignalBinding.inc",
+      "sha256": "d35f18571b77d5b35b70d2857295645494efc386d2f91694cfedb5b2be5a9f2b"
+    },
+    "CommCenterTelephonyReference.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterTelephonyReference.inc",
+      "sha256": "bff21c3667f3d0375025b967a0fe10711453eb08ae5fad9f98e3af9109e34b6c"
+    },
+    "CommCenterUimRecovery.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterUimRecovery.inc",
+      "sha256": "195392a11af030abfa027cc38f86452e54496b4e39948e59a11a4a3d2ed4f8c2"
+    },
+    "CommCenterWdsBinding.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterWdsBinding.inc",
+      "sha256": "74ac4cd0ab72c06e421f10524af5e1f086f91ca2d509951e0b7f6e9d19744585"
+    },
+    "CommCenterWmsSubscription.inc": {
+      "path": "kernel/modem/wds-bridge/baseband/CommCenterWmsSubscription.inc",
+      "sha256": "f7da9f87354de1b12963392d8ed013635058ee33c0f08aa77e69543855c70a9e"
+    },
+    "LICENSE": {
+      "path": "LICENSE",
+      "sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b"
+    },
+    "LICENSE.coachz": {
+      "path": "LICENSE",
+      "sha256": "14af460c3b62a4498efe9ac781e3745049edc4c9a2184942ccbe68b7925d7b5c",
+      "url": "https://github.com/UniXNU/QcomBaseband.git",
+      "revision": "dd0199cf3300764ed52b23f4a47761f91fab21a2"
+    },
+    "OriginalIOAudio2ABI.h": {
+      "path": "kernel/audio/OriginalIOAudio2ABI.h",
+      "sha256": "fa669bd29c0c62091d4c81a57ecacf525d65407318ff506a31e8fe15fd07a1a2"
+    },
+    "QcomModemWdsBearerQuery.h": {
+      "path": "kernel/modem/wds-bridge/baseband/QcomModemWdsBearerQuery.h",
+      "sha256": "a5d21bfebe537cb7368f37ad8eb4e4c6d92bb72cb2b95a4b3f6e9dbd3e7132ea"
+    },
+    "XiguaBasebandBootState.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaBasebandBootState.h",
+      "sha256": "dc92b515cc76cceb107cea758cbb4004fe4b936b9666d33c51d2808aff91b8e0"
+    },
+    "XiguaBasebandControlContext.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaBasebandControlContext.h",
+      "sha256": "63b686e42080e0d8e60264fe1e1975db227867ff7f4784223db1b09de1f9df8e"
+    },
+    "XiguaBasebandDataProfile.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaBasebandDataProfile.h",
+      "sha256": "02835157c0044540decf65b4282d59c44a69edb93e24288c4b3e2715bdadd022"
+    },
+    "XiguaBasebandPorts.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaBasebandPorts.h",
+      "sha256": "a816c2ec1be6b0f8a134231d8507db0c9ca1c60f0fde4f335b19f0db04c6826a"
+    },
+    "XiguaBasebandPowerWake.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaBasebandPowerWake.h",
+      "sha256": "345c862cc30cfee322d749371ee515fd94c016c0acbd7aee44b3b4853420cce2"
+    },
+    "XiguaBasebandQueueBounds.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaBasebandQueueBounds.h",
+      "sha256": "a325e9ceb7d9fc83b4b6ffd6fb6d3a6b62e7f9cc425a871c1e66a1afb6a1d5bc"
+    },
+    "XiguaFastrpcChannel.h": {
+      "path": "board/package/ios27-usb/XiguaFastrpcChannel.h",
+      "sha256": "700a5eb7b8e72b8afdc527263d05067a4daea8c0ffbdbe930ec3b1c8b4badd1e"
+    },
+    "XiguaFastrpcQueue.h": {
+      "path": "board/package/ios27-usb/XiguaFastrpcQueue.h",
+      "sha256": "8976a8ceee247b8790c4a23a9dc787bc16b66baf3f3039dbad2be64ce1ea156d"
+    },
+    "XiguaFastrpcWire.h": {
+      "path": "board/package/ios27-usb/XiguaFastrpcWire.h",
+      "sha256": "fcbf2868edfc0e097d68be7798c763fb2d14b9105cd276128778706860a7d4fe"
+    },
+    "XiguaIOA2Audio.cpp": {
+      "path": "kernel/audio/XiguaIOA2Audio.cpp",
+      "sha256": "cc534ebe90da9259ebb9025b1e06ce6e63275fc218765f03e5378f471f0ad0cf"
+    },
+    "XiguaIOA2Audio.h": {
+      "path": "kernel/audio/XiguaIOA2Audio.h",
+      "sha256": "f8ac784b846c53858f149a627e49f5a9c5080a30b3fd6e293dd9666af1b536bb"
+    },
+    "XiguaImsDcmActivation.h": {
+      "path": "kernel/modem/owner/XiguaImsDcmActivation.h",
+      "sha256": "a2281ba0ce1c4cf0dbead1e470d27c99edae499a2a4322892f55fd5bae71be38"
+    },
+    "XiguaImsDcmBearer.inc": {
+      "path": "kernel/modem/owner/XiguaImsDcmBearer.inc",
+      "sha256": "9f57392f0fbb7cceefe902ef673cdb971159a5439c77d61c7ac8daac3606b09b"
+    },
+    "XiguaModemBaseband.inc": {
+      "path": "kernel/modem/owner/XiguaModemBaseband.inc",
+      "sha256": "6fd7995c1aef1d26f04f1b649521bc13f16979167b60de0fdfe1ead1089be754"
+    },
+    "XiguaModemUimPolicy.h": {
+      "path": "kernel/modem/owner/XiguaModemUimPolicy.h",
+      "sha256": "2a05018b5bbc11b8fb7ae8ece9232eeafd24b35af073a51dbfed93b1e3df63a4"
+    },
+    "XiguaNasControlLifetime.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaNasControlLifetime.h",
+      "sha256": "00ab4bb9c07c2963b58168fff6193d34dbb06a3ba208173afc8e8e12074db2ff"
+    },
+    "XiguaNasImsPref.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaNasImsPref.h",
+      "sha256": "04666da22955c5408b054acc2b0e51884945f48b2c06ce78e36700b17c1c4149"
+    },
+    "XiguaNasPlmnName.h": {
+      "path": "kernel/modem/wds-bridge/baseband/XiguaNasPlmnName.h",
+      "sha256": "c408600f0fecba56a3014709cdc45d99bc7f70540649e8de22d712d9e0795c3e"
+    },
+    "XiguaVoiceAmdbLoad.h": {
+      "path": "board/package/ios27-usb/XiguaVoiceAmdbLoad.h",
+      "sha256": "36c682d79db909c8379ee0ca69ca69c4ccd96813ba6e29e316dc59f6b1a8d5da"
+    },
+    "XiguaVoiceAmdbQuery.h": {
+      "path": "board/package/ios27-usb/XiguaVoiceAmdbQuery.h",
+      "sha256": "2eb872bba3ab4e50515f199cba6c50fb81759316e106abc738686ea9ca0a947e"
+    },
+    "XiguaVoiceCallState.h": {
+      "path": "kernel/audio/XiguaVoiceCallState.h",
+      "sha256": "b520801f385c0372fa93b9f61cd0e92d2b7549f8820a905750dac6135b0d648c"
+    },
+    "coachz_baseband.cpp": {
+      "path": "kernel/modem/wds-bridge/baseband/coachz_baseband.cpp",
+      "sha256": "029840d4cef07fa4e5ec430cfdb365d6f8bab9259965905c5853a1669302f4bc"
+    },
+    "coachz_bb_data.h": {
+      "path": "kernel/modem/wds-bridge/baseband/coachz_bb_data.h",
+      "sha256": "1568b15183fecf06ea6745d0d8925694077dea3904a3819de44b71f225335101"
+    },
+    "coachz_bb_pdp.cpp": {
+      "path": "kernel/modem/wds-bridge/baseband/coachz_bb_pdp.cpp",
+      "sha256": "f421cab50e82906265cb314f1ee28063f5807efbb50cce2b45514b259ff4635d"
+    }
+  },
+  "local_patches": {
+    "XiguaImsDcmBearer.inc": "IMS STOP NO_EFFECT verification and epoch-gated rearm"
+  }
+}

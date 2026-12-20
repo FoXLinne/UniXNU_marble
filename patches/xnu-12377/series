@@ -10,3 +10,4 @@ metal-cache-times.patch
 haptics-device-access.patch
 phone-ui-startup.patch
 marble-platform-hooks.patch
+marble-native-16k.patch

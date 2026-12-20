@@ -512,12 +512,18 @@ public:
 };
 OSDefineMetaClassAndStructors(NativeMarbleTouchInput, IOHIDDevice)
 static NativeMarbleTouchInput *touchInput;
+#if defined(MARBLE_IOS27)
+extern "C" {extern volatile uint32_t marble_motion_blank;}
+#endif
 extern "C" IOService *native_hid_touch_allocate(void) {
     touchInput = new NativeMarbleTouchInput;
     return touchInput;
 }
 extern "C" void native_touch_publish(unsigned count, const uint8_t *points) {
     if (!touchInput) return;
+#if defined(MARBLE_IOS27)
+    if (__atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE)) count=0;
+#endif
     touchInput->publish(count, points);
 }
 extern "C" void native_hid_request_tap(unsigned x, unsigned y) {
@@ -526,3 +532,7 @@ extern "C" void native_hid_request_tap(unsigned x, unsigned y) {
 extern "C" void native_hid_request_contact(unsigned x, unsigned y, bool active) {
     if (touchInput && x < 1080 && y < 2400) touchInput->contact(x, y, active);
 }
+
+#if defined(MARBLE_IOS27)
+#include "MarbleSensorHid.inc"
+#endif

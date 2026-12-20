@@ -221,6 +221,8 @@ extern "C" int native_marble_rtc_get(clock_sec_t *seconds, clock_usec_t *microse
 extern "C" int native_marble_rtc_set(clock_sec_t seconds, clock_usec_t microseconds)
 {
     if (!rtc || rtc->error) return 0;
+    unsigned sensors = 0;
+    if (PE_parse_boot_argn("marble-sensor-only", &sensors, sizeof(sensors)) && sensors) return 0;
     uint64_t counter;
     __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(counter));
     uint64_t raw;

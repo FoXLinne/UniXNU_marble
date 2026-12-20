@@ -1,0 +1,5 @@
+# Synthetic platform properties, fixed across temporary boots. No chip or radio identifiers.
+model-number = "MU2Q3"
+region-info = "CH/A"
+regulatory-model-number = "A3108"
+serial-number = "W2FDDITAC5"

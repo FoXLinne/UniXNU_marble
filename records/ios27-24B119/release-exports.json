@@ -1,5 +1,5 @@
 {
-  "source": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/all-kpi.exp",
+  "source": "/Volumes/UniXNU-Workspace/marble-ios27/outputs/UniXNU_marble/ios27_24B119/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/all-kpi.exp",
   "source_sha256": "63a697dd4a4461296ed8c224bcfbebd9e2b87293cc997f3f4a79a6f31e9c2679",
   "selected": 5943,
   "omitted_unimplemented_platform_exports": [
@@ -74,7 +74,7 @@
     "_uat_get_desc",
     "_user_data_mana*"
   ],
-  "export_list": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/board-release.exports",
+  "export_list": "/Volumes/UniXNU-Workspace/marble-ios27/outputs/UniXNU_marble/ios27_24B119/board-release.exports",
   "export_list_sha256": "3f8cbea33cae5ba40c28f6ee0e067e9cd55f3046bf5cb4f70487988d572d80e4",
   "policy": "export implemented source-kernel symbols; foreign kext references remain subject to strict prelink closure"
 }

@@ -1,3 +1,4 @@
+extern "C" void marble_boot_milestone(unsigned);
 #include <arm64/proc_reg.h>
 #include <arm/machine_routines.h>
 #include <pexpert/pexpert.h>
@@ -121,6 +122,7 @@ extern "C" bool native_resident_prepare(void)
   const auto *table=reinterpret_cast<const ROOT_STAGE_TABLE *>(earlyResidentMapping->getVirtualAddress());
   if (table->Magic!=ROOT_STAGE_MAGIC || table->Version!=ROOT_STAGE_VERSION) return false;
   return_stub=table->ReturnStub;
+  marble_boot_milestone(5);
   native_marble_rtc_start(table);
   native_resident_usb_control(table);
   return return_stub!=0;
@@ -200,8 +202,8 @@ extern "C" void native_resident_usb_control(const ROOT_STAGE_TABLE *table)
     panic("RootStage USB interrupt worker start failed");
   thread_deallocate(worker);
 }
-static uint64_t level1[512] __attribute__((aligned(4096)));
-static uint64_t level2[512] __attribute__((aligned(4096)));
+static uint64_t level1[ARM_PGBYTES / sizeof(uint64_t)] __attribute__((aligned(ARM_PGBYTES)));
+static uint64_t level2[ARM_PGBYTES / sizeof(uint64_t)] __attribute__((aligned(ARM_PGBYTES)));
 
 static uint64_t psci(uint64_t function, uint64_t argument = 0)
 {
@@ -301,9 +303,13 @@ extern "C" void native_resident_return(void)
   uint64_t tcr;
   __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
   unsigned t0sz = tcr & 63;
+#if defined(__ARM_16K_PG__)
+  if (t0sz != 17 || ((tcr >> 14) & 3) != 2 || return_stub >> 47) return;
+#else
   if (t0sz < 25 || t0sz > 33 || return_stub >> (64 - t0sz)) return;
-  level1[return_stub >> 30] = ml_static_vtop((vm_offset_t)level2) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
-  level2[(return_stub >> 21) & 511] = (return_stub & ~0x1fffffULL) |
+#endif
+  level1[return_stub >> ARM_TT_L1_SHIFT] = ml_static_vtop((vm_offset_t)level2) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
+  level2[L2_TABLE_INDEX(return_stub)] = (return_stub & ~(ARM_TT_L2_SIZE - 1ULL)) |
       ARM_TTE_VALID | ARM_TTE_TYPE_BLOCK | ARM_TTE_BLOCK_AF |
       ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_AP(AP_RWNA) |
       ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITEBACK);

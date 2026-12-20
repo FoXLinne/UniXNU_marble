@@ -1,0 +1,121 @@
+--- a/MarbleSimState.inc
++++ b/MarbleSimState.inc
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ static uint8_t bb_iccid[2][CBD_ICCID_BYTES], bb_imsi[2][CBD_IMSI_BYTES];
+-static uint8_t bb_iccid_known[2], bb_imsi_known[2], bb_sim_present[2], bb_sim_known, bb_sim_hotplug_activation;
++static uint8_t bb_iccid_known[2], bb_imsi_known[2];
+ static uint8_t bb_slot_prov_ready[2];
+ static uint32_t bb_iccid_time[2];
+@@ -9,14 +9,12 @@
+ static void bb_activation_indicate(bool include_sim_identity = true)
+ {
+-  if (!bb_act_known) return;
+-  uint8_t tlvs[CBD_ACTIVATION_DUAL_TLVS + 2 * (3 + 4)];
+-  const uint8_t p0 = !include_sim_identity ? 0u :
+-      (bb_sim_known ? bb_sim_present[0] : (bb_esim.slots.known ? bb_esim.slots.present[0] : (bb_iccid_known[0] ? 1u : 0u)));
+-  const uint8_t p1 = !include_sim_identity ? 0u :
+-      (bb_sim_known ? bb_sim_present[1] : (bb_esim.slots.known ? bb_esim.slots.present[1] : (bb_iccid_known[1] ? 1u : 0u)));
+-  const uint8_t emb0 = bb_esim.caps[0] != 0u ? 1u : 0u;
+-  const uint8_t emb1 = bb_esim.caps[1] != 0u ? 1u : 0u;
+-  const bool s0_ok = include_sim_identity && bb_iccid_known[0] && bb_slot_prov_ready[0];
+-  const bool s1_ok = include_sim_identity && bb_iccid_known[1] && bb_slot_prov_ready[1];
++  if (!mcRegistered()) return;
++  uint8_t tlvs[CBD_ACTIVATION_DUAL_TLVS];
++  const bool p0 = include_sim_identity && mcCurrent(0);
++  const bool p1 = include_sim_identity && mcCurrent(1);
++  // marble has two removable sockets. Never advertise a virtual eUICC.
++  const uint8_t emb0 = 0, emb1 = 0;
++  const bool s0_ok = p0 && bb_iccid_known[0] && bb_slot_prov_ready[0];
++  const bool s1_ok = p1 && bb_iccid_known[1] && bb_slot_prov_ready[1];
+   uint32_t t = cbd_activation_state_dual(tlvs, sizeof tlvs,
+       p0, s0_ok ? bb_iccid[0] : nullptr,
+@@ -25,7 +23,11 @@
+           (s1_ok && bb_imsi_known[1]) ? bb_imsi[1] : nullptr,
+       emb0, emb1);
+-  t += bb_carrier_activation_versions(tlvs + t, sizeof tlvs - t);
++  if (!t) return;
+   const uint32_t n = cbq_private_indication(CBD_BSP_ACTIVATION_REGISTER, CBD_SVC_BSP, bb_act_cid, tlvs, t, bb_out, sizeof bb_out);
+-  if (n) bb_push(bb_act_channel, bb_out, n);
++  if (n) {
++    bb_push(bb_act_channel, bb_out, n);
++    mcCount(include_sim_identity ? 2 : 1);
++    native_xigua_carrier[3] = unsigned(s0_ok) | (unsigned(s1_ok) << 1);
++  }
+ }
+ 
+@@ -34,9 +36,8 @@
+   bool release = false;
+   for (unsigned s = 0; s < 2; ++s) {
+-    if (!bb_iccid_known[s] || bb_slot_prov_ready[s]) continue;
+-    if (bb_nas_slot_registered(s) || (bb_iccid_time[s] && now - bb_iccid_time[s] >= 4000u)) {
++    if (!mcCurrent(s) || !bb_iccid_known[s] || bb_slot_prov_ready[s]) continue;
++    if (bb_nas_slot_registered(s) || (now - bb_iccid_time[s] >= 4000u)) {
+       bb_slot_prov_ready[s] = 1;
+-      printf("COACHZ baseband: slot %u activation provisioning released (registered=%u elapsed=%u)\n",
+-             s + 1u, bb_nas_slot_registered(s) ? 1u : 0u, bb_iccid_time[s] ? now - bb_iccid_time[s] : 0u);
++      mcCount(10 + s);
+       release = true;
+     }
+@@ -46,23 +47,38 @@
+ 
+ // CommCenter's own EF_ICCID and EF_IMSI reads: client, transaction, file and slot (0 or 1). Never logged.
+-struct bb_sim_read { uint8_t used, channel, cid, sim_slot; uint16_t txn, file; };
++struct bb_sim_read {
++  uint8_t used, channel, cid, sim_slot;
++  uint16_t txn, file;
++  uint32_t client, generation, route, sent;
++};
+ static bb_sim_read bb_sim_reads[16];
+ static uint32_t bb_sim_next;
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu)
+ {
+-  if (r.service != CBD_SVC_UIM) return;
++  if (r.service != CBD_SVC_UIM || r.channel >= CBQ_CHANNELS || !sdu ||
++      r.len < 7 || cbd_rd16(sdu+5) != r.len-7 || !mcClient(r)) return;
++  const uint16_t txn=cbd_rd16(sdu+1);
++  for (auto &q : bb_sim_reads)
++    if (q.used && q.channel == r.channel && q.cid == r.cid && q.txn == txn) q.used=0;
+   const uint32_t file = cbd_uim_read_file(sdu, r.len);
+   if (file != CBD_EF_ICCID && file != CBD_EF_IMSI) return;
+-  const int slot = cbd_uim_read_slot(sdu, r.len);
+-  const uint8_t sim_slot = slot == 1 ? 1u : 0u;
+-  bb_sim_reads[bb_sim_next++ % 16] = { 1, r.channel, r.cid, sim_slot, cbd_rd16(sdu + 1), (uint16_t)file };
++  const int slot = mcSubscription(sdu, r.len);
++  if (slot < 0 || !mcCurrent(unsigned(slot))) { mcCount(8); return; }
++  const unsigned index = r.local_port - CBQ_PORT_BASE;
++  bb_sim_reads[bb_sim_next++ % 16] = { 1, r.channel, r.cid, uint8_t(slot), txn, uint16_t(file),
++      index, bb_qmux.generation[index], mcRoute[slot], bb_now_ms() };
++  mcCount(4 + unsigned(slot));
+ }
+ static void bb_sim_answer(const struct cbq_result &r, const uint8_t *sdu, uint32_t n)
+ {
+-  if (r.service != CBD_SVC_UIM || n < 7u || sdu[0] != 2u || cbd_rd16(sdu + 3) != CBD_UIM_READ_TRANSPARENT) return;
++  if (r.service != CBD_SVC_UIM || !sdu || n < 7u || sdu[0] != 2u ||
++      cbd_rd16(sdu + 3) != CBD_UIM_READ_TRANSPARENT || cbd_rd16(sdu+5) != n-7) return;
+   for (auto &q : bb_sim_reads) {
+     if (!q.used || q.channel != r.channel || q.cid != r.cid || q.txn != cbd_rd16(sdu + 1)) continue;
+     q.used = 0;
+-    const unsigned s = q.sim_slot < 2 ? q.sim_slot : 0u;
++    const unsigned s = q.sim_slot;
++    if (s >= 2 || !mcClient(r) || q.client != r.local_port - CBQ_PORT_BASE ||
++        bb_qmux.generation[q.client] != q.generation || !mcCurrent(s) ||
++        q.route != mcRoute[s] || bb_now_ms() - q.sent >= 10000u) { mcCount(9); return; }
+     uint8_t ef[16], value[CBD_ICCID_BYTES];
+     const uint32_t len = cbd_uim_read_content(sdu, n, ef, sizeof ef);
+@@ -73,13 +89,11 @@
+     const uint32_t size = iccid ? CBD_ICCID_BYTES : CBD_IMSI_BYTES;
+     if (*known && !memcmp(value, have, size)) return;
++    if (iccid && *known) mcForget(s);
+     memcpy(have, value, size); *known = 1;
++    mcCount(6 + s);
+     if (iccid) {
+       bb_iccid_time[s] = bb_now_ms();
+       if (bb_nas_slot_registered(s)) bb_slot_prov_ready[s] = 1;
+     }
+-    printf("COACHZ baseband: slot %u %s read from the card, activation indication %s\n", s + 1u,
+-           iccid ? "ICCID" : "IMSI",
+-           !bb_act_known ? "waits for registration" :
+-           (bb_slot_prov_ready[s] ? "sent again with it" : "deferred until PLMN registered"));
+     if (bb_slot_prov_ready[s]) bb_activation_indicate();
+     return;

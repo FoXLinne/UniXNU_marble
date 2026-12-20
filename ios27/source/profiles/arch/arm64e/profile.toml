@@ -1,6 +1,6 @@
 [arch]
 name = "arm64e"
-page_size = 4096
+page_size = 16384
 
 [components]
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]

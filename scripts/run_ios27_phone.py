@@ -25,15 +25,17 @@ parser.add_argument('--attach', action='store_true', help='Attach to the same ca
 parser.add_argument('--poll-interval', type=int, default=2, choices=range(1,61), help='Seconds between USB status observations; local requests interrupt the wait')
 parser.add_argument('--context-process', action='append', default=[], help='Process name prefix for live thread capture')
 parser.add_argument('--max-context-threads', type=int, default=24, choices=range(1,129), help='Maximum threads per live process capture')
+parser.add_argument('--manual-screenshots', action='store_true', help='Capture only on explicit UI or context requests')
+parser.add_argument('--return-on-panic',action='store_true',help='Return to bootloader as soon as the panic trace and ring have been recorded')
 args = parser.parse_args()
 candidate = json.loads(args.candidate.read_text())
 _, kernel_symbols = symbols_for(Path(candidate['kernel']), Path(__file__).resolve().parents[1] / 'ios27/sources/XnuPrelink')
 args.output.mkdir(parents=True, exist_ok=True)
-screen_output = Path(tempfile.mkdtemp(prefix='marble-live-ui-', dir='/private/tmp'))
+screen_output = Path(tempfile.mkdtemp(prefix='marble-live-ui-', dir=args.output))
 
 def redirect_evidence(reason):
     previous = args.output
-    target = Path(tempfile.mkdtemp(prefix='marble-observer-', dir='/private/tmp'))
+    target = Path(tempfile.mkdtemp(prefix='marble-observer-', dir=args.output))
     note = {'time': datetime.now().astimezone().isoformat(), 'previous': str(previous.resolve()),
             'output': str(target), 'reason': str(reason), 'image_sha256': candidate['image_sha256']}
     # Keep the USB owner alive when its evidence volume fills. Redirect both
@@ -109,10 +111,10 @@ def request_device_logs(operation):
 
 def bootloader():
     result = subprocess.run(['fastboot', 'devices'], capture_output=True, text=True, timeout=5)
-    if not any(row.split()[:1] == ['556fdfe'] for row in result.stdout.splitlines()):
+    if not any(row.split()[:1] == ['4865574'] for row in result.stdout.splitlines()):
         return False
     try:
-        reply = subprocess.run(['fastboot', '-s', '556fdfe', 'getvar', 'product'],
+        reply = subprocess.run(['fastboot', '-s', '4865574', 'getvar', 'product'],
                                capture_output=True, text=True, timeout=3)
         return reply.returncode == 0 and 'product: marble' in reply.stderr
     except subprocess.TimeoutExpired:
@@ -120,13 +122,23 @@ def bootloader():
 
 booted_here = False if args.attach else bootloader()
 if booted_here:
-    capacity = subprocess.run(['fastboot', '-s', '556fdfe', 'getvar', 'max-download-size'],
+    import hashlib
+    rows = subprocess.check_output(['fastboot','devices'], text=True, timeout=5).splitlines()
+    if [r.split() for r in rows if r.strip()] != [['4865574','fastboot']]:
+        raise ValueError('Expected the selected marble bootloader only')
+    userspace = subprocess.check_output(['fastboot','-s','4865574','getvar','is-userspace'],
+                                         stderr=subprocess.STDOUT, text=True, timeout=5)
+    if 'is-userspace: no' not in userspace or candidate.get('delivery') != 'fastboot-boot':
+        raise ValueError('Only temporary boot from the physical bootloader is supported')
+    if hashlib.sha256(Path(candidate['image']).read_bytes()).hexdigest() != candidate['image_sha256']:
+        raise ValueError('Boot image changed after packaging')
+    capacity = subprocess.run(['fastboot', '-s', '4865574', 'getvar', 'max-download-size'],
                               check=True, capture_output=True, text=True, timeout=5)
     match = re.search(r'max-download-size:\s*(0x[0-9a-fA-F]+|[0-9]+)',
                       capacity.stdout + capacity.stderr)
     if match is None or Path(candidate['image']).stat().st_size > int(match[1], 0):
         raise ValueError('Candidate exceeds the connected fastboot download capacity')
-    subprocess.run(['fastboot', '-s', '556fdfe', 'boot', candidate['image']], check=True, timeout=30)
+    subprocess.run(['fastboot', '-s', '4865574', 'boot', candidate['image']], check=True, timeout=30)
 else:
     if not args.attach:
         raise RuntimeError('Candidate boot requires Xiaomi fastboot; use the active observer firmware reboot command before loading a new image')
@@ -184,7 +196,7 @@ try:
                         at=self.base+candidate['boot_log_offset']+delta
                         channel.command(f'oem memory-read:{at:016x}:00000008')
                         self.ttbr1=int.from_bytes(channel.read_back(),'little')
-                        self.bits=38;self.tables={}
+                        self.bits=47; self.tcr=(1 << 30) | (17 << 16) | (2 << 14) | 17;self.tables={}
                 previous_memory=PreviousMemory()
                 record('previous-gic-map.json',{'root':hex(previous_memory.ttbr1),
                        'virtual':hex(targets[-1]),'physical':hex(previous_memory.translate(targets[-1]))})
@@ -202,7 +214,7 @@ try:
             return int.from_bytes(channel.read_back(),'little')
         root=field('_cpu_ttep')
         msg=field('_msgbufp')
-        if not root or root&4095 or not msg>>63:
+        if not root or root&16383 or not msg>>63:
             return
         from capture_ios18_resident import RetainedKernel
         class LiveRing(RetainedKernel):
@@ -210,7 +222,7 @@ try:
                 self.channel=channel
                 self.base,self.size=(int(v,16) for v in channel.command('getvar:kernel-memory').split(':'))
                 self.ttbr1=root
-                self.bits=38
+                self.bits=47; self.tcr=(1 << 30) | (17 << 16) | (2 << 14) | 17
                 self.tables={}
         memory=LiveRing()
         if '_console_ring' in kernel_symbols:
@@ -298,6 +310,11 @@ try:
                     state[name] = channel.command('getvar:' + name)
                 except RuntimeError as error:
                     state[name] = str(error)
+            if candidate.get('resident_usb_affinity') is not None and state.get('phase') == 'kernel':
+                try:
+                    state['usb-affinity'] = channel.command('getvar:usb-affinity')
+                except RuntimeError as error:
+                    state['usb-affinity-error'] = str(error)
             record(f'state-{index:03}.json', state)
             channel.command('oem firmware-log')
             log = channel.read_back().decode('utf-16-le', errors='replace').split('\0')[0]
@@ -317,12 +334,20 @@ try:
                 cached_bases=(virtual,physical)
                 early={}
                 for name,count in [('_native_resident_panic_message',512),('_native_root_block_panic_text',4096),
-                                   ('_BootArgs',8),('_gPhysBase',8),('_msgbufp',8),('_cpu_ttep',8),('_marble_setup_policy_status',4),
+                                   ('_BootArgs',8),('_gPhysBase',8),('_page_shift',4),('_page_size',8),('_page_mask',8),('_msgbufp',8),('_cpu_ttep',8),('_marble_setup_policy_status',4),
+                                   ('_marble_app_union_status',4),('_marble_app_union_visible',4),('_marble_ls_store_status',4),('_marble_ls_store_error',4),
+                                   ('_native_gpu_addon_stage',4),('_native_gpu_addon_status',4),
+                                   ('_native_gpu_addon2_stage',4),('_native_gpu_addon2_status',4),
+                                   ('_native_gpu_addon3_stage',4),('_native_gpu_addon3_status',4),
+                                   ('_native_gpu_addon_files',4),('_native_gpu_addon_written',4),('_native_gpu_addon_same',4),
+                                   ('_native_gpu_addon_error',4),('_native_gpu_addon_failed',4),
+                                   ('_marble_haptics_overlay_stage',8),('_marble_haptics_overlay_status',8),
+                                   ('_marble_bluetooth_overlay_stage',8),('_marble_bluetooth_overlay_status',8),
                                    ('_native_touch_dispatch_state',32),('_marble_hid_events',32),('_marble_hid_results',32),
-                                   ('_marble_scanout_wait_stats',48),('_marble_poster_signature_queries',8),
+                                   ('_marble_boot_bar',16),('_marble_scanout_wait_stats',48),('_marble_poster_signature_queries',8),
                                    ('_native_gop_gpu_offers',8),('_native_gop_gpu_completions',8),('_native_gop_gpu_failures',8),('_native_gop_gpu_abandoned',8),
                                    ('_native_legacy_direct',56),('_native_legacy_swapstat',64),('_native_legacy_surfaces',56),('_native_legacy_formats',40),('_native_legacy_swap_timeouts',8),
-                                   ('_real_ncpus',4),('_desiredvnodes',4),('_numvnodes',4),('_numvnodes_max',4),('_freevnodes',4),('_deadvnodes',4),('_kern_maxvnodes',4),('_marble_ufs_reads',8),('_marble_ufs_writes',8),('_marble_display_frames',4),('_marble_display_pm',12),('_marble_display_swap_stage',4),('_marble_display_transfers',4),('_marble_display_retirements',4),('_marble_display_stage',4),('_marble_metadata_directory_open_count',8),('_marble_metadata_directory_access_count',8),('_armcpu_stackshot_unavailable',8),('_armcpu_ipi_sent',8),('_armcpu_ipi_interrupts',8),('_armcpu_timer_interrupts',8),('_armdt_platform_configured',4),
+                                   ('_real_ncpus',4),('_marble_canvas_rects',8),('_desiredvnodes',4),('_numvnodes',4),('_numvnodes_max',4),('_freevnodes',4),('_deadvnodes',4),('_kern_maxvnodes',4),('_marble_ufs_reads',8),('_marble_ufs_writes',8),('_marble_display_frames',4),('_marble_display_pm',12),('_marble_display_swap_stage',4),('_marble_display_transfers',4),('_marble_display_retirements',4),('_marble_display_stage',4),('_marble_metadata_directory_open_count',8),('_marble_metadata_directory_access_count',8),('_armcpu_stackshot_unavailable',8),('_armcpu_ipi_sent',8),('_armcpu_ipi_interrupts',8),('_armcpu_timer_interrupts',8),('_armdt_platform_configured',4),
                                    ('_armdt_platform_cpu_count',4),('_armcpu_registered',4),('_armcpu_smp_running',4),('_marble_systemos_phase',4),('_marble_systemos_error',4)]:
                     if name not in kernel_symbols:
                         continue
@@ -339,9 +364,8 @@ try:
                             self.channel=channel
                             self.base,self.size=(int(v,16) for v in channel.command('getvar:kernel-memory').split(':'))
                             self.ttbr1=int(early['_cpu_ttep'],16)
-                            # Native start.s TCR T1SZ=26 for this 4 KiB target.
-                            self.bits=38
-                            self.tcr=(26 << 16) | 17
+                            # Expected TG1, TG0 and TnSZ fields for this native 16 KiB build.
+                            self.bits=47; self.tcr=(1 << 30) | (17 << 16) | (2 << 14) | 17
                             self.tables={}
                     memory=LiveMemory()
                     request=args.output/'memory-request.json'
@@ -417,13 +441,13 @@ try:
                         except (KeyError,ValueError,RuntimeError,IOError) as error:
                             record('path-calls-error.json',{'error':str(error)})
                     context_request=args.output/'context-request.json'
-                    if (index >= 30 and index % 15 == 0) or (args.attach and index == 0) or context_request.exists() or early.get('_native_root_block_panic_text'):
+                    if index in (4, 9, 16, 23) or (index >= 30 and index % 15 == 0) or (args.attach and index == 0) or context_request.exists() or early.get('_native_root_block_panic_text'):
                         try:
                             from capture_ios18_resident import capture_processes
                             layout=json.loads((Path(candidate['kernel']).parents[1]/'kernel.layout.json').read_text())
                             fresh_screen=False
                             screenshot_only=(context_request.exists() and json.loads(context_request.read_text()).get('processes')==[])
-                            periodic=(index>=30 and index%15==0) or (args.attach and index==0) or early.get('_native_root_block_panic_text')
+                            periodic=index in (4, 9, 16, 23) or (index>=30 and index%15==0) or (args.attach and index==0) or early.get('_native_root_block_panic_text')
                             processes=capture_processes(memory,kernel_symbols,layout['proc']) if periodic or not screenshot_only else []
                             if processes:record(f'processes-{index:03}.json',processes)
                             if (args.attach and index == 0) or context_request.exists():
@@ -449,7 +473,8 @@ try:
                                         except (KeyError,ValueError,RuntimeError,IOError) as error:
                                             (context_output/(process['name']+'-context-error.json')).write_text(json.dumps({'pid':process['pid'],'error':str(error)},indent=2)+'\n')
 
-                            if fresh_screen or not (screen_output/'screen.png').exists():
+                            if fresh_screen or (not args.manual_screenshots and not (screen_output/'screen.png').exists() and
+                                                any(p['name']=='SpringBoard' for p in processes)):
                                 channel.command('oem input:04:0000:0000')
                                 for snapshot_wait in range(6):
                                     if channel.command('getvar:control') == '00000000':
@@ -518,11 +543,11 @@ try:
                                     (args.output/f'fault-cpu{cpu}-data.bin').write_bytes(cpu_data)
                                     row['signals']=hex(struct.unpack_from('<I',cpu_data,72)[0])
                                     thread=struct.unpack_from('<Q',cpu_data,48)[0]
-                                    thread=(thread&((1<<38)-1))|(((1<<64)-1)^((1<<38)-1))
+                                    thread=(thread&((1<<47)-1))|(((1<<64)-1)^((1<<47)-1))
                                     thread_data=memory.read(thread,layout['thread']['bytes'])
                                     (args.output/f'fault-cpu{cpu}-thread.bin').write_bytes(thread_data)
                                     stack=struct.unpack_from('<Q',thread_data,layout['thread']['kernel_stack'])[0]
-                                    stack=(stack&((1<<38)-1))|(((1<<64)-1)^((1<<38)-1))
+                                    stack=(stack&((1<<47)-1))|(((1<<64)-1)^((1<<47)-1))
                                     row['thread']=hex(thread);row['stack']=hex(stack)
                                     (args.output/f'fault-cpu{cpu}-stack.bin').write_bytes(memory.read(stack,16384))
                                 except (ValueError,RuntimeError,IOError) as error:
@@ -531,6 +556,10 @@ try:
                             record('fault-cpus.json',cpu_report)
                         record('retained-fault.json', {'time':datetime.now().astimezone().isoformat(),
                             'panic':early['_native_root_block_panic_text'], 'status':'USB memory reads and firmware reboot available'})
+                        if args.return_on_panic:
+                            reply=channel.command('reboot-bootloader')
+                            record('panic-reboot.json', {'time':datetime.now().astimezone().isoformat(), 'reply':reply})
+                            break
                         while True:
                             request=args.output/'memory-request.json'
                             if request.exists():
@@ -595,7 +624,20 @@ try:
                             time.sleep(3)
 
 
-            if index == 0 and state.get('phase') == 'firmware':
+            if index == 0 and booted_here and candidate['hold_rootstage'] and state.get('phase') == 'firmware':
+                # The retained preboot frame is available only before continue.
+                # Capture the stock logo, never a user session or arbitrary RAM.
+                if args.output.name=='device-13n' and '_marble_boot_bar' in kernel_symbols:
+                    import zlib
+                    from capture_ios18_resident import png_chunk
+                    frame=channel.read_back()[65536:]
+                    if frame[:8]==b'ROOTRGB1':
+                        w,h,stride,size=struct.unpack_from('<4I',frame,8)
+                        if (w,h)==(360,800) and stride==w*3 and size==stride*h and 32+size<=len(frame):
+                            rows=b''.join(b'\0'+frame[32+y*stride:32+(y+1)*stride] for y in range(h))
+                            png=b'\x89PNG\r\n\x1a\n'+png_chunk(b'IHDR',struct.pack('>2I5B',w,h,8,2,0,0,0))
+                            png+=png_chunk(b'IDAT',zlib.compress(rows))+png_chunk(b'IEND',b'')
+                            (args.output/'firmware-splash.png').write_bytes(png)
                 print('continue', channel.command('continue'), flush=True)
             # File checks run on the host. An idle phone receives one status
             # observation per interval; an explicit request gets prompt service.
@@ -605,6 +647,21 @@ try:
                        ('ui-request.json','memory-request.json','context-request.json','observer-stop-request')):break
                 time.sleep(min(1,max(0,deadline-time.monotonic())))
         except OSError as error:
+            # USB may re-enumerate during initialization. Reopen without repeating boot or continue.
+            if error.errno in (errno.EIO, errno.ENODEV, errno.ETIMEDOUT, errno.EPIPE) and index >= 1:
+                channel.close()
+                channel=None
+                for retry in range(14):
+                    time.sleep(1)
+                    if bootloader(): break
+                    try:
+                        channel=RootUsb(timeout_ms=3500)
+                        break
+                    except Exception as reconnect_error:
+                        record(f'reconnect-attempt-{index:03}-{retry}.json', {'error':str(reconnect_error)})
+                if channel:
+                    record(f'reconnected-{index:03}.json',{'time':datetime.now().astimezone().isoformat(),'error':str(error)})
+                    continue
             if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                 raise
             redirect_evidence(error)
@@ -619,6 +676,6 @@ if locals().get('graceful_stop'):
     raise SystemExit(0)
 for attempt in range(12):
     if bootloader():
-        record('recovery.json', {'time': datetime.now().astimezone().isoformat(), 'state': 'bootloader 556fdfe'})
+        record('recovery.json', {'time': datetime.now().astimezone().isoformat(), 'state': 'bootloader 4865574'})
         break
     time.sleep(5)

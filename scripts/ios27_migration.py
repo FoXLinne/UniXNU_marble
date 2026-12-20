@@ -82,7 +82,7 @@ def ipsw_context(out):
     from unixnu.ipsw import Ipsw
     profile = tomllib.loads(PROFILE.read_text())
     context = SimpleNamespace(board=profile, out_root=out)
-    return context, Ipsw(context, spec=profile['ipsw']['url'])
+    return context, Ipsw(context, spec=os.getenv('UNIXNU_IPSW') or profile['ipsw']['url'])
 
 
 def fetch(out, system=False):
@@ -102,7 +102,8 @@ def fetch(out, system=False):
     if system:
         images = {}
         for component in ('OS', 'Cryptex1,SystemOS'):
-            stream_component(archive, component)
+            if archive.remote:
+                stream_component(archive, component)
             path = archive.disk_image(component)
             images[component] = {'path': str(path), 'sha256': digest(path),
                                  'bytes': path.stat().st_size}
@@ -259,7 +260,7 @@ def prepare(out):
                                        'ios27-runtime-capacity.patch',
                                        'ios27-resident-cache-skip.patch',
                                        'ios27-handoff-firmware-context.patch',
-                                       'ios27-gic-awake-handoff.patch')]
+                                       'ios27-gic-awake-handoff.patch', 'ios27-marble-16k.patch')]
                     for patch in loader_patches:
                         execute(['git', 'apply', '--check', str(patch)], cwd=override)
                         execute(['git', 'apply', str(patch)], cwd=override)
@@ -501,7 +502,7 @@ def archives(out):
         record_stage(name, 'built', log=str(log))
 
 
-def drivers(out):
+def drivers(out, family_only=None):
     script = DEVICE / 'scripts/build_ios27_drivers.py'
     if not script.is_file():
         raise FileNotFoundError(script)
@@ -518,7 +519,12 @@ def drivers(out):
     save(out / 'driver-environment.json', {'target': '24B119', 'board_defines': defines,
                                          'display_defines': display_defines,
                                          'CCC_OVERRIDE_OPTIONS': env['CCC_OVERRIDE_OPTIONS']})
+    if family_only:
+        command += ['--family', family_only]
     execute(command, cwd=DEVICE, env=env, log=out / 'logs/drivers.log')
+    verify_drivers(out)
+
+def verify_drivers(out):
     required = ('marble-boot/libMarbleBoot.a', 'marble-storage/libMarbleStorage.a', 'marble-gpu/libMarbleGpu.a')
     outputs = {}
     for name in required:
@@ -543,7 +549,15 @@ def kernel(out):
     """Compile the complete board, then retain a symbol-bearing RELEASE kernel."""
     bootstrap(out)
     archives(out)
-    drivers(out)
+    finish_kernel(out)
+
+
+def finish_kernel(out, family_only=None):
+    drivers(out, family_only)
+    link_kernel(out)
+
+def link_kernel(out):
+    verify_drivers(out)
     tree, env = out / 'tree', environment(out)
     env.update(UNIXNU_PATCH_LIST=str(out / 'xnu-patches.list'), XNU_BOOTSTRAP='0')
     execute(['bash', str(tree / 'scripts/build-xnu-4k-baseline.sh')], cwd=tree, env=env,
@@ -573,7 +587,7 @@ def release(out, env):
         forced.append(virtual_storage)
     flags = env.get('XNU_EXTRA_CFLAGS', '') + (' -DXNU_NATIVE_PAN=1 -DXNU_SOURCE_CORECRYPTO14=1'
             ' -DXNU_SOURCE_PTHREAD=1 -DXNU_ARM_DT_PLATFORM=1 -DXNU_ARMCPU=1'
-            ' -DXNU_NATIVE_CS_HASH_CACHE=1 -DXNU_BOOT_PROGRESS=0')
+            f" -DXNU_NATIVE_CS_HASH_CACHE={env.get('XNU_NATIVE_CS_HASH_CACHE', '0')} -DXNU_BOOT_PROGRESS=0")
     command = ['make', '-C', str(tree / '.cache/xnu-work'), 'build', 'SDKROOT=iphoneos',
                'ARCH_CONFIGS=ARM64', 'MACHINE_CONFIGS=BCM2837', 'KERNEL_CONFIGS=RELEASE',
                'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e', 'LARGE_MEMORY_DEFINE=-UARM_LARGE_MEMORY',
@@ -622,7 +636,9 @@ def release(out, env):
             symbol = line.strip()
             if not symbol or symbol.startswith('#'):
                 continue
-            (selected if any(fnmatch.fnmatchcase(n, symbol) for n in names) else omitted).append(symbol)
+            implemented = (symbol in names or (any(c in symbol for c in '*?[')
+                           and any(fnmatch.fnmatchcase(n, symbol) for n in names)))
+            (selected if implemented else omitted).append(symbol)
         exports = out / 'board-release.exports'
         exports.write_text(''.join(s + '\n' for s in selected))
         save(RECORDS / 'release-exports.json', {

@@ -1,0 +1,32 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -387,4 +387,5 @@
+ extern "C" { volatile uint32_t native_xigua_voice_host[2][12]; }
+ #include "MarbleVoiceBindings.inc"
++#include "MarblePdc.inc"
+ static void bb_sim_request(const struct cbq_result &r, const uint8_t *sdu);
+
+@@ -394,4 +395,5 @@
+   if (bb_native_power_block_radio_request(r,sdu)) return;
+   if (maHostReset(r,sdu)) return;
++  if (mpRequest(r,sdu)) return;
+   if (!cbd_board_request_allowed(r.service,sdu,r.len) || !bb_embedded_host_allowed(r.service,sdu,r.len)) {
+     const uint32_t n=cbq_private_answer(sdu,r.service,r.cid,CBQ_ERR_NOT_SUPPORTED,nullptr,0,bb_out,sizeof bb_out);
+@@ -523,4 +525,5 @@
+     struct cbd_file_segment f;
+     if (!cbd_bsp_file_segment(sdu, r.len, &f)) return 0;
++    mpClear();
+     ++native_xigua_mfse[4];
+     uint8_t tlvs[8];
+@@ -1490,4 +1493,5 @@
+   IOLockLock(bb_lock);
+   if (service==9) bb_voice_peer_removed(node,port);
++  if (service==0x24 || service==CBD_SVC_UIM) mpClear();
+   if (service == CBD_SVC_UIM) {
+     const auto *server=cbq_server_find(&bb_qmux, service);
+@@ -1531,4 +1535,5 @@
+   } else if (r.kind == CBQ_TO_HOST) {
+     if (r.service == CBD_SVC_WDS) bb_pdp_note(dst_port, r.cid, r.channel, static_cast<const uint8_t *>(body), size);
++    mpObserve(r,src_port,static_cast<const uint8_t *>(body),size);
+     bb_voice_status_reply(r,src_node,src_port,static_cast<const uint8_t *>(body),size);
+     // A temporary eUICC card-status indication is not the restored logical SIM.

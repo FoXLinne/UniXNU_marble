@@ -48,7 +48,13 @@ spec = importlib.util.spec_from_file_location('wifi_boot_runtime', script)
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 cache = out / 'xpc/launchd.plist'
-report = runtime.merge_launchd_cache(a.os_root / 'System/Library/xpc/launchd.plist', out / 'daemons', cache)
+# iOS 27 uses the same signed launchd cache for the display server and Wi-Fi.
+# Keep the older builders' calling convention and all other jobs unchanged.
+options = {}
+if a.runtime_target == 'ios27':
+    from marble_display_geometry import display_job_environment
+    options['job_environment'] = display_job_environment(a.runtime_target)
+report = runtime.merge_launchd_cache(a.os_root / 'System/Library/xpc/launchd.plist', out / 'daemons', cache, **options)
 report.update(runtime.sign_launchd_cache(cache))
 directories = {name: name for name in ('bin', 'etc/wifi', 'daemons', 'xpc')}
 files = {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest()

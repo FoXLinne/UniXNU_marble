@@ -16,6 +16,16 @@
 #include "MarbleUfs.h"
 #include "MarbleRtc.h"
 extern "C" { uint8_t marble_rtc_header_before[4096]; }
+#ifdef MARBLE_IOS27
+#include <kern/thread.h>
+#include <kern/sched_prim.h>
+#include <machine/machine_routines.h>
+extern "C" volatile uint32_t armcpu_gic_ready, armcpu_cpu_init_completed;
+extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
+extern "C" IOReturn armcpu_spi_mask(uint32_t, bool);
+extern "C" { uint64_t marble_ufs_irq_stats[20]; }
+extern "C" { uint64_t marble_ufs_poll_stats[2]; }
+#endif
 extern "C" void native_marble_audio_dma_prepare(uintptr_t);
 namespace {
 UfsRootDiagnostics gRootDiagnostic;
@@ -161,15 +171,33 @@ static void hostWrite (unsigned offset, uint32_t value)
 
 #include "RootQueue.h"
 
-// The marble transport serializes commands on its existing polling path.
-// Supply the shared command interface without enabling another board's IRQ
-// or advertising direct DMA outside this transport's mapped allocation.
+static void marbleUfsPoll() {
+#ifdef MARBLE_IOS27
+  __atomic_fetch_add(&marble_ufs_poll_stats[0], 1ull, __ATOMIC_RELAXED);
+#endif
+  IODelay(2);
+}
+static void marbleUfsCountDone() {
+#ifdef MARBLE_IOS27
+  __atomic_fetch_add(&marble_ufs_poll_stats[1], 1ull, __ATOMIC_RELAXED);
+#endif
+}
+#ifdef MARBLE_IOS27
+static uint32_t hostCompletionCount(unsigned);
+static bool hostInterruptMode();
+static void hostWaitCompletion(unsigned, uint32_t, uint64_t);
+static void hostWaitDone(uint64_t);
+#else
 static uint32_t hostCompletionCount(unsigned) { return 0; }
-static bool hostInterruptMode(void) { return false; }
-static void hostWaitCompletion(unsigned, uint32_t, uint64_t) { IODelay(2); }
-static void hostWaitDone(uint64_t) {}
+static bool hostInterruptMode() { return false; }
+static void hostWaitCompletion(unsigned, uint32_t, uint64_t) { marbleUfsPoll(); }
+static void hostWaitDone(uint64_t) { marbleUfsCountDone(); }
+#endif
 static uint64_t hostDmaAddress(const void *) { return 0; }
 #include "RootCommands.h"
+#ifdef MARBLE_IOS27
+#include "MarbleUfsCompletion.h"
+#endif
 
 // Bring the live controller up for reading: map, SMMU pass-through for the UFS stream, take over
 // the request list, wake the device from UFS-PowerDown and wait for LUN 0 to be ready.
@@ -285,6 +313,9 @@ uint8_t *readScratch;
 IOLock *readLock;
 }
 extern "C" bool marble_ufs_start(void) {
+#ifdef MARBLE_IOS27
+  __atomic_store_n(&marble_ufs_irq_stats[0], 1ull, __ATOMIC_RELEASE);
+#endif
   const char *why="";
   if (!hostBringUp(&why) || !findRootLayout(&layout,&why) || layout.manifestStatus) {
     rootDiagnosticFailure(why); return false;
@@ -294,6 +325,9 @@ extern "C" bool marble_ufs_start(void) {
   // The bounded metadata-write slot covers the manifest sector for RTC calibration.
   if (!hostLogOpen(layout.userdataFirst,1)) return false;
   readLock=IOLockAlloc(); readScratch=(uint8_t *)IOMalloc(kDataMax);
+#ifdef MARBLE_IOS27
+  if (readLock && readScratch) marbleUfsArm();
+#endif
   return readLock && readScratch;
 }
 extern "C" uint64_t marble_ufs_root_bytes(unsigned index) {

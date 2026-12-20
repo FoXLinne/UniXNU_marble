@@ -44,23 +44,33 @@ class RetainedKernel:
     def translate(self, address, root=None, bits=None):
         bits = self.bits if bits is None else bits
         address &= (1 << bits) - 1
-        first = 4 - (bits - 12 + 8) // 9
-        root_bits = bits - (12 + 9 * (3 - first))
+        granule = ((self.tcr >> 30) & 3) if root is None else ((self.tcr >> 14) & 3)
+        shifts = {1: 14, 2: 12} if root is None else {0: 12, 2: 14}
+        if granule not in shifts:
+            raise ValueError('Unsupported retained translation granule')
+        page = shifts[granule]
+        width = page - 3
+        first = 4 - (bits - page + width - 1) // width
+        if not 0 <= first <= 3:
+            raise ValueError('Invalid initial translation level')
+        root_bits = bits - (page + width * (3 - first))
         root_bytes = 1 << (root_bits + 3)
-        # A 47-bit user pmap has a 2 KiB L0 table. Preserve its half-page
-        # physical offset; lower levels use full 4 KiB tables.
         table = (self.ttbr1 if root is None else root) & 0x0000ffffffffffff & ~(root_bytes - 1)
+        pa_mask = 0x0000ffffffffffff & -(1 << page)
         for level in range(first, 4):
-            if table not in self.tables:
-                self.tables[table] = self.physical(table, root_bytes if level == first else 4096)
-            shift = 12 + 9 * (3 - level)
-            entry, = struct.unpack_from('<Q', self.tables[table], ((address >> shift) & 511) * 8)
-            if not entry & 1:
+            length = root_bytes if level == first else (1 << page)
+            key = (table, length)
+            if key not in self.tables:
+                self.tables[key] = self.physical(table, length)
+            shift = page + width * (3 - level)
+            index = (address >> shift) & ((1 << width) - 1)
+            entry, = struct.unpack_from('<Q', self.tables[key], index * 8)
+            if not entry & 1 or (level == 3 and not entry & 2):
                 raise ValueError(f'Unmapped retained kernel address: {address:#x}, level {level}')
             if level == 3 or entry & 3 == 1:
                 mask = (1 << shift) - 1
-                return (entry & 0x0000fffffffff000 & ~mask) | (address & mask)
-            table = entry & 0x0000fffffffff000
+                return (entry & pa_mask & ~mask) | (address & mask)
+            table = entry & pa_mask
         raise ValueError('Invalid retained kernel page table')
 
     def read(self, address, count, root=None, bits=None):

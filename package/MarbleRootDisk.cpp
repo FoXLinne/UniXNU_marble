@@ -14,6 +14,7 @@
 #include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
 #include <Protocol/RootStage.h>
+#include "MarbleSensorSnapshot.h"
 #include <arm/machine_routines.h>
 #include <sys/param.h>
 #include <libkern/zlib.h>
@@ -40,10 +41,18 @@ extern "C" {
 char marble_data_uuid[37];
 RamSparseDisk *marble_data_sparse;
 const uint8_t *marble_adsp_firmware;
+const uint8_t *marble_slpi_firmware;
 extern const uint64_t marble_adsp_firmware_size;
+extern const uint64_t marble_slpi_firmware_size;
 uint64_t marble_data_bytes;
 volatile uint64_t marble_ufs_reads, marble_ufs_writes;
 }
+extern "C" bool marble_adsp_prepare(void);
+extern "C" void marble_adsp_start(void);
+extern "C" void marble_ssc_enable_capture(void);
+extern "C" int marble_ssc_diagnostics(uint32_t *);
+extern "C" uint64_t marble_ufs_irq_stats[20];
+extern "C" volatile int32_t native_adsp_stats[16], native_slpi_stats[16];
 extern "C" void marble_runtime18_start(void);
 extern "C" void marble_runtime18_observe(unsigned);
 extern "C" void marble_runtime18_observation_start(void);
@@ -282,8 +291,8 @@ static uint8_t *inflateHandoff(const ROOT_STAGE_DISK &kernel, uint64_t tableOffs
                                uint64_t compressed, uint64_t encoded)
 {
     uint64_t limit = kernel.Bytes - 1024 * 1024;
-    if (tableOffset > limit || 272 > limit - tableOffset)
-        panic("MarbleStorage: payload descriptor range invalid");
+    if ((tableOffset & 4095) || (limit & 4095))
+        panic("MarbleStorage: unaligned firmware window");
     if (!compressed || tableOffset > limit || compressed > limit - tableOffset)
         panic("MarbleStorage: firmware range invalid");
     uint64_t copyBytes = (compressed + 4095) & ~uint64_t(4095);
@@ -297,7 +306,7 @@ static uint8_t *inflateHandoff(const ROOT_STAGE_DISK &kernel, uint64_t tableOffs
     return output;
 }
 
-static uint64_t prepareDataHandoff(const ROOT_STAGE_DISK &kernel)
+static uint64_t prepareDataHandoff(const ROOT_STAGE_DISK &kernel, bool sensors)
 {
     constexpr uint64_t mailboxBytes = 1024 * 1024;
     if (kernel.Count != 1 || kernel.Bytes < mailboxBytes || kernel.Bytes > kernel.Extents[0].Bytes)
@@ -318,16 +327,38 @@ static uint64_t prepareDataHandoff(const ROOT_STAGE_DISK &kernel)
         native_root_block_boot_args = residentBootArgs;
         IOLog("MarbleStorage: extra boot arguments %s\n", extra);
     }
-    uint32_t observationSeconds = 0;
-    memcpy(&observationSeconds, header + 32, sizeof(observationSeconds));
-    marble_runtime18_observe(observationSeconds);
-    marble_runtime18_start();
+    if (sensors) {
+        char magic[8];
+        if (ramU64(header + 56) || header[64] ||
+            copypv(mailbox + 8192, reinterpret_cast<addr64_t>(magic), sizeof(magic),
+                   cppvPsrc | cppvKmap | cppvNoRefSrc) != KERN_SUCCESS || memcmp(magic, "SENSOR01", 8))
+            panic("MarbleSensors: RAM-only handoff required");
+    } else {
+        uint32_t observationSeconds = 0;
+        memcpy(&observationSeconds, header + 32, sizeof(observationSeconds));
+        marble_runtime18_observe(observationSeconds);
+        marble_runtime18_start();
+    }
     uint64_t firmwareOffset = ramU64(header + 104), firmwareBytes = ramU64(header + 112);
     if (firmwareBytes) {
         uint64_t firmwareRawBytes = ramU64(header + 120);
         if (firmwareRawBytes != marble_adsp_firmware_size || firmwareBytes > firmwareRawBytes)
             panic("MarbleStorage: ADSP firmware range invalid");
         marble_adsp_firmware = inflateHandoff(kernel, firmwareOffset, firmwareBytes, firmwareRawBytes);
+    }
+    struct SlpiHandoff { char magic[8]; uint64_t offset, compressed, raw; } slpi = {};
+    const uint64_t slpiMailbox = mailbox + MARBLE_SLPI_DESCRIPTOR;
+    if (copypv(slpiMailbox, reinterpret_cast<addr64_t>(&slpi), sizeof(slpi), cppvPsrc | cppvKmap | cppvNoRefSrc) == KERN_SUCCESS &&
+        !memcmp(slpi.magic, "SLPIFW1", 8) && slpi.compressed && slpi.raw && slpi.compressed <= slpi.raw) {
+        if (slpi.raw != marble_slpi_firmware_size || slpi.offset < firmwareOffset + firmwareBytes ||
+            slpi.offset > kernel.Bytes - mailboxBytes ||
+            slpi.compressed > kernel.Bytes - mailboxBytes - slpi.offset)
+            panic("MarbleStorage: SLPI firmware range invalid");
+        marble_slpi_firmware = inflateHandoff(kernel, slpi.offset, slpi.compressed, slpi.raw);
+    }
+    if (sensors) {
+        if (!marble_adsp_firmware || !marble_slpi_firmware) panic("MarbleSensors: firmware missing");
+        return 0;
     }
     uint64_t logical = ramU64(header + 56);
     memcpy(marble_data_uuid, header + 64, sizeof(marble_data_uuid));
@@ -346,8 +377,104 @@ static void publishData(uint64_t logical, IOService *provider)
     data->registerService(kIOServiceSynchronous);
 }
 
+static const ROOT_STAGE_TABLE *mapRootStage(bool sensors)
+{
+    IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
+    OSData *range = map ? OSDynamicCast(OSData, map->getProperty("RootDisks")) : nullptr;
+    if (!range || range->getLength() != 16) panic("MarbleStorage: RootDisks handoff absent");
+    uint64_t location[2];
+    memcpy(location, range->getBytesNoCopy(), sizeof(location));
+    map->release();
+    if (!location[0] || location[1] != sizeof(ROOT_STAGE_TABLE)) panic("MarbleStorage: RootDisks handoff invalid");
+    IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(
+        location[0], sensors ? 4096 : location[1], kIODirectionInOut | kIOMemoryMapperNone, nullptr);
+    IOMemoryMap *mapping = memory ? memory->map(kIOMapAnywhere | kIOMapCopybackCache) : nullptr;
+    OSSafeReleaseNULL(memory);
+    if (!mapping) panic("MarbleStorage: RootDisks table mapping failed");
+    const ROOT_STAGE_TABLE *table = reinterpret_cast<const ROOT_STAGE_TABLE *>(mapping->getVirtualAddress());
+    if (table->Magic != ROOT_STAGE_MAGIC || table->Version != ROOT_STAGE_VERSION || table->DiskCount > 2)
+        panic("MarbleStorage: RootDisks header invalid");
+    residentControlMapping = mapping;
+    return table;
+}
+
+#if defined(MARBLE_IOS27)
+static void flushSnapshot(const void *address, unsigned length)
+{
+    for (uintptr_t p = reinterpret_cast<uintptr_t>(address); length; p += 64, length -= 64)
+        __asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+// Run on the BSD startup thread after IOKitBSDInit. The DSP and firmware
+// USB workers run independently. No return to root mount or display startup.
+extern "C" void marble_slpi_rpc_step(unsigned int *status);
+extern "C" void marble_slpi_rpc_detail(unsigned int *detail);
+[[noreturn]] static void runSensorCapture()
+{
+    const ROOT_STAGE_TABLE *table = mapRootStage(true);
+    unsigned usb = 0;
+    if (!PE_parse_boot_argn("rootstage-runtime-usb", &usb, sizeof(usb)) || usb != 3 ||
+        table->DiskCount || table->Disks[0].Bytes || table->Disks[1].Bytes ||
+        (reinterpret_cast<uintptr_t>(table) & 4095))
+        panic("MarbleSensors: invalid resident USB or root volumes");
+    auto *view = reinterpret_cast<MARBLE_SENSOR_SNAPSHOT *>(residentControlMapping->getVirtualAddress() + MARBLE_SENSOR_OFFSET);
+    if (view->magic != MARBLE_SENSOR_MAGIC || view->version != 1 || view->bytes != sizeof(*view))
+        panic("MarbleSensors: firmware ABI mismatch");
+    native_resident_configure(table->ReturnStub);
+    native_resident_usb_control(table);
+    prepareDataHandoff(table->Disks[2], true);
+    marble_ssc_enable_capture();
+    if (marble_adsp_prepare()) marble_adsp_start();
+    IOLog("MarbleSensors: pre-mount capture started\n");
+    uint32_t sequence = 0;
+    for (;;) {
+        uint32_t rpc[2] = {};
+        marble_slpi_rpc_step(rpc);
+        uint32_t snapshot[115];
+        const bool valid = marble_ssc_diagnostics(snapshot) != 0;
+        __atomic_store_n(&view->sequence, sequence + 1, __ATOMIC_RELEASE);
+        flushSnapshot(view, 64);
+        for (unsigned i = 0; i < 16; ++i) {
+            view->adsp[i] = native_adsp_stats[i];
+            view->slpi[i] = native_slpi_stats[i];
+        }
+        if (valid) {
+            memcpy(view->ssc, snapshot + 16, sizeof(view->ssc));
+            memcpy(view->suids, snapshot + 32, sizeof(view->suids));
+            memcpy(view->services, snapshot + 48, sizeof(view->services));
+            memcpy(view->samples, snapshot + 80, sizeof(view->samples));
+            view->requested = snapshot[108];
+            view->service_count = snapshot[109];
+            memcpy(view->rates_millihz, snapshot + 110, sizeof(view->rates_millihz));
+            view->stream_types = snapshot[114];
+        }
+        view->ufs_stage = (uint32_t)__atomic_load_n(&marble_ufs_irq_stats[0], __ATOMIC_ACQUIRE);
+        view->ufs_reads = marble_ufs_reads;
+        view->ufs_writes = marble_ufs_writes;
+        // Reuse only empty service slots, never truncate a real service.
+        if (valid && view->service_count<=8) marble_slpi_rpc_detail(view->services+8);
+        memcpy(view->reserved, rpc, sizeof(rpc));
+        view->uptime = mach_absolute_time();
+        flushSnapshot(view, sizeof(*view));
+        sequence += 2;
+        __atomic_store_n(&view->sequence, sequence, __ATOMIC_RELEASE);
+        flushSnapshot(view, 64);
+        // Registry startup can issue hundreds of sequential reverse calls.
+        IOSleep((rpc[0]&0x20) && native_slpi_stats[0]==13 ? 4 : 40);
+    }
+}
+#endif
+
 extern "C" void native_marble_root_start(void)
 {
+#if defined(MARBLE_IOS27)
+    unsigned sensors = 0;
+    if (PE_parse_boot_argn("marble-sensor-only", &sensors, sizeof(sensors)) && sensors) {
+        if (sensors != 1 || !marble_platform_matches()) panic("MarbleSensors: unsupported board or mode");
+        runSensorCapture();
+    }
+#endif
     kern_return_t status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
     if (status) panic("MarbleStorage: family load failed %x", status);
     const OSSymbol *name = OSSymbol::withCString("IOBlockStorageDevice");
@@ -368,25 +495,18 @@ extern "C" void native_marble_root_start(void)
         native_qemu_storage_start();
         return;
     }
-    IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
-    OSData *range = map ? OSDynamicCast(OSData, map->getProperty("RootDisks")) : nullptr;
-    if (!range || range->getLength() != 16) panic("MarbleStorage: RootDisks handoff absent");
-    uint64_t location[2];
-    memcpy(location, range->getBytesNoCopy(), sizeof(location));
-    map->release();
-    if (!location[0] || location[1] != sizeof(ROOT_STAGE_TABLE)) panic("MarbleStorage: RootDisks handoff invalid");
-    IOMemoryDescriptor *memory = IOMemoryDescriptor::withAddressRange(
-        location[0], location[1], kIODirectionInOut | kIOMemoryMapperNone, nullptr);
-    IOMemoryMap *mapping = memory ? memory->map(kIOMapAnywhere | kIOMapCopybackCache) : nullptr;
-    OSSafeReleaseNULL(memory);
-    if (!mapping) panic("MarbleStorage: RootDisks table mapping failed");
-    const ROOT_STAGE_TABLE *table = reinterpret_cast<const ROOT_STAGE_TABLE *>(mapping->getVirtualAddress());
-    if (table->Magic != ROOT_STAGE_MAGIC || table->Version != ROOT_STAGE_VERSION || table->DiskCount > 2)
-        panic("MarbleStorage: RootDisks header invalid");
-    uint64_t dataBytes = prepareDataHandoff(table->Disks[2]);
-    residentControlMapping=mapping;
+    const ROOT_STAGE_TABLE *table = mapRootStage(false);
+    if (!table->DiskCount) panic("MarbleStorage: missing sensor boot flag or storage");
+    uint64_t dataBytes = prepareDataHandoff(table->Disks[2], false);
     native_resident_configure(table->ReturnStub);
     native_resident_usb_control(table);
+#if defined(MARBLE_IOS27)
+    // A RAM-only 24B119 bring-up can run with the old SHNGROOT manifest.
+    // Stop before opening UFS or publishing Data for any other system pair.
+    if (table->DiskCount != 2 || table->Disks[0].Bytes != 9265217536ULL ||
+        table->Disks[1].Bytes != 6178209792ULL || dataBytes != 231928233984ULL)
+        panic("MarbleStorage: 24B119 pre-UFS diagnostic stop, page shift %d", ARM_PGSHIFT);
+#endif
     if (!marble_ufs_start()) panic("MarbleStorage: UFS initialization failed");
     IOService *provider = IOService::getPlatform();
     for (unsigned i = 0; i < table->DiskCount; ++i) {

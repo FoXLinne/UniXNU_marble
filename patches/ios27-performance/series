@@ -12,3 +12,4 @@ target-shared-region-capacity.patch
 device:patches/xnu-marble-retained-sleep.patch
 device:patches/xnu-marble-scheduler-fallback.patch
 device:patches/xnu-marble-suspend-affinity.patch
+device:patches/xnu-marble-render-idle.patch

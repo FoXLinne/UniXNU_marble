@@ -1,0 +1,26 @@
+--- a/coachz_baseband.cpp
++++ b/coachz_baseband.cpp
+@@ -1526,9 +1526,18 @@
+     const uint32_t fixed = cbe_card_status_fix(&bb_esim, r.service,
+       static_cast<const uint8_t *>(body), size, bb_fix, sizeof bb_fix);
+-    if (fixed) {
+-      cbq_frame_header(bb_out, fixed, r.service, r.cid);
+-      memcpy(bb_out + CBQ_HDR, bb_fix, fixed);
+-      bb_push(r.channel == 0 ? CBH_QMUX1 : CBH_QMUX2, bb_out, CBQ_HDR + fixed);
+-    } else bb_push(r.channel == 0 ? CBH_QMUX1 : CBH_QMUX2, bb_out, r.len);
++    // xigua cba129f: keep the physical UIM untouched. Expose the provisioned
++    // USIM to the host only after it is ready, with matching GW indices.
++    static uint8_t bb_csim_fix[2048];
++    const uint8_t *view=fixed?bb_fix:sdu;
++    uint32_t bytes=fixed?fixed:size;
++    if (r.service==CBE_SVC_UIM) {
++      const uint32_t out=mcUsimView(view,bytes,bb_csim_fix,sizeof bb_csim_fix);
++      if (out) { view=bb_csim_fix; bytes=out; }
++    }
++    if (view!=sdu) {
++      cbq_frame_header(bb_out,bytes,r.service,r.cid);
++      memcpy(bb_out+CBQ_HDR,view,bytes);
++    }
++    bb_push(r.channel==0?CBH_QMUX1:CBH_QMUX2,bb_out,CBQ_HDR+bytes);
+     bb_sim_answer(r, sdu, size);   // after the answer itself: bb_activation_indicate reuses bb_out
+   }

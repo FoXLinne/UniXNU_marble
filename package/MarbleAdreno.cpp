@@ -10,6 +10,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <mach/kmod.h>
+#include <mach/vm_param.h>
 #include "NativeAdrenoUserClient.h"
 #include "NativeAdrenoGpuContext.h"
 #include "NativeAdrenoCpInit.h"
@@ -441,19 +442,22 @@ class CommandProcessor {
         const auto opened = call(0x42000c1bu, 4, 0xffff0000u | 20u, 0xffffffffu, 0xffffffffu, 0xffffffffu);
         native_adreno_cp_aperture[1] = uint32_t(opened.status);
     }
-    static bool dramPage(uint64_t pa, uint32_t *out) {
-        const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa), 0x1000, 0x7 /* VM_WIMG_IO */);
+    // Map and unmap a complete XNU page. Select the requested GPU subpage inside it.
+    static bool readDram(uint64_t physical, uint32_t *out, unsigned words) {
+        const uint64_t offset = physical & PAGE_MASK;
+        if (!out || !words || (offset & 3) || words > (PAGE_SIZE - offset) / sizeof(*out)) return false;
+        const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(physical - offset), PAGE_SIZE, 0x7 /* VM_WIMG_IO */);
         if (!page) return false;
-        for (unsigned i = 0; i < 1024; ++i) out[i] = reinterpret_cast<const volatile uint32_t *>(page)[i];
-        ml_io_unmap(page, 0x1000);
+        auto *src = reinterpret_cast<const volatile uint32_t *>(page + offset);
+        for (unsigned i = 0; i < words; ++i) out[i] = src[i];
+        ml_io_unmap(page, PAGE_SIZE);
         return true;
     }
+    static bool dramPage(uint64_t pa, uint32_t *out) {
+        return !(pa & 4095) && readDram(pa, out, 1024);
+    }
     static int dramWord(uint64_t physical, uint32_t *out) {
-        const vm_offset_t page=ml_io_map_unmappable(vm_offset_t(physical&~0xfffULL),0x1000,0x7);
-        if (!page) return -1;
-        *out=reinterpret_cast<const volatile uint32_t *>(page)[(physical&0xfff)/4];
-        ml_io_unmap(page,0x1000);
-        return 0;
+        return readDram(physical, out, 1) ? 0 : -1;
     }
     bool gpuCopyPage(uint64_t src, uint64_t dst) {
         uint32_t words[8] = {};
@@ -474,7 +478,7 @@ class CommandProcessor {
         }
         constexpr uint64_t kIova = 0x18000000;
         constexpr size_t kBytes = 4 * 4096;
-        uint8_t *buf = static_cast<uint8_t *>(IOMallocAligned(kBytes, 4096));
+        uint8_t *buf = static_cast<uint8_t *>(IOMallocAligned(kBytes, PAGE_SIZE));
         NativeAdrenoMemory mem;
         uint64_t handle = 0;
         IOReturn st = buf ? mem.importTask(kernel_task, uint64_t(uintptr_t(buf)), kBytes, 40, kBytes) : kIOReturnNoMemory;

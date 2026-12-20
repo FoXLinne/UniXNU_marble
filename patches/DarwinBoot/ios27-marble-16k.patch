@@ -1,0 +1,67 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -25,7 +25,7 @@
+ #include "LoaderInputs.h"
+ 
+ #define WINDOW_SIZE  SIZE_256MB
+-#define BLOCK_SIZE   SIZE_2MB
++#define BLOCK_SIZE   SIZE_32MB
+ // The largest kernel file read: the default window. A macOS kernel collection is about 137 MiB; the window check
+ // below still bounds the kernel with everything placed after it.
+ #define KERNEL_LIMIT SIZE_256MB
+--- a/DarwinBootPkg/Driver/Resident.c
++++ b/DarwinBootPkg/Driver/Resident.c
+@@ -45,23 +45,23 @@
+ STATIC VOID *KernelPointer(UINT64 Address, UINTN Bytes, UINT64 Base, UINT64 Size, UINT64 Virtual)
+ {
+   UINTN Bits=64-((DarwinResidentFaultInfo[15]>>16)&63);
+-  if (Bits<25 || Bits>48) Bits=39;
++  if (Bits!=47 || ((DarwinResidentFaultInfo[15]>>30)&3)!=1) return NULL;
+   UINT64 Mask=(1ULL<<Bits)-1;
+   UINT64 WalkAddress=Address&Mask;
+-  UINT64 Table=DarwinResidentFaultInfo[14]&0x0000fffffffff000ULL;
+-  UINTN First=4-(Bits-12+8)/9;
++  UINT64 Table=DarwinResidentFaultInfo[14]&0x0000ffffffffc000ULL;
++  UINTN First=1;
+   for (UINTN Level=First;Level<4;Level++) {
+-    if (!ResidentOwnedRange(Table,EFI_PAGE_SIZE,Base,Size)) return NULL;
+-    UINTN Shift=12+9*(3-Level);
+-    UINT64 Entry=((UINT64 *)(UINTN)Table)[(WalkAddress>>Shift)&511];
++    if (!ResidentOwnedRange(Table,SIZE_16KB,Base,Size)) return NULL;
++    UINTN Shift=14+11*(3-Level);
++    UINT64 Entry=((UINT64 *)(UINTN)Table)[(WalkAddress>>Shift)&2047];
+     if (!(Entry&1)) return NULL;
+     if (Level==3 || (Entry&3)==1) {
+       UINT64 BlockMask=(1ULL<<Shift)-1;
+-      UINT64 Physical=(Entry&0x0000fffffffff000ULL&~BlockMask)|(WalkAddress&BlockMask);
++      UINT64 Physical=(Entry&0x0000ffffffffc000ULL&~BlockMask)|(WalkAddress&BlockMask);
+       if (!ResidentOwnedRange(Physical,Bytes,Base,Size)) return NULL;
+       return (VOID *)(UINTN)Physical;
+     }
+-    Table=Entry&0x0000fffffffff000ULL;
++    Table=Entry&0x0000ffffffffc000ULL;
+   }
+   return NULL;
+ }
+@@ -124,15 +124,15 @@
+   for (UINT64 Address=Base;Address+40<=End;Address+=8) {
+     UINT64 *Control=(VOID *)(UINTN)Address;
+     if (Control[0]!=0x5250454c4252414dULL || Control[1]!=0x315347524145424fULL) continue;
+-    if (!mReturnTables) mReturnTables=AllocatePages(2);
++    if (!mReturnTables) mReturnTables=AllocateAlignedPages(8,SIZE_16KB);
+     if (!mReturnTables) return EFI_OUT_OF_RESOURCES;
+-    ZeroMem(mReturnTables,2*EFI_PAGE_SIZE);
++    ZeroMem(mReturnTables,2*SIZE_16KB);
+     UINT64 Fault=(UINTN)&DarwinResidentFault, Return=(UINTN)&DarwinResidentReturn;
+-    UINT64 Block=Fault&~0x1fffffULL;
+-    if ((Return&~0x1fffffULL)!=Block || ((UINTN)DarwinResidentContext&~0x1fffffULL)!=Block)
++    UINT64 Block=Fault&~0x1ffffffULL;
++    if ((Return&~0x1ffffffULL)!=Block || ((UINTN)DarwinResidentContext&~0x1ffffffULL)!=Block)
+       return EFI_UNSUPPORTED;
+-    mReturnTables[(Fault>>30)&511]=(UINTN)(mReturnTables+512)|3;
+-    mReturnTables[512+((Fault>>21)&511)]=Block|0x601;
++    mReturnTables[(Fault>>36)&2047]=(UINTN)(mReturnTables+2048)|3;
++    mReturnTables[2048+((Fault>>25)&2047)]=Block|0x601;
+     Control[0]=Args;
+     Control[1]=*(UINT64 *)(UINTN)(Args+8)+Args-Base;
+     Control[2]=Fault;

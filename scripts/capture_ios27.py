@@ -82,8 +82,8 @@ def panic_frames(text, symbols):
     for label, value in re.findall(r'\b(LR|BT|PC)=(?:0x)?([0-9a-fA-F]{8,16})', text):
         address = int(value, 16)
         # Kernel PAC bits can survive in the saved LR. Kernel text occupies
-        # the canonical 38-bit address range used by this build.
-        canonical = (address & ((1 << 38) - 1)) | (((1 << 64) - 1) ^ ((1 << 38) - 1))
+        # the canonical 47-bit address range used by this build.
+        canonical = (address & ((1 << 47) - 1)) | (((1 << 64) - 1) ^ ((1 << 47) - 1))
         # LR and backtrace entries identify the instruction following a call.
         # A noreturn call can be the last instruction before the next function.
         lookup = canonical - 4 if label in ('LR', 'BT') else canonical

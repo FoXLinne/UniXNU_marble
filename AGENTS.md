@@ -1,5 +1,9 @@
 # Agent instructions
 
+## 本机双系统约束（用户于 2026-12-17 指定）
+
+本机保留 Android 和 UniXNU 双系统。后续只用 `fastboot boot` 临时启动，不刷 Root，不刷写引导镜像，不修改 GPT、槽位、Android 分区或其空间。临时镜像也要检查自动写盘行为。不得套用上游分区布局。详见 [工作区操作约束](../../AGENTS.md)。
+
 This repository owns marble board configuration, peripherals, firmware
 selection, partition layout, power policy, and packaging.
 

@@ -1,0 +1,59 @@
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -5085,6 +5085,30 @@
+ 	return PROCESSOR_NULL;
+ }
+ #else /* !CONFIG_SCHED_SMT */
++/* Marble, adapted from sheng #177. Only narrow an idle tie within
++ * the already selected P set. Never bind, park, change priority, steal,
++ * or bypass a perfcontrol hint. Bootstrap kernels omit the board hook. */
++extern uint64_t marble_idle_preference(uint64_t, uint64_t, bool) __attribute__((weak_import));
++
++static inline uint64_t
++marble_idle_map(processor_set_t pset, thread_t thread, uint64_t map)
++{
++#if __AMP__
++	if (pset->pset_type == PSET_AMP_P && (map & (map - 1)) &&
++	    thread->sched_pri < BASEPRI_RTQUEUES && thread->bound_processor == PROCESSOR_NULL &&
++	    thread->th_sched_bucket >= TH_BUCKET_SHARE_FG && thread->th_sched_bucket <= TH_BUCKET_SHARE_BG &&
++	    !pset->perfcontrol_cpu_migration_bitmask && !pset->perfcontrol_cpu_preferred_bitmask &&
++	    marble_idle_preference) {
++		uint64_t preferred = map & marble_idle_preference(map, thread_tid(thread),
++		    thread->th_sched_bucket >= TH_BUCKET_SHARE_UT);
++		if (preferred) {
++			return preferred;
++		}
++	}
++#endif
++	return map;
++}
++
+ /*
+  *	choose_processor:
+  *
+@@ -5137,13 +5161,14 @@
+ 				 * the "least cost idle" processor above.
+ 				 */
+ 				if ((thread->sched_pri < BASEPRI_RTQUEUES) || processor_is_fast_track_candidate_for_realtime_thread(pset, processor)) {
+-					uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
++					uint64_t idle_map = marble_idle_map(pset, thread, pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
+ 					uint64_t non_avoided_idle_map = idle_map & ~pset->perfcontrol_cpu_migration_bitmask;
+ 					/*
+ 					 * If the rotation bitmask to force a migration is set for this core and there's an idle core that
+ 					 * that needn't be avoided, don't continue running on the same core.
+ 					 */
+-					if (!(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
++					if (bit_test(idle_map, processor->cpu_id) &&
++					    !(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
+ 						return processor;
+ 					}
+ 				}
+@@ -5210,7 +5235,7 @@
+ 		/*
+ 		 * Choose an idle processor, in pset traversal order
+ 		 */
+-		uint64_t idle_map = (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
++		uint64_t idle_map = marble_idle_map(pset, thread, pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask);
+ 		uint64_t preferred_idle_map = idle_map & pset->perfcontrol_cpu_preferred_bitmask;
+ 
+ 		/* there shouldn't be a pending AST if the processor is idle */

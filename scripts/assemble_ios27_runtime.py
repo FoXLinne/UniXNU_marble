@@ -93,6 +93,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--wifi-firmware', type=Path, required=True)
     parser.add_argument('--debug-agent', type=Path, help='Signed 24B119 USB kernel-log service')
+    parser.add_argument('--skip-appsync', action='store_true', help='Boot with the stock installation services and appsync=0')
     args = parser.parse_args()
     root, runtime, output = args.root.resolve(), args.runtime.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -100,7 +101,9 @@ def main():
     if report.get('build') != '24B119':
         raise ValueError('Runtime source requires build 24B119')
     steps = report['steps']
-    for name in ('wifi', 'launchd', 'haptics', 'appsync', 'phone_ui'):
+    if args.skip_appsync and 'appsync' in steps:
+        raise ValueError('Use a clean runtime built with --skip-appsync')
+    for name in ('wifi', 'launchd', 'haptics', 'phone_ui') + (() if args.skip_appsync else ('appsync',)):
         if steps.get(name, {}).get('status') != 'built':
             raise ValueError('Complete the runtime build step: ' + name)
     if steps.get('fixups', {}).get('count', 0) < 19:
@@ -134,6 +137,8 @@ def main():
                              ('haptics/hal', 'marble-hal'), ('haptics/tunings', 'haptics-tunings'),
                              ('appsync/lib', 'appsync/lib'), ('appsync/libexec', 'appsync/libexec'),
                              ('appsync/helper', 'appsync/helper'), ('appsync/coreservices', 'appsync/coreservices')]:
+        if args.skip_appsync and prefix.startswith('appsync/'):
+            continue
         overlays[prefix] = add_directory(files, runtime / relative, prefix)
     overlays['xpc'] = add_directory(files, cache.parent, 'xpc')
     debug_hashes, debug_record = [], None
@@ -183,7 +188,7 @@ def main():
                                  'trust_cache_sha256': digest(owner), 'cdhash_count': len(hashes),
                                  'files': {name: {'sha256': hashlib.sha256(data).hexdigest(), 'mode': mode}
                                            for name, (mode, data) in files.items()},
-                                 'overlays': overlays, 'runtime_report_sha256': digest(runtime / 'runtime.json'),
+                                 'overlays': overlays, 'appsync': not args.skip_appsync, 'runtime_report_sha256': digest(runtime / 'runtime.json'),
                                  'usb_debug_agent': debug_record,
                                  'device_result': 'pending'})
     record_stage('runtime_payload', 'assembled', report=str(output / 'report.json'), addon_sha256=digest(addon),

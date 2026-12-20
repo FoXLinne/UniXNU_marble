@@ -18,6 +18,77 @@ def require(value, message):
         raise ValueError(message)
 
 
+def check_sensor_seed(seed, kernel, report):
+    from pack_ios27 import SENSOR_ARGS
+    require(report['boot_args'] == SENSOR_ARGS and report['delivery'] == 'fastboot-boot'
+            and report['kernel_seed_source'] == 'ram' and report['usb_owner'] == 'firmware-resident'
+            and not report['hold_rootstage'] and report['data_source'] == report['system_source'] == 'none'
+            and report['storage_bytes'] == report['data_logical_bytes'] == 0
+            and all(report[k] is None for k in ('data_uuid', 'data_seed_sha256', 'addon_sha256',
+                                                 'kernel_overlay_sha256', 'owner_trust_cache_sha256')),
+            'Expected sensor-only RAM configuration')
+    mailbox = seed[-1048576:]
+    expected = bytearray(1048576)
+    struct.pack_into('<8sI', expected, 0, b'ROOTLOG1', 1)
+    expected[128:128+len(SENSOR_ARGS)] = SENSOR_ARGS.encode()
+    expected[8192:8200] = b'SENSOR01'
+    expected[16384:16392] = b'SLPIFW1\0'
+    cursor = kernel.stat().st_size
+    for key, pos, raw_size, sha in (
+        ('dsp', 104, 22787000, '8a4fad3f6f746dc3d3fee0864365cc208a20c7406b7f8cda1a02b146bd7c094e'),
+        ('slpi', 16392, 7385896, 'cfe71754ea64d386bf6272d0560d4a64bcfd01294c2e2d69ba59b2b9b5c2b1aa')):
+        offset, size, unpacked = struct.unpack_from('<QQQ', mailbox, pos)
+        require(offset == (cursor+4095) & ~4095 and not any(seed[cursor:offset])
+                and unpacked == raw_size and size and offset+size <= len(seed)-len(mailbox),
+                key+' descriptor or padding differs')
+        expected[pos:pos+24] = mailbox[pos:pos+24]
+        dec = zlib.decompressobj()
+        data = dec.decompress(seed[offset:offset+size], raw_size+1)
+        require(dec.eof and not dec.unused_data and len(data) == raw_size and
+                hashlib.sha256(data).hexdigest() == sha == report[key+'_sha256'], key+' firmware differs')
+        cursor = offset + size
+    require(len(seed)-len(mailbox) == (cursor+4095) & ~4095 and not any(seed[cursor:-len(mailbox)])
+            and mailbox == expected, 'Invalid sensor-only mailbox or trailing data')
+
+
+def check_sensor_esp(root, blobs, report):
+    import subprocess
+    efi = Path(report['efi_binaries'])
+    loader = blobs['loader.efi']
+    require(loader == (efi/'MarbleBootstrap.efi').read_bytes() and
+            all(s in loader for s in (b'oem sensors', b'sensor diagnostics only', b'root.sensors')),
+            'Sensor loader mismatch')
+    volume = root/'volume.img'
+    files = {'UniXNU.efi', 'unixnu.toml', 'Payloads/DarwinBoot.efi',
+             'Payloads/kernel.macho.adt', 'Payloads/kernel.macho.trustcache'}
+    entries = subprocess.check_output(['mdir','-i',volume,'-b','-s','::/'], text=True).splitlines()
+    require({p for p in entries if not p.endswith('/')} == {'::/EFI/UniXNU/'+n for n in files},
+            'Unexpected sensor ESP files')
+    for name in files:
+        data = subprocess.check_output(['mtype','-i',volume,'::/EFI/UniXNU/'+name])
+        require(data == (root/'stage/EFI/UniXNU'/name).read_bytes(), 'ESP mismatch '+name)
+        if name.endswith('.efi'):
+            require(data == (efi/Path(name).name).read_bytes(), 'EFI differs')
+        elif name == 'unixnu.toml':
+            config = tomllib.loads(data.decode())
+            require(len(config['entry']) == 1 and config['entry'][0]['args'] == report['boot_args']
+                    and config['entry'][0]['path'] == 'Payloads/kernel.macho' and not config['kits']['autoload']
+                    and config['driver'] == [{'path':'Payloads/DarwinBoot.efi'}], 'ESP config differs')
+        elif name.endswith('.trustcache'):
+            require(hashlib.sha256(data).hexdigest() == report['trustcache_sha256'] ==
+                    'dc5c7f492b2eb6bcbdb418282d22472579067dff68be938f56aec819303a44a9',
+                    'Expected two original 24B119 trust caches')
+        else:
+            require(hashlib.sha256(data).hexdigest() == report['adt_sha256'], 'ADT mismatch')
+            tree, _ = read_adt(data)
+            nodes = {a['name'].rstrip(b'\0'): children for a, children in tree[1]}
+            require(b'xiaomi,marble' in tree[0]['compatible'].split(b'\0')
+                    and [int.from_bytes(a['reg'],'little') for a,_ in nodes[b'cpus']] == report['enabled_cpu_affinities']
+                    and not any(k in data.lower() for k in (b'baseband', b'wlan', b'bluetooth'))
+                    and [set(a) for a,_ in nodes[b'chosen'] if a['name']==b'memory-map\0']
+                    == [{'TrustCache','RootDisks','name'}], 'Sensor ADT identity, CPU or RAM map differs')
+
+
 def check(candidate):
     root = candidate.parent
     report = json.loads(candidate.read_text())
@@ -62,13 +133,22 @@ def check(candidate):
                 'Invalid payload entry: ' + name)
         blobs[name] = firmware[at + 24:at + 24 + length]
         at += 24 + ((length + 15) & ~15)
+    sensors = report.get('sensor_only') is True
+    if sensors:
+        require(firmware[at:] == bytes(24) and set(blobs) == {'root.sensors','root.usb','root.gicawake',
+                'kernel.seed','volume.img','root.trace','loader.efi'}
+                and all(blobs[k] == b'1' for k in ('root.sensors','root.usb','root.gicawake')),
+                'Invalid sensor payload selection')
     overlay = report['kernel_seed_source'] == 'installed-ufs-window-with-ram-overlay'
-    expected = {'loader.efi', 'root.usb', 'root.storage', 'root.gicawake', 'volume.img'}
+    expected = {'loader.efi', 'root.usb', 'root.sensors' if sensors else 'root.storage', 'root.gicawake', 'volume.img'}
     resident = report.get('usb_owner') == 'firmware-resident'
     if not resident:
         expected.add('root.nativeusb')
     if report.get('hold_rootstage'):
         expected.add('root.stage')
+    ram_seed = report['kernel_seed_source'] == 'ram'
+    if ram_seed:
+        expected.add('kernel.seed')
     if overlay:
         expected.add('kernel.patch')
     if report.get('boot_log_offset') is not None:
@@ -76,13 +156,17 @@ def check(candidate):
         require(blobs.get('root.trace') == struct.pack('<Q',report['boot_log_offset']), 'Boot event offset differs')
     require(set(blobs) == expected, 'Boot payload selection differs from candidate')
     require(blobs['volume.img'] == (root / 'volume.img').read_bytes(), 'Embedded ESP differs')
-    require(report['kernel_seed_source'] in ('installed-ufs-window', 'installed-ufs-window-with-ram-overlay'),
+    require(report['kernel_seed_source'] in ('ram', 'installed-ufs-window', 'installed-ufs-window-with-ram-overlay'),
             'UFS seed selection differs')
     affinities = [i for i in range(0, 0x800, 0x100) if not resident or i != 0x100]
     require(report['enabled_cpu_affinities'] == affinities, 'CPU ownership differs')
     if resident:
         require(report.get('resident_usb_affinity') == 0x100, 'Resident firmware CPU ownership differs')
     arguments = report['boot_args'].split()
+    if report.get('verbose_boot') is False:
+        require('-v' not in arguments and not any(a.startswith('early_console=') for a in arguments)
+                and [a for a in arguments if a.startswith('serial=')] == ['serial=0'],
+                'Quiet boot unexpectedly enables console output')
     require('cpus=8' in arguments, 'Eight-core boot argument required')
     require(not any(a.startswith('maxmem=') for a in arguments), 'Boot arguments cap physical memory')
     kernel = Path(report['kernel'])
@@ -99,30 +183,42 @@ def check(candidate):
         require(hashlib.sha256(patch).hexdigest() == report['kernel_overlay_sha256']
                 and seed_hash.hex() == report['ram_seed_sha256'], 'RAM overlay provenance differs')
         require(not (stage / 'kernel.macho').exists(), 'ESP duplicates the selected RAM overlay kernel')
+    elif ram_seed:
+        seed_bytes = blobs['kernel.seed']
+        require(hashlib.sha256(seed_bytes).hexdigest() == report['ram_seed_sha256']
+                and seed_bytes == (root / 'KernelSeed.bin').read_bytes()
+                and seed_bytes.startswith(kernel.read_bytes()), 'Complete RAM kernel seed differs')
+        require(seed_bytes[-1048576+128:][:1000].split(b'\0')[0] == report['boot_args'].encode(),
+                'Complete RAM seed arguments differ')
+        require(not (stage / 'kernel.macho').exists(), 'Duplicate ESP kernel')
     else:
         require(digest(stage / 'kernel.macho') == digest(kernel), 'ESP kernel differs')
-    require(digest(stage / 'kernel.macho.gpuaddon') == report['addon_sha256'], 'ESP runtime differs')
-    images = json.loads((root / 'storage_images.json').read_text())
-    header = (root / 'root_manifest.bin').read_bytes()
-    require(len(header) == 4096 and header[:8] == b'SHNGROOT'
-            and hashlib.sha256(header[:4064]).digest() == header[4064:], 'UFS manifest digest differs')
-    for index, entry in enumerate(images):
-        source = Path(entry['source'])
-        require(source.stat().st_size == entry['raw_bytes'] and digest(source) == entry['sha256'],
-                'UFS window identity differs: ' + entry['name'])
-        offset = 24 + index * 128
-        require(struct.unpack_from('<QQ', header, offset + 32) == (entry['offset'], entry['raw_bytes']),
-                'UFS manifest extent differs')
-        require(header[offset + 56:offset + 88] == bytes.fromhex(entry['sha256']), 'UFS extent hash differs')
-    seed = next(Path(e['source']) for e in images if e['name'] == 'KernelSeed')
-    with seed.open('rb') as stream:
-        require(stream.read(kernel.stat().st_size) == kernel.read_bytes(), 'KernelSeed kernel differs')
-        stream.seek(-1048576, 2)
-        mailbox = stream.read(4096)
-    require(mailbox[:8] == b'ROOTLOG1'
-            and mailbox[64:101].split(b'\0')[0].decode() == report['data_uuid']
-            and struct.unpack_from('<Q', mailbox, 56)[0] == report['data_logical_bytes'],
-            'Persistent Data identity differs')
+    if sensors:
+        check_sensor_seed(seed_bytes, kernel, report)
+        check_sensor_esp(root, blobs, report)
+    else:
+        require(digest(stage / 'kernel.macho.gpuaddon') == report['addon_sha256'], 'ESP runtime differs')
+        images = json.loads((root / 'storage_images.json').read_text())
+        header = (root / 'root_manifest.bin').read_bytes()
+        require(len(header) == 4096 and header[:8] == b'SHNGROOT'
+                and hashlib.sha256(header[:4064]).digest() == header[4064:], 'UFS manifest digest differs')
+        for index, entry in enumerate(images):
+            source = Path(entry['source'])
+            require(source.stat().st_size == entry['raw_bytes'] and digest(source) == entry['sha256'],
+                    'UFS window identity differs: ' + entry['name'])
+            offset = 24 + index * 128
+            require(struct.unpack_from('<QQ', header, offset + 32) == (entry['offset'], entry['raw_bytes']),
+                    'UFS manifest extent differs')
+            require(header[offset + 56:offset + 88] == bytes.fromhex(entry['sha256']), 'UFS extent hash differs')
+        seed = next(Path(e['source']) for e in images if e['name'] == 'KernelSeed')
+        with seed.open('rb') as stream:
+            require(stream.read(kernel.stat().st_size) == kernel.read_bytes(), 'KernelSeed kernel differs')
+            stream.seek(-1048576, 2)
+            mailbox = stream.read(4096)
+        require(mailbox[:8] == b'ROOTLOG1'
+                and mailbox[64:101].split(b'\0')[0].decode() == report['data_uuid']
+                and struct.unpack_from('<Q', mailbox, 56)[0] == report['data_logical_bytes'],
+                'Persistent Data identity differs')
     import sys
     sys.path.insert(0, str(DEVICE / 'ios27/sources/XnuPrelink'))
     from kc_image import Image
@@ -177,17 +273,29 @@ def check(candidate):
     names = {n: a for a, ns in member.symbols().items() for n in ns}
     require(struct.unpack('<I', member.read(names['_native_ios27_ce_page_shift'], 4))[0] == 14,
             'AMFI query stack ABI differs')
+    if sensors:
+        for key, size in [('adsp',22787000),('slpi',7385896)]:
+            require(struct.unpack('<Q',member.read(names['_marble_'+key+'_firmware_size'],8))[0] == size,
+                    'Incorrect kernel DSP size '+key)
+        require(b'MarbleSensors: pre-mount capture started' in collection.data, 'Missing capture entry')
     seal = json.loads(kernel.with_suffix(kernel.suffix + '.crypto-hmac.json').read_text())
     code = int(seal['code_file_offset'], 0)
     field = int(seal['hmac_file_offset'], 0)
     body = kernel.read_bytes()
     require(body[field:field + 32] == hmac.digest(b'\0', body[code:code + seal['code_bytes']], 'sha256'),
             'Instrumented source POST HMAC differs')
-    prelink = json.loads((DEFAULT_OUTPUT / 'kernel.fileset.json').read_text())
+    proof = root / 'kernel-proof' if (root / 'kernel-proof').is_dir() else DEFAULT_OUTPUT
+    prelink = json.loads((proof / 'kernel.fileset.json').read_text())
+    if proof != DEFAULT_OUTPUT:
+        debug = json.loads(kernel.with_suffix('.debug.json').read_text())
+        require(debug['debug_sha256'] == digest(kernel) and debug['source_sha256'] ==
+                prelink['candidate_sha256'] == digest(proof / 'kernel.fileset.macho') and
+                prelink['inputs']['native_sha256'] == digest(proof / 'kernel.native.macho'),
+                'Archived kernel proof does not match this candidate')
     require(prelink['mapping_complete'] and prelink['candidate_written'] and not prelink['missing']
             and not prelink['stubbed'] and not prelink['allow_missing'] and not prelink['deferred_sites'],
             'Strict prelink closure incomplete')
-    return {'target': report['target'], 'status': 'host-audited', 'candidate': str(candidate),
+    return {'target': report['target'], 'sensor_only': sensors, 'status': 'host-audited', 'candidate': str(candidate),
             'image_sha256': digest(image), 'image_bytes': len(raw),
             'boot_capacity_bytes': capacity,
             'payload_blobs': {n: len(v) for n, v in blobs.items()},
@@ -195,7 +303,7 @@ def check(candidate):
             'missing_references': 0, 'stubbed_references': 0, 'post_hmac': 'verified',
             'cpu_affinities': report['enabled_cpu_affinities'], 'data_uuid': report['data_uuid'],
             'cpu_ownership': '7 XNU + 1 resident firmware' if resident else '8 XNU',
-            'kernel_selection': 'RAM overlay' if overlay else 'installed UFS seed',
+            'kernel_selection': 'RAM overlay' if overlay else ('RAM seed' if ram_seed else 'installed UFS seed'),
             'device_result': 'pending'}
 
 

@@ -7,6 +7,16 @@
 #include <kern/thread.h>
 #include <sys/errno.h>
 #include <pexpert/pexpert.h>
+#include "MarbleDspImage.h"
+#if defined(MARBLE_IOS27)
+#include "MarbleMicrosecondDelay.h"
+#include "MarbleAppsSmmu.h"
+#include "ArmSmmu4KProgram.h"
+#include "MarbleSensorRpc.h"
+#include "MarbleSensorService.h"
+#include "xigua/XiguaFastrpcQueue.h"
+extern "C" int armcpu_spi_mask(uint32_t,bool) __attribute__((weak_import));
+#endif
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomMdt.h"
@@ -18,7 +28,15 @@ extern "C" {
 #include "MarbleAdsp.h"
 extern const uint8_t marble_adsp_firmware[];
 extern const uint64_t marble_adsp_firmware_size;
+extern const uint8_t *marble_slpi_firmware;
+extern const uint64_t marble_slpi_firmware_size;
 void marble_qrtr_start(void);
+void marble_qrtr_slpi_start(void);
+uint32_t marble_slpi_pd_status(void);
+int marble_ssc_capture_active(void);
+void marble_ssc_probe(uint32_t *,uint32_t *,uint32_t *);
+bool marble_slpi_survey_copy(int32_t out[20]);
+void marble_slpi_stats_copy(int32_t out[16]);
 }
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
@@ -27,7 +45,18 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 // link bits << 8, [6] RSC DRV id, [7] adsp.mbn KiB, [8] ms from the start call to "ready", [9] GLINK messages in, [10] out, [11] channels
 // up (bit per client) | version agreed << 14 | link broken << 15, [12] channel opens nobody serves, [13] last SCM x0, [14] its x1,
 // [15] votes: lcx index | lmx index << 8 | RSC done interrupts << 16
-extern "C" {volatile int32_t native_adsp_stats[16]; char native_adsp_text[96];}
+extern "C" {
+volatile int32_t native_adsp_stats[16];
+char native_adsp_text[96];
+/* The SLPI object is allocated after boot, but its diagnostic view must be
+ * readable by the retained-memory collector without knowing C++ object
+ * layout.  Keep this small view in the fixed kernel data segment. */
+volatile int32_t native_slpi_stats[16];
+/* Retained diagnostic ABI used by the USB snapshot collector.  The live
+ * runtime keeps its transport state late-allocated, while this small mirror
+ * remains a stable exported symbol for the existing collector and audits. */
+int32_t native_slpi_survey[2][10];
+}
 
 namespace {
 enum Stage {
@@ -38,10 +67,13 @@ constexpr uint64_t kSmem = 0x80900000, kSmemSize = 0x200000, kMutex = 0x1f40000 
 constexpr uint64_t kRscDrv = 0x17a20000, kRscTcs = 0xd00, kCmdDb = 0x80860000, kCmdDbSize = 0x20000;
 constexpr uint64_t kAdspBase = 0x9fd00000, kAdspSize = 0x3100000;
 constexpr uint32_t kPasAdsp = 1, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423;
+constexpr uint64_t kSlpiBase = 0x88000000, kSlpiSize = 0x1900000;
+constexpr uint32_t kPasSlpi = 12, kSlpiRemotePid = 3, kSlpiItemIn = 481, kSlpiItemOut = 430;
+constexpr uint32_t kSlpiItemCrash = 424;
 constexpr uint32_t kItemGlinkDesc = 478, kItemGlinkTx = 479, kItemGlinkRx = 480, kGlinkFifo = 0x4000;
 constexpr uint32_t kSpiIpcc = 229, kSpiRsc = 5;
 constexpr uint32_t kFatal = 1u << 0, kReady = 1u << 1, kHandover = 1u << 2, kStopAck = 1u << 3;
-constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16;
+constexpr uint32_t kEvSmp2p = 1, kEvGlink = 2, kEvAop = 4, kEvRsc = 8, kEvSend = 16, kEvSlpiSmp2p = 32, kEvSlpiGlink = 64;
 constexpr unsigned kClients = 4, kQueue = 8;
 
 struct Window {IOMemoryMap *map; volatile uint8_t *va;};
@@ -75,10 +107,18 @@ bool gGlinkStarted;
 QcomRscLayout gLayout;
 uint32_t gRscIrqBits;
 volatile uint32_t gPending, gRscDone, gSmp2pGeneration;
+IOLock *gQmpLock;
+MarbleMpssIrqFn gMpssIrqFn;
+void *gMpssIrqCtx;
+volatile int32_t gAdspReadyForModem;
 
 // ---- clients ----
 struct Message {uint32_t length; uint8_t data[MARBLE_ADSP_MAX_MESSAGE];};
 }  // namespace
+#if defined(MARBLE_IOS27)
+#include "MarbleSensorRpc.inc"
+#endif
+
 struct MarbleAdspChannel {
     char name[QCOM_GLINK_NAME];
     uint32_t intent_size, intent_count;
@@ -90,10 +130,47 @@ struct MarbleAdspChannel {
     Message *queue;  // kQueue slots
     uint32_t head, count;
 };
+
+// The SLPI is optional on this board. Keep its channel table and transport
+// state in a late allocation so an absent sensor processor does not enlarge
+// the fixed native kernel data segment.
+struct Image : MarbleDspImage {
+    IOBufferMemoryDescriptor *meta;
+};
+struct SlpiImage : Image {};
+struct SlpiRuntime {
+    MarbleAdspChannel *clients;
+    uint32_t client_count;
+    QcomSmemPartition part;
+    QcomSmp2p p2p;
+    QcomGlink glink;
+    SlpiImage image;
+    bool proxyVote, running;
+    int32_t survey[2][10];
+};
+SlpiRuntime *gSlpiRuntime;
+#define gSlpiClients (gSlpiRuntime->clients)
+#define gSlpiClientCount (gSlpiRuntime->client_count)
+#define gSlpiPart (gSlpiRuntime->part)
+#define gSlpiP2p (gSlpiRuntime->p2p)
+#define gSlpiGlink (gSlpiRuntime->glink)
+#define gSlpiImage (gSlpiRuntime->image)
+
 namespace {
 MarbleAdspChannel gClients[kClients];
+/* SLPI is optional. Allocate its channel table only after the remote
+ * processor has been accepted so it does not enlarge the fixed kernel BSS. */
 uint32_t gClientCount;
 IOLock *gClientLock;
+
+bool ensureSlpiRuntime();
+bool ensureSlpiClients()
+{
+    if (!gSlpiRuntime && !ensureSlpiRuntime()) return false;
+    if (gSlpiClients) return true;
+    gSlpiClients = reinterpret_cast<MarbleAdspChannel *>(IOMallocZero(sizeof(MarbleAdspChannel) * kClients));
+    return gSlpiClients != nullptr;
+}
 
 void wake(uint32_t bits) {
     __atomic_fetch_or(&gPending, bits, __ATOMIC_RELEASE);
@@ -112,7 +189,17 @@ void ipccIrq(void *) {
             bits |= kEvSmp2p;
         }
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_SMP2P)) {
+            if (gSlpiRuntime)
+                __atomic_fetch_add(reinterpret_cast<volatile uint32_t *>(&native_slpi_stats[14]), 1, __ATOMIC_RELEASE);
+            bits |= kEvSlpiSmp2p;
+        }
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvSlpiGlink;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
+        else if ((id >> 16) == QCOM_IPCC_CLIENT_MPSS) {
+            MarbleMpssIrqFn fn = __atomic_load_n(&gMpssIrqFn, __ATOMIC_ACQUIRE);
+            if (fn) fn(id & 0xffffu, __atomic_load_n(&gMpssIrqCtx, __ATOMIC_ACQUIRE));
+        }
     }
     native_adsp_stats[2] = native_adsp_stats[2] + 1;
     if (bits) wake(bits);
@@ -159,24 +246,36 @@ int allocItem(uint16_t item, uint32_t size) {
     unlockSmem();
     return rc == QcomSmemExists ? 0 : rc;
 }
+int allocItemPart(QcomSmemPartition *part, uint16_t id, uint32_t size) {
+    if (!part || !part->size || !lockSmem()) return -16;
+    const int rc = qcom_smem_alloc(&gSmem, part, id, size);
+    unlockSmem();
+    return rc == QcomSmemExists ? 0 : rc;
+}
 volatile uint8_t *item(uint16_t id, uint32_t *size) {
     uint32_t at = 0, bytes = 0;
     if (qcom_smem_find(&gSmem, &gPart, id, &at, &bytes)) return nullptr;
     if (size) *size = bytes;
     return gSmemW.va + at;
 }
+volatile uint8_t *itemPart(const QcomSmemPartition *part, uint16_t id, uint32_t *size) {
+    uint32_t at = 0, bytes = 0;
+    if (!part || qcom_smem_find(&gSmem, part, id, &at, &bytes)) return nullptr;
+    if (size) *size = bytes;
+    return gSmemW.va + at;
+}
 
-void readCrashReason() {
+void readCrashReason(uint16_t itemId = kItemCrash) {
     QcomSmemPartition global;
     uint32_t at = 0, size = 0;
     if (qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_GLOBAL, QCOM_SMEM_HOST_GLOBAL, &global) ||
-        qcom_smem_find(&gSmem, &global, kItemCrash, &at, &size) || !size)
+        qcom_smem_find(&gSmem, &global, itemId, &at, &size) || !size)
         return;
     char text[80];
     size_t n = 0;
     for (; n < sizeof text - 1 && n < size; ++n) {const char c = (char)gSmemW.va[at + n]; if (!c) break; text[n] = c >= 32 && c < 127 ? c : '.';}
     text[n] = 0;
-    if (n) note("crash: ", text);
+    if (n) note(itemId == kSlpiItemCrash ? "SLPI: " : "crash: ", text);
 }
 
 // Inspect the firmware handoff before starting the DSP.
@@ -280,31 +379,35 @@ void cleanToPoc(const void *start, size_t length) {
 }
 
 // ---- a firmware image: parsed from its file, metadata handed over, segments written into the carveout ----
-struct Image {  // plain data, zero at start: the two live in static storage (a few KiB of header table each, kept off the stack)
-    QcomMdtImage mdt;
-    IOBufferMemoryDescriptor *meta;
-};
 Image gAdspImage;
-int fileRead(void *, uint64_t offset, void *to, size_t length) {
-    if (offset > marble_adsp_firmware_size || length > marble_adsp_firmware_size - offset) return EINVAL;
-    memcpy(to, marble_adsp_firmware + offset, length);
-    return 0;
+
+bool ensureSlpiRuntime()
+{
+    if (gSlpiRuntime) return true;
+    gSlpiRuntime = reinterpret_cast<SlpiRuntime *>(IOMallocZero(sizeof(SlpiRuntime)));
+    return gSlpiRuntime != nullptr;
 }
+
 void release(Image &image) {
     if (image.meta) {image.meta->complete(); image.meta->release();}
     image.meta = nullptr;
 }
 int openImage(Image &image) {
-    return qcom_mdt_parse(&image.mdt, marble_adsp_firmware_size, fileRead, nullptr);
+    return image.open(marble_adsp_firmware, marble_adsp_firmware_size);
 }
 // init_image with the metadata in physically contiguous memory, then the memory setup of a relocatable image.
 int authenticateHeader(Image &image, uint32_t pas, uint64_t base) {
     const uint64_t bytes = qcom_mdt_metadata_size(&image.mdt);
     image.meta = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut | (IOOptionBits)kIOMemoryPhysicallyContiguous, bytes,
                                                                  0xfffffffffffff000ull);
-    if (!image.meta || image.meta->prepare() != kIOReturnSuccess) return -12;
+    if (!image.meta) return -12;
+    if (image.meta->prepare() != kIOReturnSuccess) {
+        image.meta->release();
+        image.meta = nullptr;
+        return -12;
+    }
     uint8_t *va = static_cast<uint8_t *>(image.meta->getBytesNoCopy());
-    if (qcom_mdt_metadata(&image.mdt, fileRead, nullptr, va, bytes)) return -5;
+    if (image.metadata(va, bytes)) return -5;
     cleanToPoc(va, bytes);
     const uint64_t phys = image.meta->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
     if (!scmOk(scm(QCOM_SCM_PAS_INIT_IMAGE, qcom_scm_args(2, QCOM_SCM_VAL, QCOM_SCM_RW, 0), pas, phys, 0))) return -1;
@@ -327,7 +430,7 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
         uint8_t *to = const_cast<uint8_t *>(region.va) + at;
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
-            if (fileRead(nullptr, s.file_offset + done, bounce, n)) {rc = -5; break;}
+            if (image.segment(s, done, bounce, n)) {rc = -5; break;}
             memcpy(to + done, bounce, n);
             done += n;
         }
@@ -343,6 +446,7 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
 uint32_t gSlave;
 bool gHandedOver;
 void serviceSmp2p() {
+    if (!gP2p.out) return;
     if (!gP2p.in) {
         if (volatile uint8_t *in = item(kItemIn, nullptr)) gP2p.in = reinterpret_cast<volatile uint32_t *>(in);
         else return;
@@ -354,12 +458,13 @@ void serviceSmp2p() {
     if ((changed & value & kFatal)) readCrashReason();
     if ((value & kHandover) && !gHandedOver) {
         gHandedOver = true;
-        vote(0, 0);  // the DSP holds its own votes now
+        if (!gSlpiRuntime || !gSlpiRuntime->proxyVote) vote(0, 0);
     }
 }
 
 void applyClients();
 void pumpSends();
+void serviceSlpiSmp2p();
 void serviceGlink() {
     if (!gGlinkStarted) return;
     if (!gGlink.rx.data) {
@@ -378,10 +483,34 @@ void serviceGlink() {
     if (gGlink.version_agreed && native_adsp_stats[0] >= StReady && native_adsp_stats[0] < StGlink) stage(StGlink);
     if (up && native_adsp_stats[0] >= StGlink) stage(StChannel);
 }
+void serviceSlpiGlink() {
+    if (!gSlpiRuntime || !gSlpiRuntime->running || !gSlpiGlink.tx.data) return;
+    if (!gSlpiGlink.rx.data) {
+        uint32_t size = 0;
+        if (volatile uint8_t *rx = itemPart(&gSlpiPart, kItemGlinkRx, &size)) qcom_glink_set_rx(&gSlpiGlink, rx, size);
+    }
+    qcom_glink_poll(&gSlpiGlink);
+    pumpSends();
+    uint32_t up = 0;
+    for (unsigned i = 0; gSlpiRuntime && i < gSlpiClientCount; ++i) if (gSlpiClients[i].glink && gSlpiClients[i].glink->up) up |= 1u << i;
+    native_slpi_stats[9] = (int32_t)gSlpiGlink.rx_messages;
+    native_slpi_stats[10] = (int32_t)gSlpiGlink.tx_messages;
+    native_slpi_stats[11] = (int32_t)(up | (uint32_t)gSlpiGlink.version_agreed << 14 | (uint32_t)gSlpiGlink.broken << 15);
+    native_slpi_stats[12] = (int32_t)gSlpiGlink.unknown_opens;
+    native_slpi_stats[13] = (int32_t)gSlpiGlink.dropped;
+    if (gSlpiGlink.version_agreed && native_slpi_stats[0] >= StReady && native_slpi_stats[0] < StGlink) native_slpi_stats[0] = StGlink;
+    if ((up & 1) && native_slpi_stats[0] >= StGlink) native_slpi_stats[0] = StChannel;
+}
 void service(uint32_t bits) {
-    if (bits & kEvAop) qcom_qmp_step(&gQmp);
+    if (bits & kEvAop) {
+        if (gQmpLock) IOLockLock(gQmpLock);
+        qcom_qmp_step(&gQmp);
+        if (gQmpLock) IOLockUnlock(gQmpLock);
+    }
     if (bits & (kEvSmp2p | kEvGlink)) serviceSmp2p();
     if (bits & (kEvGlink | kEvSend)) {applyClients(); serviceGlink();}
+    if (bits & kEvSlpiSmp2p) serviceSlpiSmp2p();
+    if (bits & (kEvSlpiGlink | kEvSend)) serviceSlpiGlink();
 }
 // Runs events until done() holds or ms pass; returns done().
 template <typename F> bool waitUntil(uint32_t ms, F done) {
@@ -407,12 +536,15 @@ void clientReceive(void *context, QcomGlinkChannel *, const uint8_t *data, uint3
     if (c->client.receive) c->client.receive(c->context, data, length);
 }
 void applyClients() {
-    if (!gGlinkStarted) return;
     const QcomGlinkClient glue = {clientState, clientReceive};
     IOLockLock(gClientLock);
     for (unsigned i = 0; i < gClientCount; ++i) {
         MarbleAdspChannel &c = gClients[i];
-        if (!c.glink) c.glink = qcom_glink_channel(&gGlink, c.name, c.intent_size, c.intent_count, c.storage, &glue, &c, c.initiator);
+        if (gGlinkStarted && !c.glink) c.glink = qcom_glink_channel(&gGlink, c.name, c.intent_size, c.intent_count, c.storage, &glue, &c, c.initiator);
+    }
+    for (unsigned i = 0; gSlpiRuntime && i < gSlpiClientCount; ++i) {
+        MarbleAdspChannel &c = gSlpiClients[i];
+        if (gSlpiRuntime && gSlpiGlink.tx.data && !c.glink) c.glink = qcom_glink_channel(&gSlpiGlink, c.name, c.intent_size, c.intent_count, c.storage, &glue, &c, c.initiator);
     }
     IOLockUnlock(gClientLock);
 }
@@ -427,6 +559,22 @@ void pumpSends() {
             IOLockUnlock(gClientLock);
             // Only this thread takes messages off the queue, so m stays valid while the lock is dropped for the send.
             const int rc = qcom_glink_send(&gGlink, c.glink, m->data, m->length);
+            if (rc != QcomGlinkOk) break;
+            IOLockLock(gClientLock);
+            c.head = (c.head + 1) % kQueue;
+            c.count--;
+            IOLockUnlock(gClientLock);
+        }
+    }
+    for (unsigned i = 0; gSlpiRuntime && i < gSlpiClientCount; ++i) {
+        MarbleAdspChannel &c = gSlpiClients[i];
+        if (!gSlpiRuntime->running || !c.glink || !c.glink->up) continue;
+        for (;;) {
+            IOLockLock(gClientLock);
+            if (!c.count) {IOLockUnlock(gClientLock); break;}
+            Message *m = &c.queue[c.head];
+            IOLockUnlock(gClientLock);
+            const int rc = qcom_glink_send(&gSlpiGlink, c.glink, m->data, m->length);
             if (rc != QcomGlinkOk) break;
             IOLockLock(gClientLock);
             c.head = (c.head + 1) % kQueue;
@@ -449,9 +597,13 @@ bool attachIrqs() {
     }
     if (rc) {fail(StDoorbells, rc); return false;}
     if (armcpu_spi_attach(32 + kSpiRsc, false, rscIrq, nullptr, nullptr, nullptr)) native_adsp_stats[15] |= 0x80 << 16;
-    const uint32_t enable[3] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
+    const uint32_t enable[7] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
                                 qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP),
-                                qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)};
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_SMP2P),
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_GLINK_QMP),
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP),
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_MPSS, QCOM_IPCC_SIGNAL_SMP2P),
+                                qcom_ipcc_id(QCOM_IPCC_CLIENT_MPSS, QCOM_IPCC_SIGNAL_GLINK_QMP)};
     for (uint32_t id : enable) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
     gIrq = true;
     return true;
@@ -571,6 +723,202 @@ bool startGlink(bool reconnect) {
     return true;
 }
 
+bool startSlpiGlink() {
+    if (!ensureSlpiClients()) {
+        if (gSlpiRuntime) {
+            native_slpi_stats[0] = -StGlink;
+            native_slpi_stats[1] = ENOMEM;
+        }
+        return false;
+    }
+    int rc = allocItemPart(&gSlpiPart, kItemGlinkDesc, 32);
+    if (!rc) rc = allocItemPart(&gSlpiPart, kItemGlinkTx, kGlinkFifo);
+    uint32_t size = 0, descSize = 0;
+    volatile uint8_t *desc = itemPart(&gSlpiPart, kItemGlinkDesc, &descSize);
+    volatile uint8_t *txf = itemPart(&gSlpiPart, kItemGlinkTx, &size);
+    if (rc || !desc || descSize < 16 || !txf || size < 64 || (size & 7)) {native_slpi_stats[0] = -StGlink; native_slpi_stats[1] = rc ? rc : -2; return false;}
+    volatile uint32_t *d = reinterpret_cast<volatile uint32_t *>(desc);
+    const QcomGlinkFifo tx = {&d[1], &d[0], txf, size}, rx = {&d[3], &d[2], nullptr, 0};
+    qcom_glink_init(&gSlpiGlink, tx, rx, [](void *) { ring(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_GLINK_QMP); }, nullptr);
+    return true;
+}
+
+void serviceSlpiSmp2p() {
+    if (!gSlpiRuntime || !gSlpiRuntime->running || !gSlpiP2p.out) return;
+    if (!gSlpiP2p.in) {
+        uint32_t size = 0;
+        volatile uint8_t *in = itemPart(&gSlpiPart, kSlpiItemIn, &size);
+        if (!in || size < QCOM_SMP2P_ITEM_BYTES) return;
+        gSlpiP2p.in = reinterpret_cast<volatile uint32_t *>(in);
+    }
+    uint32_t value = 0, changed = 0;
+    if (qcom_smp2p_service(&gSlpiP2p, "slave-kernel", &value, &changed)) ring(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_SMP2P);
+    native_slpi_stats[3] = (int32_t)value;
+    if (changed & value & kFatal) {
+        readCrashReason(kSlpiItemCrash);
+        if (native_slpi_stats[0] >= StReady) {
+            native_slpi_stats[0] = -StReady;
+            native_slpi_stats[1] = -5;
+            gSlpiRuntime->running = false;
+        }
+    }
+    if ((value & kHandover) && gSlpiRuntime->proxyVote) {
+        gSlpiRuntime->proxyVote = false;
+        if (gHandedOver) vote(0, 0);
+    }
+}
+
+bool slpiFailed() {
+    gSlpiRuntime->running = false;
+    release(gSlpiImage);
+    if (gSlpiRuntime->proxyVote) {
+        gSlpiRuntime->proxyVote = false;
+        if (gHandedOver) vote(0, 0);
+    }
+    native_slpi_stats[15] = marble_adsp_qmp_send("{class: image, res: load_state, name: slpi, val: off}");
+    return false;
+}
+
+bool startSlpi() {
+    if (!ensureSlpiRuntime()) {
+        native_slpi_stats[0] = -StFirmware; native_slpi_stats[1] = ENOMEM; return false;
+    }
+    native_slpi_stats[0] = 0;
+    // Never rewrite a carveout owned by a live remote.
+    if (gSlpiRuntime->survey[0][8] == 0 && gSlpiRuntime->survey[0][9] >= 0 &&
+        (gSlpiRuntime->survey[0][9] & kReady)) {
+        native_slpi_stats[0] = -StSurveyed; native_slpi_stats[1] = EBUSY; return false;
+    }
+    if (!marble_slpi_firmware) { native_slpi_stats[0] = -StFirmware; native_slpi_stats[1] = -19; return false; }
+    int rc = gSlpiImage.open(marble_slpi_firmware, marble_slpi_firmware_size);
+    if (rc) {native_slpi_stats[0] = -StFirmware; native_slpi_stats[1] = rc; return false;}
+    native_slpi_stats[7] = (int32_t)(marble_slpi_firmware_size >> 10);
+    native_slpi_stats[0] = StFirmware;
+    if (!gSlpiPart.size || (rc = allocItemPart(&gSlpiPart, kSlpiItemOut, QCOM_SMP2P_ITEM_BYTES))) {
+        native_slpi_stats[0] = -StSmp2p; native_slpi_stats[1] = rc ? rc : -2; return false;
+    }
+    if (!gSlpiP2p.out) {
+        uint32_t size = 0;
+        volatile uint8_t *out = itemPart(&gSlpiPart, kSlpiItemOut, &size);
+        if (!out || size < QCOM_SMP2P_ITEM_BYTES) {
+            native_slpi_stats[0] = -StSmp2p; native_slpi_stats[1] = -2; return false;
+        }
+        qcom_smp2p_init_out(&gSlpiP2p, reinterpret_cast<volatile uint32_t *>(out), 0, kSlpiRemotePid);
+        if (qcom_smp2p_add_entry(&gSlpiP2p, "master-kernel") < 0) {native_slpi_stats[0] = -StSmp2p; native_slpi_stats[1] = -3; return false;}
+    }
+    native_slpi_stats[0] = StSmp2p;
+    if (!attachIrqs()) { native_slpi_stats[0] = -StDoorbells; return false; }
+    ring(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_SMP2P);
+    native_slpi_stats[0] = StDoorbells;
+    char qmp[96]; snprintf(qmp, sizeof qmp, "{class: image, res: load_state, name: slpi, val: on}");
+    if ((rc = marble_adsp_qmp_send(qmp))) {native_slpi_stats[0] = -StLoadState; native_slpi_stats[1] = rc; return false;}
+    native_slpi_stats[0] = StLoadState;
+    uint32_t lcx = 0, lmx = 0;
+    // Both remote processors use the same active TCS. Keep the proxy
+    // level until each running processor has taken over its own vote.
+    gSlpiRuntime->proxyVote = true;
+    if (qcom_rpmh_level_index(&gLcx, 0x180u, &lcx) || qcom_rpmh_level_index(&gLmx, 0x180u, &lmx) || vote(lcx, lmx)) {
+        native_slpi_stats[0] = -StRails; native_slpi_stats[1] = -2; return slpiFailed();
+    }
+    native_slpi_stats[0] = StRails;
+    if ((rc = authenticateHeader(gSlpiImage, kPasSlpi, kSlpiBase)) || (rc = loadSegments(gSlpiImage, kSlpiBase, kSlpiSize))) {
+        native_slpi_stats[0] = -StLoaded; native_slpi_stats[1] = rc; return slpiFailed();
+    }
+    native_slpi_stats[0] = StLoaded;
+    if (!startSlpiGlink()) return slpiFailed();
+    // Bind IPCRTR before the first remote OPEN can be consumed.
+    marble_qrtr_slpi_start();
+    if (marble_ssc_capture_active()) {
+#if defined(MARBLE_IOS27)
+        SensorSession::channel=marble_slpi_channel("fastrpcglink-apps-dsp",100,16,1,&SensorSession::callbacks,nullptr);
+        native_slpi_stats[2]=SensorSession::channel ? 1 : -1;
+#endif
+    }
+    applyClients();
+    if (!gSlpiClientCount || !gSlpiClients[0].glink) {
+        native_slpi_stats[0] = -StGlink; native_slpi_stats[1] = -12; return slpiFailed();
+    }
+    __atomic_fetch_and(&gPending, ~(kEvSlpiSmp2p | kEvSlpiGlink), __ATOMIC_ACQ_REL);
+    const uint64_t began = mach_absolute_time();
+    const uint32_t generation = __atomic_load_n(reinterpret_cast<volatile uint32_t *>(&native_slpi_stats[14]), __ATOMIC_ACQUIRE);
+    if (!scmOk(scm(QCOM_SCM_PAS_AUTH_AND_RESET, qcom_scm_args(1, 0, 0, 0), kPasSlpi, 0, 0))) {
+        native_slpi_stats[0] = -StStarted; native_slpi_stats[1] = -3; return slpiFailed();
+    }
+    gSlpiRuntime->running = true;
+    native_slpi_stats[0] = StStarted;
+    const bool ready = waitUntil(5000, [generation] {
+        if (__atomic_load_n(reinterpret_cast<volatile uint32_t *>(&native_slpi_stats[14]), __ATOMIC_ACQUIRE) == generation) return false;
+        serviceSlpiSmp2p();
+        const uint32_t state = native_slpi_stats[3];
+        return (state & (kReady | kFatal | kStopAck)) == kReady || (state & kFatal);
+    });
+    uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+    native_slpi_stats[8] = (int32_t)(ns / 1000000);
+    if (!ready || (native_slpi_stats[3] & kFatal)) {
+        native_slpi_stats[0] = -StReady; native_slpi_stats[1] = ready ? -5 : -60; readCrashReason(kSlpiItemCrash);
+        scm(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasSlpi, 0, 0); return slpiFailed();
+    }
+    release(gSlpiImage);
+    native_slpi_stats[0] = StReady;
+    serviceSlpiGlink();
+    return true;
+}
+
+// SM7475 dsps edge from marble_live.dts. Only inspect existing SMEM items.
+// No SLPI doorbell, allocation, power vote or PAS operation in this probe.
+void surveySlpi(unsigned phase) {
+    if (phase >= 2 || !ensureSlpiRuntime()) return;
+    QcomSmemPartition part = {};
+    int32_t values[10] = {};
+    values[1] = qcom_smem_partition(&gSmem, QCOM_SMEM_HOST_APPS, kSlpiRemotePid, &part);
+    if (!values[1]) gSlpiPart = part;
+    values[2] = (int32_t)part.size;
+    values[8] = values[9] = -1;
+    if (!values[1]) {
+        const uint16_t ids[] = {481, 430, 478, 479, 480}; // inbound, outbound, descriptor, TX, RX
+        for (unsigned i = 0; i < 5; ++i) {
+            uint32_t at = 0, bytes = 0;
+            int rc = qcom_smem_find(&gSmem, &part, ids[i], &at, &bytes);
+            values[3+i] = rc ? rc : (int32_t)bytes;
+            if (i || rc || bytes < QCOM_SMP2P_ITEM_BYTES || (at & 3) ||
+                at > gSmem.size || bytes > gSmem.size - at) continue;
+            QcomSmp2p view = {};
+            view.local_pid = 0; view.remote_pid = kSlpiRemotePid;
+            view.in = reinterpret_cast<volatile uint32_t *>(gSmem.base + at);
+            values[8] = qcom_smp2p_check_in(view.in, 0, kSlpiRemotePid);
+            if (!values[8]) {
+                int index = qcom_smp2p_find_in(&view, "slave-kernel");
+                if (index >= 0) values[9] = (int32_t)qcom_smp2p_in_value(&view, index);
+            }
+        }
+    }
+    for (unsigned i = 1; i < 10; ++i) {
+        gSlpiRuntime->survey[phase][i] = values[i];
+        native_slpi_survey[phase][i] = values[i];
+    }
+    native_slpi_survey[phase][0] = 1;
+    __atomic_store_n(&gSlpiRuntime->survey[phase][0], 1, __ATOMIC_RELEASE);
+}
+
+extern "C" bool marble_slpi_survey_copy(int32_t out[20]) {
+    if (!gSlpiRuntime || !out) return false;
+    bool any = false;
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        if (__atomic_load_n(&gSlpiRuntime->survey[phase][0], __ATOMIC_ACQUIRE)) {
+            any = true;
+            for (unsigned i = 0; i < 10; ++i)
+                out[10 * phase + i] = gSlpiRuntime->survey[phase][i];
+        }
+    }
+    return any;
+}
+
+extern "C" void marble_slpi_stats_copy(int32_t out[16]) {
+    if (!out) return;
+    for (unsigned i = 0; i < 16; ++i)
+        out[i] = __atomic_load_n(&native_slpi_stats[i], __ATOMIC_ACQUIRE);
+}
+
 void adspThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "marble-adsp");
     if (!mapWindow(gSmemW, kSmem, kSmemSize) || !mapWindow(gMutex, kMutex, 0x1000) || !mapWindow(gIpcc, kIpcc, 0x1000) ||
@@ -582,6 +930,7 @@ void adspThread(void *, wait_result_t) {
     gLayout = qcom_rsc_layout(rd(gRsc, 0));
     stage(StMapped);
     survey();
+    surveySlpi(0);
     stage(StSurveyed);
     if ((native_adsp_stats[3] & (kReady | kFatal)) == kReady) {
         gHandedOver = true;
@@ -602,13 +951,39 @@ void adspThread(void *, wait_result_t) {
         if (!loadState(false)) return;
         IOLog("MarbleADSP previous instance stopped\n");
     }
-    if (!start()) return;
+    if (!start()) {
+        __atomic_store_n(&gAdspReadyForModem, gIrq ? 1 : -1, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&gAdspReadyForModem, 1, __ATOMIC_RELEASE);
+    /* The SSC service lives on the independent SLPI, not on ADSP. Bring it up
+     * only after ADSP has established the shared AOSS/QMP link. */
+    if (!startSlpi()) IOLog("MarbleSLPI unavailable stage=%d error=%d\n", gSlpiRuntime ? native_slpi_stats[0] : -StFirmware, gSlpiRuntime ? native_slpi_stats[1] : ENOMEM);
+    surveySlpi(1);
+    uint64_t probeStart = mach_absolute_time(), previousProbe = probeStart;
+    bool probing = marble_ssc_capture_active() && native_slpi_stats[0] >= StReady;
     // From here on the thread only answers doorbells and client sends; with nothing pending it sleeps without a deadline, except while
     // a send waits for an intent or FIFO room (then it looks again every second).
     for (;;) {
         bool pending = false;
+        IOLockLock(gClientLock);
         for (unsigned i = 0; i < gClientCount; ++i) pending |= gClients[i].count != 0;
-        service(waitEvents(pending ? 1000 : 3600u * 1000u) | (pending ? kEvSend : 0));
+        if (gSlpiRuntime && gSlpiRuntime->running)
+            for (unsigned i = 0; i < gSlpiClientCount; ++i) pending |= gSlpiClients[i].count != 0;
+        IOLockUnlock(gClientLock);
+        service(waitEvents((pending || probing) ? 1000 : 3600u * 1000u) | (pending ? kEvSend : 0));
+        if (probing) {
+            uint64_t now = mach_absolute_time(), ns = 0;
+            absolutetime_to_nanoseconds(now - previousProbe,&ns);
+            if (ns >= 2000000000ULL) {
+                uint32_t reply,found,round;
+                marble_ssc_probe(&reply,&found,&round);
+                native_slpi_stats[4] = reply; native_slpi_stats[5] = found; native_slpi_stats[6] = round;
+                previousProbe = now;
+                absolutetime_to_nanoseconds(now - probeStart,&ns);
+                if (ns >= 62000000000ULL || round >= 30) probing = false;
+            }
+        }
     }
 }
 }  // namespace
@@ -637,6 +1012,30 @@ extern "C" MarbleAdspChannel *marble_adsp_channel(const char *name, uint32_t int
     return c;
 }
 
+extern "C" MarbleAdspChannel *marble_slpi_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
+                                                  const MarbleAdspClient *client, void *context) {
+    if (!gClientLock || !name || !client || !intent_size || !intent_count || intent_count > QCOM_GLINK_MAX_LOCAL_INTENTS) return nullptr;
+    uint8_t *storage = static_cast<uint8_t *>(IOMallocData((vm_size_t)intent_size * intent_count));
+    Message *queue = static_cast<Message *>(IOMallocData(sizeof(Message) * kQueue));
+    IOLockLock(gClientLock);
+    MarbleAdspChannel *c = gSlpiRuntime && gSlpiClients && gSlpiClientCount < kClients && storage && queue ? &gSlpiClients[gSlpiClientCount] : nullptr;
+    if (c) {
+        bzero(c, sizeof *c);
+        strlcpy(c->name, name, sizeof c->name);
+        c->intent_size = intent_size; c->intent_count = intent_count; c->initiator = initiator;
+        c->client = *client; c->context = context; c->storage = storage; c->queue = queue;
+        __atomic_store_n(&gSlpiClientCount, gSlpiClientCount + 1, __ATOMIC_RELEASE);
+    }
+    IOLockUnlock(gClientLock);
+    if (!c) {
+        if (storage) IOFreeData(storage, (vm_size_t)intent_size * intent_count);
+        if (queue) IOFreeData(queue, sizeof(Message) * kQueue);
+        return nullptr;
+    }
+    wake(kEvSend);
+    return c;
+}
+
 extern "C" int marble_adsp_send(MarbleAdspChannel *c, const void *data, uint32_t length) {
     if (!c || !data || !length) return -2;
     if (length > MARBLE_ADSP_MAX_MESSAGE) return -1;
@@ -651,12 +1050,75 @@ extern "C" int marble_adsp_send(MarbleAdspChannel *c, const void *data, uint32_t
     return 0;
 }
 
+extern "C" int marble_slpi_send(MarbleAdspChannel *c, const void *data, uint32_t length) {
+    if (!c || !gSlpiRuntime || !gSlpiClients || c < gSlpiClients || c >= gSlpiClients + gSlpiClientCount || !data || !length) return -2;
+    if (length > MARBLE_ADSP_MAX_MESSAGE) return -1;
+    IOLockLock(gClientLock);
+    if (c->count == kQueue) {IOLockUnlock(gClientLock); return -1;}
+    Message &m = c->queue[(c->head + c->count) % kQueue];
+    memcpy(m.data, data, length); m.length = length; c->count++;
+    IOLockUnlock(gClientLock);
+    wake(kEvSend);
+    return 0;
+}
+
 extern "C" bool marble_adsp_prepare(void) {
     if (gClientLock) return true;
     gClientLock = IOLockAlloc();
-    if (!gClientLock) {fail(StMapped, -12); return false;}
+    gQmpLock = IOLockAlloc();
+    if (!gClientLock || !gQmpLock) {fail(StMapped, -12); return false;}
     marble_qrtr_start();
     return true;
+}
+
+extern "C" void marble_adsp_set_mpss_irq(MarbleMpssIrqFn fn, void *context) {
+    __atomic_store_n(&gMpssIrqCtx, context, __ATOMIC_RELEASE);
+    __atomic_store_n(&gMpssIrqFn, fn, __ATOMIC_RELEASE);
+}
+
+extern "C" void marble_adsp_ring_ipcc(uint32_t client, uint32_t signal) {
+    if (gIpcc.va) ring(client, signal);
+}
+
+extern "C" int marble_adsp_ready_for_modem(void) {
+    return __atomic_load_n(&gAdspReadyForModem, __ATOMIC_ACQUIRE);
+}
+
+extern "C" int marble_adsp_qmp_send(const char *message) {
+    if (!message || !gAoss.va || !gQmpLock) return -22;
+    IOLockLock(gQmpLock);
+    if (gQmp.state != QcomQmpOpen) {
+        qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
+        for (unsigned tries = 0; tries < 100 && gQmp.state != QcomQmpOpen && gQmp.state >= 0; ++tries) {
+            qcom_qmp_step(&gQmp);
+            if (gQmp.state == QcomQmpOpen || gQmp.state < 0) break;
+            IOLockUnlock(gQmpLock);
+            IOSleep(10);
+            IOLockLock(gQmpLock);
+        }
+    }
+    if (gQmp.state != QcomQmpOpen) {
+        int st = gQmp.state;
+        IOLockUnlock(gQmpLock);
+        return st < 0 ? st : -60;
+    }
+    const int sent = qcom_qmp_send(&gQmp, message);
+    if (sent != QcomQmpSending) {
+        IOLockUnlock(gQmpLock);
+        return sent;
+    }
+    for (unsigned tries = 0; tries < 100; ++tries) {
+        if (qcom_qmp_step(&gQmp) == QcomQmpOpen) {
+            IOLockUnlock(gQmpLock);
+            return 0;
+        }
+        IOLockUnlock(gQmpLock);
+        IOSleep(10);
+        IOLockLock(gQmpLock);
+    }
+    qcom_qmp_abandon(&gQmp);
+    IOLockUnlock(gQmpLock);
+    return -60;
 }
 
 extern "C" void marble_adsp_start(void) {

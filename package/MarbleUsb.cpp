@@ -5,12 +5,13 @@
 #include "QcomEusb2Phy.h"
 #include "QcomRpmh.h"
 #include "GeniI2c.h"
+#include "RuntimeUsbRegisters.h"
+#include <libkern/OSKextLib.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOWorkLoop.h>
-#include <libkern/OSKextLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <Protocol/RootStage.h>
@@ -20,19 +21,47 @@ extern "C" int armcpu_spi_mask(uint32_t,bool);
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" unsigned int real_ncpus;
+extern "C" char kernel_uuid_string[];
+extern "C" char bootsessionuuid_string[];
 extern "C" void marble_usb_static_init(void) __asm__("__GLOBAL__sub_I_MarbleUsb.cpp");
 extern "C" {volatile uint32_t native_usb_stats[54];}
+#ifdef MARBLE_IOS27
+extern "C" uint64_t marble_canvas_rects;
+extern "C" volatile uint32_t marble_display_stage, marble_display_transfers;
+extern "C" volatile int32_t native_battery_stats[16], native_adsp_stats[16];
+extern "C" bool marble_slpi_survey_copy(int32_t out[20]);
+extern "C" void marble_slpi_stats_copy(int32_t out[16]);
+extern "C" void marble_sensor_hid_stats(unsigned *);
+extern "C" int marble_ssc_samples_copy(int32_t *out);
+extern "C" int marble_ssc_snapshot(uint32_t *);
+extern "C" volatile uint64_t marble_gpu_idle_power[16];
+extern "C" bool marble_cpu_snapshot(uint64_t out[69]);
+extern "C" uint64_t marble_ufs_poll_stats[2];
+extern "C" uint64_t marble_ufs_irq_stats[20];
+extern "C" bool armcpu_wake_snapshot(uint32_t *, unsigned);
+#endif
 namespace {
 constexpr uint64_t kCore=0xa600000,kAppleWindow=kCore+0xc000,kSmmu=0x15000000;
 constexpr uint32_t kIrq=165,kSid=0;
+constexpr unsigned kHsPhyControl=0x810/4,kSsPhyControl=0x830/4;
+constexpr uint32_t kHsVbusOverride=(1u<<20)|(1u<<28),kSsPowerPresent=1u<<24;
 struct Region {IOMemoryMap *map=nullptr;volatile uint32_t *va=nullptr;};
 Region gGcc,gScratch,gPhy,gCoreMap,gSmmu;
-bool gCoreClocked,gSmmuInstalled;
+bool gCoreClocked,gPhyInitialized,gSmmuInstalled;
+uint32_t gFirmwareHsVbus,gFirmwareSsVbus;
 uint32_t gPhyCalibration[13];
 constexpr uint16_t kPhyCalibrationOffsets[]=ROOT_STAGE_USB_PHY_CALIBRATION_OFFSETS;
 IOLock *gRoleLock;
 volatile bool gStopping;
 int gWanted=1,gApplied=-1;
+// A detach ends the previous session even if UCSI reports a fresh attach
+// before the worker runs or while AppleUSBXDCI is accepting a connection.
+bool gDetachPending;
+unsigned gCableFailures;
+constexpr unsigned kCableAttempts=4;
+bool cableWorkPending() {
+    return (gDetachPending || gWanted!=gApplied) && gCableFailures<kCableAttempts;
+}
 void stage(int value){native_usb_stats[0]=uint32_t(value);IOLog("MarbleUSB: stage=%d\n",value);}
 void barrier(){__asm__ volatile("dsb sy" ::: "memory");}
 bool mapRegion(Region &r,uint64_t address,uint64_t size){
@@ -46,10 +75,12 @@ bool waitBits(volatile uint32_t *reg,uint32_t mask,uint32_t value,unsigned ms){
  return (*reg&mask)==value;
 }
 void vbusOverride(bool on){
- auto *reg=gScratch.va+0x810/4;const uint32_t mask=(1u<<20)|(1u<<28);
-    auto *ss=gScratch.va+0x830/4;const uint32_t present=1u<<24;
-    *ss=on?*ss|present:*ss&~present;
-    *reg=on?*reg|mask:*reg&~mask;barrier();native_usb_stats[10]=*reg;
+    auto *hs=gScratch.va+kHsPhyControl;
+    auto *ss=gScratch.va+kSsPhyControl;
+    *ss=(*ss&~kSsPowerPresent)|(on?kSsPowerPresent:0);
+    *hs=(*hs&~kHsVbusOverride)|(on?kHsVbusOverride:0);
+    barrier();
+    native_usb_stats[10]=*hs;
 }
 // This lock protects the USB stream transaction; other drivers retain their
 // stream entries. Existing firmware USB entries are saved for resident return.
@@ -183,7 +214,60 @@ public:
         self->setProperty("NativeUSBControllerID",native_usb_stats[1],32);
         self->setProperty("NativeUSBPowerOn",native_usb_stats[12],32);
         self->setProperty("NativeUSBPowerOff",native_usb_stats[13],32);
+        self->setProperty("NativeUSBCableResult",native_usb_stats[20],32);
+        self->setProperty("NativeUSBCableCalls",native_usb_stats[35],32);
         self->setProperty("NativeCPUCount",real_ncpus,32);
+#ifdef MARBLE_IOS27
+        uint64_t power[69] = {};
+        if (marble_cpu_snapshot(power)) {
+            self->setProperty("MarblePowerV1",power,26 * sizeof(uint64_t));
+            power[42] = marble_gpu_idle_power[2];
+            power[43] = marble_gpu_idle_power[3];
+            power[44] = marble_gpu_idle_power[4];
+            power[45] = marble_gpu_idle_power[10];
+            power[46] = marble_gpu_idle_power[14];
+            self->setProperty("MarblePowerV2",power,47 * sizeof(uint64_t));
+            self->setProperty("MarblePowerV3",power,sizeof(power));
+            uint64_t ufs[2] = {__atomic_load_n(&marble_ufs_poll_stats[0],__ATOMIC_RELAXED),
+                               __atomic_load_n(&marble_ufs_poll_stats[1],__ATOMIC_RELAXED)};
+            self->setProperty("MarbleUfsPollV1",ufs,sizeof(ufs));
+            uint64_t completion[20] = {};
+            for (unsigned i=0;i<20;++i)
+                completion[i]=__atomic_load_n(&marble_ufs_irq_stats[i],__ATOMIC_ACQUIRE);
+            self->setProperty("MarbleUfsIrqV1",completion,sizeof(completion));
+            uint32_t wake[8 + 8 * 16 + 24 * 3];
+            if (armcpu_wake_snapshot(wake,sizeof(wake) / sizeof(wake[0])))
+                self->setProperty("MarbleWakeV1",wake,sizeof(wake));
+        }
+        uint32_t hid[32]={};
+        marble_sensor_hid_stats(hid);
+        self->setProperty("MarbleSensorHidV1",hid,sizeof(hid));
+        uint32_t sensor[80] = {};
+        if (marble_ssc_snapshot(sensor))
+            self->setProperty("MarbleSscV1", sensor, sizeof(sensor));
+        else self->removeProperty("MarbleSscV1");
+        int32_t sscSamples[28] = {};
+        if (marble_ssc_samples_copy(sscSamples))
+            self->setProperty("MarbleSscSamplesV1", sscSamples, sizeof(sscSamples));
+        else self->removeProperty("MarbleSscSamplesV1");
+        int32_t survey[36] = {};
+        for (unsigned i = 0; i < 16; ++i) survey[i] = native_adsp_stats[i];
+        marble_slpi_survey_copy(survey + 16);
+        self->setProperty("MarbleSlpiV1", survey, sizeof(survey));
+        int32_t slpiStats[16] = {};
+        marble_slpi_stats_copy(slpiStats);
+        self->setProperty("MarbleSlpiStatsV1", slpiStats, sizeof(slpiStats));
+        self->setProperty("MarbleBatteryCentiC",native_battery_stats[4],32);
+        self->setProperty("MarbleBatteryFlags",native_battery_stats[5],32);
+        self->setProperty("MarbleGPUVoteHz",marble_gpu_idle_power[11],64);
+        uint64_t canvas = __atomic_load_n(&marble_canvas_rects, __ATOMIC_RELAXED);
+        self->setProperty("MarbleCanvasV1", &canvas, sizeof(canvas));
+        self->setProperty("MarbleTransfers",marble_display_transfers,32);
+#endif
+        // Identity from the running XNU image and IOPMrootDomain. A boot
+        // argument supplied by the packaging host cannot attest either.
+        self->setProperty("NativeKernelUUID",kernel_uuid_string);
+        self->setProperty("NativeBootSessionUUID",bootsessionuuid_string);
         return IOService::serializeProperties(serializer);
     }
     static void route(QcomDwc3Nub *nub) {
@@ -231,17 +315,27 @@ public:
 };
 OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
 
+#ifdef MARBLE_IOS27
+#include "ios27-runtime/UsbXdciLayout.h"
+#else
+constexpr unsigned kXdciMap = 0x238, kXdciRegisters = 0x240;
+constexpr unsigned kXdciPeriodic = 0x37c, kXdciParameters = 0x2418;
+#endif
+
 class QcomDwc3Xdci : public AppleUSBXDCI {
     OSDeclareDefaultStructors(QcomDwc3Xdci)
-    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x240))[offset / 4];}
-    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + 0x240))[offset / 4] = value; barrier();}
+    uint32_t read(uint32_t offset) {return (*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + kXdciRegisters))[offset / 4];}
+    void write(uint32_t offset, uint32_t value) {(*reinterpret_cast<volatile uint32_t **>(reinterpret_cast<uint8_t *>(this) + kXdciRegisters))[offset / 4] = value; barrier();}
 public:
+#ifdef MARBLE_IOS27
+#include "ios27-runtime/UsbXdciMethods.inc"
+#endif
     bool start(IOService *provider) override {
         uint8_t *self = reinterpret_cast<uint8_t *>(this);
         IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
         if (!map) return false;
-        *reinterpret_cast<IOMemoryMap **>(self + 0x238) = map;
-        *reinterpret_cast<uint64_t *>(self + 0x240) = map->getVirtualAddress();
+        *reinterpret_cast<IOMemoryMap **>(self + kXdciMap) = map;
+        *reinterpret_cast<uint64_t *>(self + kXdciRegisters) = map->getVirtualAddress();
         return AppleUSBXDCI::start(provider);
     }
     // True keeps the family's already selected configuration list (IOUSBDeviceController builds it when this is false): Apple's SoC
@@ -262,14 +356,14 @@ public:
     }
     // One event buffer and interrupter; the Linux driver has one as well. The scale and the periodic count are read in the reset.
     void XDCI_PARAMETERS() override {
-        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2418);
+        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciParameters);
         fields[0] = 1; fields[1] = 0; fields[2] = 4; fields[3] = 4;
     }
     IOReturn XDCI_CONTROLLER_RESET() override {
         const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
         native_usb_stats[14] = (uint32_t)result;
         if (result != kIOReturnSuccess) return result;
-        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x2418);
+        uint32_t *fields = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciParameters);
         // dwc3_core_setup_global_control keeps the power down scale the hardware resets to when there is no suspend clock.
         const uint32_t gctl = read(0x110);
         fields[1] = gctl >> 19;
@@ -293,7 +387,7 @@ public:
     IOReturn cable(bool connected) {
         return connected?XDCI_CABLE_CONNECT():XDCI_CABLE_DISCONNECT();
     }
-    uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + 0x37c) != 0;}
+    uint32_t XDCI_PERIODIC_USAGE() override {return *reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(this) + kXdciPeriodic) != 0;}
     void XDCI_PERIODIC_SET(uint32_t) override {}
 };
 OSDefineMetaClassAndStructors(QcomDwc3Xdci, AppleUSBXDCI)
@@ -376,8 +470,9 @@ bool boardClocks() {
 }
 uint32_t i2cRead(void *context,uint32_t reg){return static_cast<volatile uint32_t *>(context)[reg/4];}
 void i2cWrite(void *context,uint32_t reg,uint32_t value){static_cast<volatile uint32_t *>(context)[reg/4]=value;barrier();}
-Region gpioObserver,gpioWriter;
-uint8_t gpioSaved[7];bool gpioChanged;
+Region gpioObserver,gpioWriter,repeaterEngine;
+uint8_t gpioSaved[7];
+bool gpioChanged,repeaterGpioLv,repeaterReady;
 bool spmiTransfer(volatile uint32_t *channel,uint32_t command) {
     channel[0]=command;barrier();
     for(unsigned us=0;us<1000;++us){uint32_t status=channel[2];if(status&1)return (status&15)==1;IODelay(1);}
@@ -390,7 +485,11 @@ bool gpioRead(unsigned reg,uint8_t &value) {
 bool gpioWrite(unsigned reg,uint8_t value) {
     gpioWriter.va[4]=value;barrier();return spmiTransfer(gpioWriter.va,reg<<4);
 }
-bool resetRepeater() {
+bool setRepeaterReset(bool asserted) {
+    return repeaterGpioLv ? gpioWrite(0x44,asserted?0:0x80)
+                         : gpioWrite(0x40,asserted?0x20:0x21);
+}
+bool configureRepeaterReset() {
     Region core,config;
     if(!mapRegion(core,0xc400000,0x3000)||!mapRegion(config,0xc42d000,0x4000))return false;
     const bool v7=core.va[0]>=0x70000000;
@@ -409,20 +508,17 @@ bool resetRepeater() {
     if(!gpioRead(5,subtype))return false;
     for(unsigned i=0;i<7;++i)if(!gpioRead(0x40+i,gpioSaved[i]))return false;
     gpioChanged=true;
-    const bool lv=subtype>=0x10&&subtype<=0x13;
+    repeaterGpioLv=subtype>=0x10&&subtype<=0x13;
     // MiCode pinctrl-spmi-gpio: PM8350C GPIO7, normal CMOS output, VIN1.
     if(!gpioWrite(0x41,1)||!gpioWrite(0x42,5)||!gpioWrite(0x45,2)||
-       !gpioWrite(0x40,lv?2:0x21)||(lv&&!gpioWrite(0x44,0x80))||!gpioWrite(0x46,0x80))return false;
+       (repeaterGpioLv&&!gpioWrite(0x40,2))||!setRepeaterReset(false)||!gpioWrite(0x46,0x80))return false;
     IODelay(50);return true;
 }
-bool repeater() {
-    if(!resetRepeater())return false;
-    Region engine;
-    if(!mapRegion(engine,0x994000,0x4000))return false;
+bool programRepeater() {
     // The firmware configures SE5 as I2C. Retain its timing and select the
     // upstream FIFO transfer state machine for the NXP parameter writes.
     gGcc.va[0x62008/4]|=(1u<<15)|(1u<<8)|(1u<<9)|(1u<<6)|(1u<<7);barrier();
-    GeniI2c bus={};GeniIo io={i2cRead,i2cWrite,const_cast<uint32_t *>(engine.va)};
+    GeniI2c bus={};GeniIo io={i2cRead,i2cWrite,const_cast<uint32_t *>(repeaterEngine.va)};
     uint32_t config=0;
     bool ok=geni_i2c_prepare(&bus,&io,0x4f,&config)==0;
     const uint8_t sequence[][2]={{0x08,0x61},{0x07,0x00}};
@@ -440,7 +536,12 @@ bool repeater() {
         ok=ok&&!geni_i2c_busy(&bus)&&!bus.error;
     }
     native_usb_stats[8]=ok?1u:uint32_t(bus.error_status);
-    engine.map->release();return ok;
+    return ok;
+}
+bool repeater() {
+    repeaterReady=configureRepeaterReset()&&mapRegion(repeaterEngine,0x994000,0x4000)&&
+                  programRepeater();
+    return repeaterReady;
 }
 void resetCore() {
     // gcc-waipio.c GCC_USB30_PRIM_BCR. The block reset stops DMA independently
@@ -450,28 +551,11 @@ void resetCore() {
     *reset&=~1u;barrier();IODelay(100);
     ++native_usb_stats[36];
 }
-bool hardwareStart() {
-    stage(1);
-    if(const auto *table=native_resident_table())
-        memcpy(gPhyCalibration,table->UsbHost.Reserved,sizeof(gPhyCalibration));
-    native_usb_stats[45]=gPhyCalibration[0]==ROOT_STAGE_USB_PHY_CALIBRATION_MAGIC;
-    if(native_usb_stats[45]) {
-        native_usb_stats[46]=gPhyCalibration[1];native_usb_stats[47]=gPhyCalibration[3];
-        native_usb_stats[48]=gPhyCalibration[4];native_usb_stats[49]=gPhyCalibration[11];
-        native_usb_stats[50]=gPhyCalibration[12];
-    }
-    if(!mapRegion(gGcc,0x100000,0x1f0000)||!mapRegion(gScratch,kCore+0xf8000,0x1000)||
-       !mapRegion(gPhy,0x88e3000,0x1000)||!mapRegion(gCoreMap,kCore+0xc000,0x1000))return false;
-    stage(2);if(!powerRails())return false;
-    stage(3);if(!boardClocks())return false;
-    gCoreClocked=true;
-    vbusOverride(false);
-    stage(4);resetCore();
-    stage(5);if(!smmuIdentity())return false;
-    stage(6);if(!repeater())return false;
-    stage(7);
+void resetPhy() {
     auto *reset=gGcc.va+0x22000/4;
     *reset|=1u;barrier();IODelay(20000);*reset&=~1u;barrier();
+}
+void initializePhy() {
     for(const auto &row:kQcomEusb2Init) {
         uint32_t value=row.value;
         if(native_usb_stats[45]&&(row.offset!=0x54||row.mask==0x70)&&
@@ -488,24 +572,80 @@ bool hardwareStart() {
     auto *clock=gScratch.va+0x808/4;
     *clock|=1u<<8;barrier();IODelay(1000);*clock|=1u|(1u<<3);barrier();
     IODelay(1000);*clock&=~(1u<<8);barrier();
+}
+bool hardwareStart() {
+    stage(1);
+    if(const auto *table=native_resident_table())
+        memcpy(gPhyCalibration,table->UsbHost.Reserved,sizeof(gPhyCalibration));
+    native_usb_stats[45]=gPhyCalibration[0]==ROOT_STAGE_USB_PHY_CALIBRATION_MAGIC;
+    if(native_usb_stats[45]) {
+        native_usb_stats[46]=gPhyCalibration[1];native_usb_stats[47]=gPhyCalibration[3];
+        native_usb_stats[48]=gPhyCalibration[4];native_usb_stats[49]=gPhyCalibration[11];
+        native_usb_stats[50]=gPhyCalibration[12];
+    }
+    if(!mapRegion(gGcc,0x100000,0x1f0000)||!mapRegion(gScratch,kCore+0xf8000,0x1000)||
+       !mapRegion(gPhy,0x88e3000,0x1000)||!mapRegion(gCoreMap,kCore+0xc000,0x1000))return false;
+    stage(2);if(!powerRails())return false;
+    stage(3);if(!boardClocks())return false;
+    gFirmwareHsVbus=gScratch.va[kHsPhyControl]&kHsVbusOverride;
+    gFirmwareSsVbus=gScratch.va[kSsPhyControl]&kSsPowerPresent;
+    gCoreClocked=true;
+    vbusOverride(false);
+    stage(4);resetCore();
+    stage(5);if(!smmuIdentity())return false;
+    stage(6);if(!repeater())return false;
+    stage(7);
+    resetPhy();
+    initializePhy();
+    gPhyInitialized=true;
     native_usb_stats[1]=gCoreMap.va[0x120/4];
     stage(9);return true;
 }
 void cableWorker(void *,wait_result_t) {
     for(;;) {
         IOLockLock(gRoleLock);
-        while(gWanted==gApplied&&!gStopping)IOLockSleep(gRoleLock,&gWanted,THREAD_UNINT);
+        while(!cableWorkPending()&&!gStopping)IOLockSleep(gRoleLock,&gWanted,THREAD_UNINT);
         if(gStopping){IOLockUnlock(gRoleLock);break;}
-        const int connected=gWanted;IOLockUnlock(gRoleLock);
+        const int connected=gDetachPending ? 0 : gWanted;
+        IOLockUnlock(gRoleLock);
         if(connected)IOService::getResourceService()->setProperty("AppleUSBCableType","USBHost");
         else IOService::getResourceService()->removeProperty("AppleUSBCableType");
-        native_usb_stats[20]=uint32_t(controller->cable(connected));
-        IOLockLock(gRoleLock);gApplied=connected;IOLockUnlock(gRoleLock);
+        const IOReturn result=controller->cable(connected);
+        native_usb_stats[20]=uint32_t(result);
         ++native_usb_stats[35];
+        unsigned delay=0;
+        IOLockLock(gRoleLock);
+        if(result==kIOReturnSuccess) {
+            gApplied=connected;
+            if(!connected)gDetachPending=false;
+            gCableFailures=0;
+        } else if(!connected || !gDetachPending) {
+            // A failed connect superseded by a detach needs no retry.
+            if(++gCableFailures<kCableAttempts)delay=50u<<(gCableFailures-1);
+        }
+        IOLockUnlock(gRoleLock);
+        if(delay)IOSleep(delay);
     }
     thread_terminate(current_thread());
 }
 void startWorker(void *,wait_result_t) {
+#ifdef MARBLE_IOS27
+    // bsd_autoconf starts the display just after the root device. Wait for
+    // its SMMU setup to finish, independently of userspace and display zoom.
+    // A stalled display must not block the diagnostic transport.
+    for (unsigned i = 0; i < 100 && !gStopping; ++i) {
+        if (__atomic_load_n(&marble_display_stage, __ATOMIC_ACQUIRE) >= 5) break;
+        IOSleep(20);
+    }
+    if (gStopping) { thread_terminate(current_thread()); return; }
+    // The DPU and USB share the apps SMMU. Defer the stream allocation
+    // along with controller publication, before touching the USB hardware.
+    if (!hardwareStart()) {
+        stage(-int(native_usb_stats[0]));
+        thread_terminate(current_thread());
+        return;
+    }
+#endif
     const OSReturn loaded=OSKextLoadKextWithIdentifier("com.apple.driver.AppleUSBXDCI");
     native_usb_stats[21]=uint32_t(loaded);
     if(loaded!=kOSReturnSuccess&&loaded!=kOSKextReturnStartStopError){stage(-10);thread_terminate(current_thread());}
@@ -539,13 +679,23 @@ void startWorker(void *,wait_result_t) {
 
 extern "C" void native_marble_usb_vbus(int online) {
     if(!gRoleLock||gStopping)return;
-    IOLockLock(gRoleLock);gWanted=online!=0;IOLockWakeup(gRoleLock,&gWanted,false);IOLockUnlock(gRoleLock);
+    IOLockLock(gRoleLock);
+    if(gWanted!=(online!=0)) {
+        gWanted=online!=0;
+        if(!gWanted)gDetachPending=true;
+        gCableFailures=0;
+        IOLockWakeup(gRoleLock,&gWanted,false);
+    }
+    IOLockUnlock(gRoleLock);
 }
 extern "C" void native_marble_usb_start(void) {
     static unsigned started;
     if(__atomic_exchange_n(&started,1,__ATOMIC_ACQ_REL))return;
     gRoleLock=IOLockAlloc();
-    if(!gRoleLock||!hardwareStart()){stage(-int(native_usb_stats[0]));return;}
+    if (!gRoleLock) { stage(-1); return; }
+#ifndef MARBLE_IOS27
+    if (!hardwareStart()) { stage(-int(native_usb_stats[0])); return; }
+#endif
     thread_t thread;
     if(kernel_thread_start(startWorker,nullptr,&thread)!=KERN_SUCCESS){stage(-17);return;}
     thread_deallocate(thread);
@@ -558,12 +708,17 @@ extern "C" void native_marble_usb_quiesce(void) {
 extern "C" void native_marble_usb_stop(void) {
     native_marble_usb_quiesce();
     if(gCoreClocked) {
+        auto *control=gCoreMap.va+(DWC3_DCTL-0xc000)/4;
+        auto *status=gCoreMap.va+(DWC3_DSTS-0xc000)/4;
+        gCoreMap.va[(DWC3_DEVTEN-0xc000)/4]=0;
+        *control&=~DWC3_DCTL_RUN_STOP;
+        barrier();
+        waitBits(status,DWC3_DSTS_DEVCTRLHLT,DWC3_DSTS_DEVCTRLHLT,20);
         vbusOverride(false);
         resetCore();
         // Release the USB wire before the firmware publishes its descriptors.
         // The eUSB2 PHY retains pull-up/session state across a core-only reset.
-        auto *phyReset=gGcc.va+0x22000/4;
-        *phyReset|=1u;barrier();IODelay(20000);*phyReset&=~1u;barrier();
+        resetPhy();
     }
     if(gSmmu.va) {
         if(gSmmuInstalled) {
@@ -580,8 +735,27 @@ extern "C" void native_marble_usb_stop(void) {
         barrier();
     }
     if(gpioChanged){
+        // Hold the external repeater in reset long enough for the host to
+        // observe the disconnect, then restore the board tuning before UEFI.
+        if(repeaterReady&&setRepeaterReset(true)){
+            IODelay(300000);
+            if(setRepeaterReset(false)){
+                IODelay(1000);
+                programRepeater();
+            }
+        }
         for(unsigned i=0;i<7;++i)gpioWrite(0x40+i,gpioSaved[i]);
         gpioChanged=false;
+    }
+    // Restore the calibrated PHY before firmware sees VBUS and enumerates EP0.
+    if(gPhyInitialized)initializePhy();
+    if(gCoreClocked) {
+        // Return the firmware's presence selection after Apple USB and DMA have stopped.
+        auto *hs=gScratch.va+kHsPhyControl;
+        auto *ss=gScratch.va+kSsPhyControl;
+        *ss=(*ss&~kSsPowerPresent)|gFirmwareSsVbus;
+        *hs=(*hs&~kHsVbusOverride)|gFirmwareHsVbus;
+        barrier();
     }
 }
 extern "C" void native_marble_usb_report(char *out,unsigned size) {

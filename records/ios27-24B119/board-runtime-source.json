@@ -2,7 +2,7 @@
   "mount_implementation": {
     "source": "package/MarbleSystemOS.c",
     "sha256": "9ce006dcb5cd85f9a6cd88c48542edc76f8bb9973c7bca5a044f07f19809006c",
-    "generated": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/board-overrides/marble/MarbleSystemOS.c",
+    "generated": "/Volumes/UniXNU-Workspace/marble-ios27/outputs/UniXNU_marble/ios27_24B119/board-overrides/marble/MarbleSystemOS.c",
     "generated_sha256": "4ded13e167b7b4409dc50f15d14d9951511015a7a6fb9267c89489a424c3d00c"
   },
   "target_policy": "package/ios27-runtime/MarbleUiPolicy27.c",
@@ -15,9 +15,9 @@
   },
   "runtime_capacity": {
     "source": "package/MarbleRuntime18.cpp",
-    "generated": "/Volumes/Extra/https-github-com-oosexgang-hackios-xnu/outputs/UniXNU_marble/ios27_24B119/board-overrides/marble/MarbleRuntime18.cpp",
+    "generated": "/Volumes/UniXNU-Workspace/marble-ios27/outputs/UniXNU_marble/ios27_24B119/board-overrides/marble/MarbleRuntime18.cpp",
     "bytes": 134217728,
-    "generated_sha256": "054f720e8d6a7b4149c0dcfbf32a048af4350c554cad30b79ec6f40ebbf0c8dd"
+    "generated_sha256": "455d171a8ddf03c3d013ff5b55b166ed67a3810f1cfaf0d7d44b6e980d9c9dd5"
   },
   "panic_capture": {
     "source": "package/ios27-runtime/MarblePanic27.c",

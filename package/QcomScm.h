@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 #define QCOM_SCM_SVC_PIL 0x02u
+#define QCOM_SCM_SVC_MP 0x0cu
+#define QCOM_SCM_MP_ASSIGN 0x16u
+#define QCOM_SCM_MP_ASSIGN_PARAM_ID 0x00001117u
 #define QCOM_SCM_PAS_INIT_IMAGE 0x01u
 #define QCOM_SCM_PAS_MEM_SETUP 0x02u
 #define QCOM_SCM_PAS_AUTH_AND_RESET 0x05u
@@ -36,7 +39,9 @@ static inline uint32_t qcom_scm_args(unsigned count, unsigned t0, unsigned t1, u
 #define QCOM_IPCC_RECV_CLEAR 0x1cu
 #define QCOM_IPCC_NONE 0xffffffffu
 #define QCOM_IPCC_CLIENT_AOP 0u
+#define QCOM_IPCC_CLIENT_MPSS 2u
 #define QCOM_IPCC_CLIENT_LPASS 3u
+#define QCOM_IPCC_CLIENT_SLPI 4u
 #define QCOM_IPCC_SIGNAL_GLINK_QMP 0u
 #define QCOM_IPCC_SIGNAL_SMP2P 2u
 static inline uint32_t qcom_ipcc_id(uint32_t client, uint32_t signal) {return client << 16 | (signal & 0xffff);}
