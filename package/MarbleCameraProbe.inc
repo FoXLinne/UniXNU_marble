@@ -2,6 +2,7 @@
 // Opt-in diagnostic. SE5 is otherwise used only for the non-resident USB
 // bring-up. The resident worker uses DWC3 and never programs the repeater.
 #include "MarbleCameraPowerSurvey.h"
+#include "MarbleCameraHardware.h"
 #include "MarbleCameraRails.h"
 #include "MarbleMacroClock.h"
 #include "MarbleMacroPins.h"
@@ -106,7 +107,7 @@ struct CameraClockIo {
 };
 void cameraMacroId(volatile uint32_t *pinsBase) {
     marble_camera_stats[30]=0x200;
-    CameraWindow se,cc; if(!se.open(0x994000,0x4000)||!cc.open(0xade0000,0x20000))return;
+    CameraWindow se,cc; if(!se.open(0x994000,0x4000)||!cc.open(MarbleCameraHardware::kCamCc,0x20000))return;
     CameraI2c i2c; if(!i2c.prepare(se.va))return;
     CameraI2c *transport=&i2c; MarbleCameraRails::Macro<CameraI2c> rails(*transport);
     if(!rails.claim()){marble_camera_stats[30]=0x100;return;}
