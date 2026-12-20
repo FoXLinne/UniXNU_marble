@@ -114,3 +114,24 @@ The observer recorded 427 latches without late acknowledgements or
 timeouts and one verified 60 to 120 Hz change. The device stayed asleep
 before returning to the bootloader, so this run did not observe the
 reverse transition. Scanout remained linear.
+
+## Producer and lifetime constraints
+
+In the 24B119 source, NativeGOPPresenter::configureScanout enforces
+three slots with the existing linear pitch. completeSwap verifies the
+offered sequence and calls native_gop_scanout_present with only a slot
+index. MarbleScanout then changes each active pipe's address and asks
+the display to latch it. There is no allocation identity, compressed
+pitch, metadata offset or completion token for another surface in that
+call. A decoder match alone cannot change what the GPU produces.
+
+The firmware reservation is 0x2b00000 bytes. Its fallback and three
+linear slots take 4 × 0x9e4000 bytes, leaving 3,604,480 bytes. One
+modeled companion takes 10,522,624 bytes, or 10,534,912 after rounding
+up to a 16 KiB allocation. The tail cannot hold even one companion.
+
+[Sheng's registry](https://github.com/UniXNU/UniXNU-sheng/blob/358df514adf25918951b6391954964776d215315/package/ShengDpu9Backend.cpp#L805-L874)
+associates a retained companion with the linear allocation. On Marble
+the association also needs the completed swap sequence. Keep the
+linear path valid until the companion is ready, prohibit replacement
+while displayed or pending, and retain both buffers on latch failure.

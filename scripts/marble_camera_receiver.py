@@ -21,6 +21,33 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def check_address_mode(text, code, ro, rel):
+    parent = text.split('qcom,cam_smmu {',1)
+    require(len(parent)==2 and 'msm_cam_smmu_ife {' in parent[1], 'missing camera SMMU')
+    props = parent[1].split('msm_cam_smmu_ife {',1)[0]
+    require('qcom,msm-cam-smmu' in props and 'expanded_memory' not in props,
+            'unknown or expanded camera address space')
+    require(ro[0x1b12c:].split(b'\0',1)[0]==b'expanded_memory','property name')
+    # A pinned camera.ko tests the property and writes a byte at +0x92+2.
+    # Check both the direct MMIO and common command-buffer paths.
+    refs = {int(m[1],16):(m[2],int(m[3],16)) for m in re.finditer(
+        r'^([a-f0-9]+) +\w+ R_AARCH64_\w+ +\w+ (\S+) \+ ([a-f0-9]+)$',rel,re.M)}
+    base,offset = refs[0x3b0c4]
+    require(base.startswith('iommu_cb_set.') and offset==0x92 and
+            refs[0x3b0f4]==('.rodata',0x1b12c) and refs[0x3b0fc]==('of_find_property',0)
+            and refs[0x9c2f4]==('cam_io_w_mb',0),'property lookup or MMIO call')
+    for pos in (0x3328c,0x9c24c,0x9d490):
+        require(refs[pos]==(base,offset+2),'different address flag')
+    checks = {0x3b108:0xf100001f,0x3b10c:0x1a9f07e9,0x3b110:0x39000a89,
+              0x9c258:0x34000449,0x9c260:0xd348ff57,0x9c2e4:0x2a1a03e0,
+              0x9c2ec:0xb9400529,0x9d4a0:0x34000449,0x9d4a8:0xd348fce9,
+              0x9d534:0xb9400508,0x9d53c:0xb8295947}
+    for pos,op in checks.items():
+        require(struct.unpack_from('<I',code,pos)[0]==op, 'address path at '+hex(pos))
+    return dict(expanded_memory=False,iova_bits=32,address_shift=0,
+                direct_write='0x9c2f4',queued_write='0x9d53c')
+
+
 def compare(module, dts):
     require(hashlib.sha256(module.read_bytes()).hexdigest() == MODULE_SHA, 'unknown camera.ko')
     text = dts.read_text()
@@ -55,6 +82,11 @@ def compare(module, dts):
         subprocess.run(['llvm-objcopy', '--dump-section', '.data='+str(data),
                         module, Path(td)/'copy.ko'], check=True)
         raw = data.read_bytes()
+        code,ro = Path(td)/'text',Path(td)/'ro'
+        subprocess.run(['llvm-objcopy','--dump-section','.text='+str(code),
+                        '--dump-section','.rodata='+str(ro),module,Path(td)/'copy.ko'],check=True)
+        rel = subprocess.check_output(['llvm-readelf','-r',module],text=True)
+        address = check_address_mode(text,code.read_bytes(),ro.read_bytes(),rel)
 
     def words(name):
         pos, size = symbols[name]
@@ -102,7 +134,7 @@ def compare(module, dts):
     require(rdi[:6] == (0xec,0xf0,0xf4,0xf8,0x500,0x504), 'RDI0 layout')
     require(wm[30:37] == tuple(range(0x1400,0x141c,4)), 'WM0 layout')
     require(wm[62] == 0x1500 and wm[94] == 0x1600, 'WM stride')
-    return dict(module_sha256=MODULE_SHA, comparison=result,
+    return dict(module_sha256=MODULE_SHA, comparison=result,wm_address=address,
         ife_stream_family=dict(base='0x800', mask=hex(mask), members=len(sids),
                                iova_start='0x100000', iova_end_exclusive='0xfff00000'),
         phy_compatible=phy, phy_lane_differences=differences,

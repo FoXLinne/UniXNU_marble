@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def decode(d):
-    if len(d) not in (48, 64, 104, 128) or not 1 <= d[0] <= 10:
+    if len(d) not in (48, 64, 104, 128, 160) or not 1 <= d[0] <= 10:
         raise ValueError('no receiver transaction')
     stage = d[0]
     result = dict(stage=stage, drv_id=hex(d[1]), tcs_idle=d[2], tcs_control=hex(d[3]),
@@ -27,8 +27,8 @@ def decode(d):
                       roots_held=d[83], active_commands=list(map(hex,d[84:88])),
                       programmed_cfg=list(map(hex,d[88:92])), restored_cmd=list(map(hex,d[92:96])),
                       restored_cfg=list(map(hex,d[96:100])), roots_verified=False)
-        branches = len(d)==128 and bool(d[100])
-        if len(d)==128:
+        branches = len(d)>=128 and bool(d[100])
+        if len(d)>=128:
             result.update(branch_stage=d[100], branches_held=d[101],
                           active_gates=list(map(hex,d[102:109])),
                           restored_gates=list(map(hex,d[109:116])), branches_verified=False)
@@ -57,6 +57,26 @@ def decode(d):
                     or any(v&0x80000001!=0x80000000 for v in d[58:64])):
                 raise ValueError('clock root programming or restore mismatch')
             result['roots_verified']=True
+    if len(d)==160:
+        result.update(fabric_stage=d[116],gcc_before=list(map(hex,d[117:121])),
+                      fabric_peers=list(map(hex,d[121:133])),dcd_xo=hex(d[133]),
+                      fabric_held=d[134:136],fabric_active=list(map(hex,d[136:143])),
+                      fabric_restored=list(map(hex,d[143:150])),
+                      shared_after=list(map(hex,d[150:153])),
+                      gcc_after=list(map(hex,d[153:157])),fabric_verified=False)
+        if d[116]>4 or d[134]>2 or d[135]>3:
+            raise ValueError('invalid fabric stage')
+        if d[116]==4:
+            if (stage!=10 or d[134:136]!=[2,3] or
+                    any(v&0x80000001!=0x80000000 for v in d[121:133])
+                    or d[117:121]!=d[153:157] or 0xffffffff in d[117:121]
+                    or d[64:68]!=[0x80000220,0,0x80000220,0x80000220]
+                    or d[68:74]!=[0,0,0x80000000,0,0x80000000,0]
+                    or d[136:140]!=[0,0x20b,0,0x203] or d[140:143]!=[0x221]*3
+                    or d[143:147]!=d[70:74] or d[147:150]!=[d[64],d[66],d[67]]
+                    or d[150:153]!=[d[68],d[69],d[65]]):
+                raise ValueError('fabric ownership, readback or restoration mismatch')
+            result['fabric_verified']=True
     if stage < 7:
         return result
     if (d[14] or d[6:8] != d[8:10] or d[2] != 1 or d[4] or
@@ -102,7 +122,7 @@ def run(path):
         p = row['marble_camera_power']
         if len(first)>=104 and first[57]==4 and any(p[58:62]):
             raise ValueError('unexpected nonzero initial source configuration')
-        if len(first)==128 and first[100]==4:
+        if len(first)>=128 and first[100]==4:
             # The survey lists IFE_LITE before CSID. Acquisition reverses this pair.
             if first[109:116]!=[p[51+i] for i in (0,1,2,5,4,3,6)]:
                 raise ValueError('receiver gate rollback differs from initial survey')

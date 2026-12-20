@@ -122,7 +122,7 @@ static unsigned activeStateForDomain(unsigned domain)
 static MarbleThermal::Lut thermalLut[3];
 static uint64_t thermalVote[3];
 extern "C" { volatile uint32_t marble_thermal_cpu[9],marble_thermal_pairs[48],marble_epss_observer[24]; }
-extern "C" { volatile uint64_t marble_prime_activity[12]; }
+extern "C" { volatile uint64_t marble_prime_activity[18]; }
 static void primeActivity(unsigned state,unsigned running,bool panelOff) {
     // Take a non-blocking, consistent sample of existing idle accounting.
     // No extra wakeups and no clock or scheduler policy changes.
@@ -135,6 +135,9 @@ static void primeActivity(unsigned state,unsigned running,bool panelOff) {
     const uint64_t now=counterTicks(),idle=idleElapsed[7]+(idleSince[7]?now-idleSince[7]:0);
     const uint64_t exits=idleExits[7],active=idlePolicy.active(2);
     const uint64_t floor=minTicks[2]+(minSince[2]?now-minSince[2]:0);
+    const uint64_t age=dvfsLastSample && now>=dvfsLastSample?now-dvfsLastSample:UINT64_MAX;
+    const unsigned floorPolicy=atFloor[2],tier=dvfsPolicy.tier(2);
+    const uint64_t writes=marble_cpu_policy12[17],same=marble_cpu_policy12[20];
     const bool valid=lastRequest[2]==state && displayOn!=panelOff;
     __atomic_store_n(&voteLock,0u,__ATOMIC_RELEASE);
     ml_set_interrupts_enabled(interrupts);
@@ -144,6 +147,7 @@ static void primeActivity(unsigned state,unsigned running,bool panelOff) {
     p[0]=seq;p[1]=now;p[2]=idle;p[3]=exits;p[4]=active;
     p[5]=floor;p[6]=state;p[7]=running;p[8]=panelOff;
     p[9]=state<40?thermalLut[2].khz[state]:0;
+    p[12]=age;p[13]=dvfsSampleTicks;p[14]=floorPolicy;p[15]=tier;p[16]=writes;p[17]=same;
     __asm__ volatile("dmb ishst" ::: "memory");
     p[10]=seq;
 }

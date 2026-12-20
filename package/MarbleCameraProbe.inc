@@ -22,7 +22,7 @@
 #include "MarbleTcs0.h"
 #include "MarbleReceiverPll.h"
 #include "MarbleReceiverClocks.h"
-extern "C" {volatile uint32_t marble_receiver_probe[128];}
+extern "C" {volatile uint32_t marble_receiver_probe[160];}
 static QcomRpmhResource receiverArc[2];
 #endif
 extern "C" {volatile uint32_t marble_camera_power[64],marble_camera_resources[24];}
@@ -216,7 +216,7 @@ void cameraMacroId(volatile uint32_t *pinsBase) {
                 if (MarbleMacroStandby::apply(reader,macroInit,sizeof(macroInit),log+8)) {
                     MarbleReceiverSurvey::snapshot(log+13,[&](unsigned r){return cio.read(r);});
 #if MARBLE_CAMERA_RECEIVER
-                    if(requested>=3 && !cameraReceiverTrial(cio,requested))log[1]|=32;
+                    if(requested>=3 && !cameraReceiverTrial(cio,requested,gcc.va))log[1]|=32;
 #endif
                 }
             }
@@ -275,7 +275,7 @@ void cameraPowerSurvey(const volatile uint32_t *pins,const volatile uint32_t *gc
      */
     unsigned probe=0;
 #if MARBLE_CAMERA_RECEIVER
-    constexpr unsigned maxProbe=6;
+    constexpr unsigned maxProbe=7;
 #elif MARBLE_GC02M1_STANDBY
     constexpr unsigned maxProbe=2;
 #else

@@ -45,7 +45,23 @@ struct CameraRootIo {
     void write(unsigned r,uint32_t v){parent.write(r,v);}
     void delayUs(unsigned us){parent.delayUs(us);}
 };
-bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
+// This lease owns only the CAMCC fabric branches. No CPAS register,
+// power-domain, BCM, GCC, SMMU, slow AHB or CORE_AHB writes.
+struct CameraFabricIo {
+    CameraRootIo &root;
+    bool exclusive(){return root.exclusive();}
+    uint32_t read(unsigned r){return root.read(r);}
+    void write(unsigned r,uint32_t v){root.write(r,v);}
+    void delayUs(unsigned us){root.delayUs(us);}
+    bool receiverReady(){
+        if(!root.receiverReady() || read(0x131f0) || read(0x10034) || read(0x10038))
+            return false;
+        for(auto r:MarbleReceiverClocks::fabricPeers)
+            if((read(r)&0x80000001u)!=0x80000000u)return false;
+        return true;
+    }
+};
+bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested,const volatile uint32_t *gcc) {
     using namespace MarbleCameraArc;
     auto *d=marble_receiver_probe;
     d[0]=1;
@@ -98,7 +114,7 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
             if(i>=4 && d[74+i]!=d[70+i])return true;
         }
         d[57]=2;
-        if(requested==6) {
+        if(requested>=6) {
             d[100]=1;
             // Match both raw system46 snapshots, including the VRM flag.
             constexpr uint32_t required[]={0x80000370,0x80000001,0x800004b0,0x80000001};
@@ -108,6 +124,19 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
             if(d[68] || d[69] || d[65])return true;
             d[100]=2;
         }
+    }
+    constexpr unsigned gccRegs[]={0x36004,0x36010,0x36018,0x36020};
+    if(requested==7){
+        using namespace MarbleReceiverClocks;
+        d[116]=1;
+        for(unsigned i=0;i<4;++i)d[117+i]=gcc[gccRegs[i]/4];
+        for(unsigned i=0;i<12;++i)d[121+i]=cc.read(fabricPeers[i]);
+        d[133]=cc.read(0x131b4);
+        for(unsigned i=0;i<4;++i)if(d[117+i]==UINT32_MAX)return true;
+        for(unsigned i=0;i<12;++i)if((d[121+i]&(off|1))!=off)return true;
+        if(d[64]!=0x80000220 || d[66]!=d[64] || d[67]!=d[64] ||
+           d[70]!=off || d[71] || d[72]!=off || d[73])return true;
+        d[116]=2;
     }
     MxcVote<CameraRscIo> vote(io,l,d);
     auto release=[&](){return vote.restore() || vote.restore();};
@@ -127,8 +156,25 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
         CameraRootIo rootIo{pllIo};
         MarbleReceiverClocks::Lease<CameraRootIo> roots(rootIo);
         d[57]=3;
-        const bool gates=requested==6;
-        const bool configured=roots.enable(gates);
+        const bool gates=requested>=6;
+        CameraFabricIo fabricIo{rootIo};
+        using namespace MarbleReceiverClocks;
+        Lease<CameraFabricIo,2,3> fabric(fabricIo,fabricRoots,fabricGates);
+        const bool fabricOn=requested==7;
+        const bool fabricOk=!fabricOn || fabric.enable();
+        if(fabricOn){
+            d[134]=fabric.rootsHeld();d[135]=fabric.gatesHeld();
+            if(fabricOk)d[116]=3;
+        }
+        const bool configured=fabricOk && roots.enable(gates);
+        auto snapshotBus=[&](unsigned dest){
+            for(unsigned i=0;i<2;++i){
+                d[dest+2*i]=cc.read(fabricRoots[i].cmd);
+                d[dest+2*i+1]=cc.read(fabricRoots[i].cmd+4);
+            }
+            for(unsigned i=0;i<3;++i)d[dest+4+i]=cc.read(fabricGates[i]);
+        };
+        if(fabricOn)snapshotBus(136);
         if(gates) {
             d[101]=roots.gatesHeld();
             for(unsigned i=0;i<7;++i)d[102+i]=cc.read(MarbleReceiverClocks::gates[i]);
@@ -145,6 +191,13 @@ bool cameraReceiverTrial(CameraClockIo &cc,unsigned requested) {
         if(gates){
             for(unsigned i=0;i<7;++i)d[109+i]=cc.read(MarbleReceiverClocks::gates[i]);
             if(configured)d[100]=4;
+        }
+        if(fabricOn){
+            if(!fabric.restore() && !fabric.restore())return false;
+            snapshotBus(143);
+            d[150]=cc.read(0x10034);d[151]=cc.read(0x10038);d[152]=cc.read(0x131f0);
+            for(unsigned i=0;i<4;++i)d[153+i]=gcc[gccRegs[i]/4];
+            if(fabricOk)d[116]=4;
         }
         if(configured)d[57]=4;
     }

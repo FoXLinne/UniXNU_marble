@@ -10,11 +10,12 @@ def decode(rows):
                        above_request_endpoints=0, above_request_idle_endpoints=0,
                        above_both_ticks=0, above_both_idle_ticks=0)
             for name in ('screen_on','screen_off')}
+    decisions = []
     previous = None
     skipped = duplicates = misses = 0
     for row in rows:
         a = row.get('marble_prime_activity', [])
-        if (len(a)!=12 or not all(isinstance(x,int) and 0<=x<2**64 for x in a)
+        if (len(a) not in (12,18) or not all(isinstance(x,int) and 0<=x<2**64 for x in a)
                 or not a[0] or a[0]!=a[10] or not a[1] or a[4] not in (0,128)
                 or a[6]>=40 or a[8]>1 or not a[7] or not a[9] or max(a[2],a[5])>a[1]):
             skipped += 1
@@ -24,6 +25,11 @@ def decode(rows):
         if previous is not None and a[:11]==previous[:11]:
             duplicates += 1
             continue
+        if len(a)==18 and a[12]!=2**64-1 and a[13] and a[14]<=1 and a[15]<=2:
+            decisions.append(dict(sequence=a[0],panel_off=bool(a[8]),active=bool(a[4]),
+                                  age_periods=round(a[12]/a[13],3),at_floor=bool(a[14]),
+                                  tier=a[15],requested_khz=a[9],observed_khz=a[7],
+                                  writes=a[16],identical=a[17]))
         b = previous
         previous = a
         if b is None or a[8]!=b[8]:
@@ -53,7 +59,12 @@ def decode(rows):
         g['active_pct'] = round(100*(t-g['idle_ticks'])/t,3) if t else None
         g['floor_pct'] = round(100*g['floor_ticks']/t,3) if t else None
         g['idle_pct_above_both'] = round(100*g['above_both_idle_ticks']/over,3) if over else None
-    return dict(groups=bins,invalid=skipped,duplicates=duplicates,lock_misses=misses)
+    result = dict(groups=bins,invalid=skipped,duplicates=duplicates,lock_misses=misses)
+    if decisions:
+        result.update(decisions=decisions,maximum_age_periods=max(x['age_periods'] for x in decisions),
+                      active_floor_over_four_periods=sum(x['active'] and x['at_floor'] and
+                                                         x['age_periods']>4 for x in decisions))
+    return result
 
 
 if __name__=='__main__':

@@ -86,3 +86,28 @@ for i in [65,68,69,100,101,*range(84,88),*range(102,116)]:
 gates[57],gates[100] = 3,2
 assert not decode(gates)['branches_verified']
 print('PASS seven branches, active roots, cold CPAS inputs and failed acquisition')
+
+fabric = gates + [0]*32
+fabric[57] = fabric[100] = fabric[116] = 4
+fabric[64:68] = [0x80000220,0,0x80000220,0x80000220]
+fabric[70:74] = [0x80000000,0]*2
+fabric[117:121] = fabric[153:157] = [1,2,2,1]
+fabric[121:133] = [0x80000220]*12
+fabric[134:136] = [2,3]
+fabric[136:143] = [0,0x20b,0,0x203,0x221,0x221,0x221]
+fabric[143:150] = [0x80000000,0]*2+[0x80000220]*3
+assert decode(fabric)['fabric_verified'] and decode(fabric)['branches_verified']
+for i in [*range(64,74),*range(117,133),*range(134,157)]:
+    bad = fabric.copy()
+    bad[i] ^= 1
+    try:
+        decode(bad)
+    except ValueError:
+        continue
+    raise AssertionError(i)
+fabric[116]=1
+fabric[0]=7
+fabric[100],fabric[57]=2,2
+fabric[40]=0
+assert not decode(fabric)['fabric_verified']
+print('PASS fabric clock plan, shared peer exclusion, restoration and early rejection')

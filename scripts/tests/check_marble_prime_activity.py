@@ -32,3 +32,12 @@ except ValueError:
 else:
     raise AssertionError('time reversal')
 print('PASS CPU7 weighted idle/floor residency, duplicate, torn, reversed and mixed-screen samples')
+
+extended = [row(1), row(2), row(3)]
+for i,x in enumerate(extended):
+    x['marble_prime_activity'][4] = 128
+    x['marble_prime_activity'] += [(i+1)*100,50,1,0,14,20+i]
+s = decode(extended)
+assert s['maximum_age_periods']==6 and s['active_floor_over_four_periods']==1
+assert s['decisions'][-1]['identical']==22
+print('PASS decision age and active floor records')

@@ -120,3 +120,16 @@ vote would require different changes.
 python3 scripts/tests/check_marble_prime_activity.py
 python3 scripts/marble_prime_activity.py "$RUN"
 ```
+
+## Decision age on system48
+
+CPU7 remained active from observation 9 to 10. Its write count and
+redundant request count both stayed unchanged. The last DVFS sample
+aged from 136.79 to 700.51 nominal 16 ms periods, about 11.21 seconds
+at the second observation. The requested row represented 1036.8 MHz
+while DOMAIN_STATE reported 2707.2 MHz. The two numbers are different
+measurements. They establish a long interval without a fresh governor
+decision and do not establish what determined the hardware clock.
+
+A display transition invalidates the timestamp. The host ignores the
+UINT64_MAX sentinel and does not use it to compute the maximum age.

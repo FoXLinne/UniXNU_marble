@@ -303,3 +303,49 @@ fast AHB and CAMNOC AXI at 80, 100 and 300 MHz for low SVS. The pinned
 camcc-waipio.ko yields mux/HID configurations 0x20e, 0x20b and 0x203.
 The existing slow AHB command read zero and has shared consumers.
 Preserve its current state until all users have been accounted for.
+
+## Write-master addressing and single-frame memory
+
+[Sheng VFE780](https://github.com/UniXNU/QcomCamera/blob/e84684dd850a3c9e4bd5dd3c1ed680af861c92af/src/QcomCamVfe.c#L9-L25)
+shifts the image address right by eight. In the Marble module the value
+depends on the camera SMMU node's `expanded_memory` property. Both the
+board and live DTS omit it. The driver looks up the property at 0x3b0fc
+and stores its presence at iommu_cb_set + 0x94. The direct write at
+0x9c2f4 and the queued value at 0x9d53c both take the unshifted 32-bit
+IOVA path. The receiver script checks both paths and the relocations
+against the pinned module. This does not establish the frame increment
+or the actual transfer format on physical hardware.
+
+MarbleMacroBuffer.h describes one frame for the existing ArmSmmu4K
+builder. It requires separate storage for the tables, a 2 MiB aligned
+IOVA with room for guard pages, and dedicated 16 KiB aligned backing.
+The 2000-byte pitch needs 586 device pages and the 2048-byte alternative
+needs 600. The host test builds four pages of tables per layout, audits
+every slot and detects 4096 individual descriptor mutations. The tables
+use synthetic physical labels. No context or stream is activated.
+
+```sh
+kit=ios27/sources/ArmSmmu4K
+clang -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -I"$kit" \
+  "$kit"/ArmSmmu4K{,Context,Program,Audit,TableMemory}.c \
+  package/tests/marble_macro_buffer.c -o "$OUT/raw-buffer"
+"$OUT/raw-buffer"
+clang -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined \
+  package/MarbleAppsSmmu.c package/tests/marble_camera_streams.c -o "$OUT/raw-streams"
+"$OUT/raw-streams"
+```
+
+## Fabric clock trial on system48
+
+Mode 7 checks twelve other slow and fast AHB consumers before using
+the existing receiver lease. The fast AHB and CAMNOC AXI root commands
+read zero with configuration 0x20b and 0x203. CPAS AHB, CPAS fast AHB
+and CAMNOC AXI branches read 0x221. After release, their values were
+0x80000220, the two commands were 0x80000000 and both configurations
+were zero. The slow AHB and CORE_AHB snapshots were unchanged. The
+seven receiver branches and PLL0 also passed their rollback checks.
+
+The GCC camera AHB, HF AXI, SF AXI and XO snapshots before and after
+were 1, 0x80000110, 0x80000110 and 1. Both AXI branches were off.
+CAMNOC DCD XO was also off. This verifies CAMCC clock state only.
+It does not prove an accessible CPAS register window or a DMA path.
