@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Host-only checks for opt-in boot policy and the Mav23 handoff."""
 import hashlib
+from pathlib import Path
+import re
 import struct
 import unittest
 from unittest.mock import patch
@@ -23,6 +25,11 @@ def manifest():
 
 
 class RadioTest(unittest.TestCase):
+    def test_voice_diagnostic_controls_stay_unregistered(self):
+        source = Path(__file__).resolve().parents[1] / 'package' / 'MarbleCellularService.inc'
+        registrations = re.findall(r'sysctl_register_oid\s*\(\s*&sysctl__kern_(\w+)', source.read_text())
+        self.assertCountEqual(registrations, ['marble_cellular', 'marble_cellular_report'])
+
     def test_offline_build_is_unchanged(self):
         self.assertEqual(radio.boot_arguments(BASE, {}, None, None), BASE)
 

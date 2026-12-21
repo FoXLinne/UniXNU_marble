@@ -3,7 +3,15 @@
 // result fields of xigua/CommCenterTelephonyReference.inc without reading
 // device IDs, SMS center or caller numbers, or rewriting host indications.
 #include "MarbleTelephony.h"
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+#include "MarbleVoiceAttempt.h"
+#include "MarbleVoicePickup.h"
+#endif
 extern "C" {
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+extern volatile uint32_t native_xigua_dial[24];
+extern volatile uint32_t native_xigua_pickup[24];
+#endif
 extern volatile int32_t native_xigua_ims[36],native_xigua_service[28];
 extern volatile uint64_t marble_system_sleep[24],native_xigua_socket_cookie[2];
 void marble_voice_demand(uint64_t) __attribute__((weak_import));
@@ -94,9 +102,25 @@ static void mtPublishVoice(int count) {
     if (marble_voice_occupied) marble_voice_occupied(mtLineBusy(mtTable) || mtLineBusy(mtSecondary));
     if (!marble_voice_demand) return;
     if (count<0) count=native_xigua_voice[24];
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+    const auto system=mvSystemDemand(count);
+    if (system) {marble_voice_demand(system);return;}
+    // Reserve outgoing media for the confirmed native call or the separate
+    // diagnostic dial. Early dialing must not consume the native audio epoch.
+    const bool test=native_xigua_dial[6] && native_xigua_dial[2]<marble_call::Attempt::Ended;
+    XiguaVoiceCall selected={};
+    const bool active=count==1 && !mtLineBusy(mtSecondary) && xigua_voice_call_select(mtTable,&selected) && !selected.sub &&
+        ((selected.direction==1 && test) || (selected.direction==2 && selected.state==3 &&
+         __atomic_load_n(native_xigua_pickup+22,__ATOMIC_ACQUIRE)==selected.epoch));
+    marble_voice_demand(active?xigua_voice_pack(selected):0);
+#else
     marble_voice_demand(mvSystemDemand(count));
+#endif
 }
 #include "MarbleVoiceService.inc"
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+#include "MarbleIncomingService.inc"
+#endif
 static void mtClear(unsigned sub,unsigned i) {
     auto *v=mtStats(sub);
     auto *events=mtEventStats(sub);
@@ -114,6 +138,9 @@ static void mtClear(unsigned sub,unsigned i) {
 }
 static void mtFree(unsigned sub,unsigned i,unsigned now) {
     auto &c=mt[sub][i];
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+    if (!sub && i==2) {mtIncomingInvalid(now);mtTestLost(now);}
+#endif
     if (mtOwns(c,mtQueries[mtFirst[i]].service)) cbq_client_free(&bb_qmux,c.slot);
     const uint16_t txn=c.txn;
     c={};c.txn=txn;c.next=now+15000;
@@ -147,6 +174,10 @@ static void mtLinePoll(unsigned sub,unsigned now) {
             if (int32_t(now-c.deadline)>=0) {mtFree(sub,i,now);v[4]=v[4]+1;v[11+i]=ETIMEDOUT;}
             continue;
         }
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+        if (!sub && i==2 && c.bound && c.kind==MTCalls &&
+            (mtIncomingPoll(c,now) || mtTestPoll(c,now))) continue;
+#endif
         if (int32_t(now-c.next)<0) continue;
         if (c.txn==UINT16_MAX) { mtFree(sub,i,now);c.txn=0;continue; }
         if (!c.allocated) {
@@ -191,8 +222,17 @@ static bool mtLineReply(unsigned sub,const cbq_result &r,uint32_t node,uint32_t 
                 mtProgress(sub,p,n,count);
                 mvNoteBoard(sub,p,n,count);
                 mtEvents(events,table,unsigned(count),unsigned(rat),sub);
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+                if (!sub) {
+                    mtIncomingList(c,count,now,true);
+                    mtTestList(c,p,n,count,now);
+                }
+#endif
                 mtPublishVoice(sub?-1:count);
             } else {
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+                if (!sub) mtIncomingInvalid(now);
+#endif
                 mvNoteBoard(sub,nullptr,0,0);
                 mtPublishVoice(sub?-1:0);
                 v[6]=v[6]+1;
@@ -200,6 +240,9 @@ static bool mtLineReply(unsigned sub,const cbq_result &r,uint32_t node,uint32_t 
             }
             return true;
         }
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+        if (!sub && i==2 && c.bound && (mtIncomingResponse(c,p,n,now) || mtTestResponse(c,p,n,now))) return true;
+#endif
         if (!c.pending || p[0]!=2 || cbd_rd16(p+1)!=c.txn || int32_t(now-c.deadline)>=0) return true;
         const int rc=mtResponse(c.kind,!c.bound,c.txn,p,n);
         v[3]=v[3]+1;c.pending=false;
@@ -235,10 +278,16 @@ static bool mtLineReply(unsigned sub,const cbq_result &r,uint32_t node,uint32_t 
                     v[24]=count;v[25]=state;v[26]=rat;
                     mtProgress(sub,p,n,count);
                     mvNoteBoard(sub,p,n,count);
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+                    if (!sub) mtIncomingList(c,count,now,false);
+#endif
                     mtPublishVoice(sub?-1:count);
                 }
                 else if (v[13]==ENODATA && n==14) {v[39]=v[39]+1;++native_xigua_progress[sub][5];}
                 else {
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+                    if (!sub) mtIncomingInvalid(now);
+#endif
                     mvNoteBoard(sub,nullptr,0,0);
                     mtPublishVoice(sub?-1:0);v[6]=v[6]+1;
                 }
