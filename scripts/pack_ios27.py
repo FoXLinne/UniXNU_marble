@@ -103,6 +103,10 @@ def seed_metadata(seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument('--marble-camera-front', action='store_true',
+                        help='Include the verified front sensor in camera discovery')
+    parser.add_argument('--marble-camera-discovery', action='store_true',
+                        help='Add rear camera and torch discovery properties on a RAM desktop')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--kernel', type=Path, help='Fileset kernel or its debug-screen copy')
     parser.add_argument('--runtime', type=Path, required=True, help='24B119 addon and owner trust-cache build directory')
@@ -274,6 +278,25 @@ def main():
                 'closed-loop': struct.pack('<I', 1)}, [])
     product_node = next(node for node in tree[1] if node[0]['name'] == b'product\0')
     product_node[1].append(haptics)
+    if args.marble_camera_front and not args.marble_camera_discovery:
+        parser.error('Front camera requires camera discovery')
+    camera_modes = [v.split('=', 1)[1] for v in arguments.split() if v.startswith('marble-camera-id-probe=')]
+    if camera_modes or args.marble_camera_discovery or runtime.get('camera'):
+        if (not args.resident_usb or not args.ram_boot_limit or args.ram_boot_limit < 0
+                or getattr(args, 'sensor_only', False) or not getattr(args, 'ram_seed', True)):
+            parser.error('Camera experiments require a resident USB RAM desktop')
+        if camera_modes and (len(camera_modes) != 1 or camera_modes[0] not in {str(i) for i in range(14)}):
+            parser.error('Unknown or duplicate camera probe mode')
+        if bool(runtime.get('camera')) != (camera_modes == ['13']):
+            parser.error('Pair the camera agent with on-demand mode 13 only')
+        image = kernel.read_bytes()
+        if runtime.get('camera') and b'MarbleCameraClient' not in image:
+            parser.error('Missing on-demand camera client')
+        if args.marble_camera_discovery:
+            if not all(k in image for k in (b'MarbleTorchStep', b'MarbleCameraResource')):
+                parser.error('Camera discovery requires the route inventory and torch driver')
+            from marble_camera_capabilities import publish
+            publish(tree, apple, front=args.marble_camera_front)
     arm_io = next(node for node in tree[1] if node[0]['name'] == b'arm-io\0')
     arm_io[1].append(({'name': b'bluetooth\0', 'device_type': b'bluetooth\0',
                       'compatible': b'qcom,wcn6855-bt\0',
@@ -348,6 +371,8 @@ def main():
               'boot_argument_overrides': args.boot_arg,
               'kernel': str(kernel), 'kernel_sha256': digest(kernel), 'boot_args': arguments,
               'usb_owner': 'firmware-resident' if args.resident_usb else 'kernel',
+              'marble_camera_discovery': args.marble_camera_discovery,
+              'marble_camera_front': args.marble_camera_front,
               'enabled_cpu_affinities': affinities,
               'resident_usb_affinity': 0x100 if args.resident_usb else None,
               'hold_rootstage': args.hold_rootstage,

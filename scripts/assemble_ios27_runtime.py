@@ -93,7 +93,11 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--wifi-firmware', type=Path, required=True)
     parser.add_argument('--debug-agent', type=Path, help='Signed 24B119 USB kernel-log service')
+    parser.add_argument('--camera-kit', type=Path, help='Build the experimental camera agent with QcomCamera')
+    parser.add_argument('--camera-inventory', action='store_true', help='Run an AVFoundation device list query once')
     args = parser.parse_args()
+    if args.camera_inventory and not args.camera_kit:
+        parser.error('--camera-inventory requires --camera-kit')
     root, runtime, output = args.root.resolve(), args.runtime.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     report = json.loads((runtime / 'runtime.json').read_text())
@@ -161,6 +165,10 @@ def main():
         from ios27_cellular import add_service
         active_cache = signed_cache if args.debug_agent else cache
         cellular = add_service(files, output, active_cache)
+    camera = None
+    if args.camera_kit:
+        from ios27_camera import build_camera
+        camera = build_camera(files, output, args.camera_kit, inventory=args.camera_inventory)
     firmware = json.loads((DEVICE / 'profiles/wifi-wcn6855-hw21.json').read_text())
     prefix = 'firmware/ath11k/WCN6855/hw2.1'
     for item in firmware['files']:
@@ -175,6 +183,7 @@ def main():
     hashes = set()
     collect_hashes(report, hashes)
     collect_hashes(cellular, hashes)
+    collect_hashes(camera, hashes)
     gpu = json.loads((root / 'gpu/userspace.json').read_text())
     collect_hashes(gpu, hashes)
     hashes.update(bytes.fromhex(value) for value in debug_hashes)
@@ -192,6 +201,7 @@ def main():
                                  'overlays': overlays, 'runtime_report_sha256': digest(runtime / 'runtime.json'),
                                  'usb_debug_agent': debug_record,
                                  **({'cellular': cellular} if cellular else {}),
+                                 **({'camera': camera} if camera else {}),
                                  'device_result': 'pending'})
     record_stage('runtime_payload', 'assembled', report=str(output / 'report.json'), addon_sha256=digest(addon),
                  trust_cache_sha256=digest(owner))

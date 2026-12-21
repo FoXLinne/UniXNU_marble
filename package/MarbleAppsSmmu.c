@@ -17,7 +17,7 @@ static bool smr_overlaps(uint16_t id_a, uint16_t mask_a, uint16_t id_b, uint16_t
     return !((id_a ^ id_b) & 0x7fffu & ~(uint32_t)(mask_a | mask_b));
 }
 
-int marble_apps_smmu_pick(const struct marble_apps_smmu_io *io, const uint16_t *sids, const uint16_t *masks, unsigned count,
+int marble_apps_smmu_pick_owned(const struct marble_apps_smmu_io *io, unsigned owned, uint64_t prior_ttbr, const uint16_t *sids, const uint16_t *masks, unsigned count,
                           struct marble_apps_smmu_domain *d)
 {
     if (!io || !io->read || !io->write || !sids || !d || !count || count > MARBLE_APPS_SMMU_MAX_STREAMS) return -EINVAL;
@@ -57,10 +57,18 @@ int marble_apps_smmu_pick(const struct marble_apps_smmu_io *io, const uint16_t *
     if (found < count) {d->exhausted = 1; return -ENOSPC;}
     unsigned bank = banks;
     for (unsigned i = 1; i < banks; ++i) {
-        if (used[i]) continue;
+        if (used[i] || (owned && owned!=i)) continue;
         d->unused_banks++;
         const unsigned cb = (pages + i) * 4096;
-        if (rd(io, 0x1000 + i * 4) || rd(io, 0x1800 + i * 4) || (rd(io, cb) & 1) || (rd(io, cb + 0x58) & 0xc00001feu)) continue;
+        const uint32_t cbar=rd(io,0x1000+i*4),cba2r=rd(io,0x1800+i*4);
+        // Reset SCTLR carries non-enable bits. Only the M bit denotes an
+        // active bank. For reacquisition require our exact disabled state.
+        if ((!owned && (cbar || cba2r)) || (rd(io,cb)&(owned?~0u:1u)) ||
+            (rd(io,cb+0x58)&0xc00001feu)) continue;
+        if (owned) {
+            if (!prior_ttbr || cbar!=0x1f300 || cba2r!=1 ||
+                rd(io,cb+0x20)!=(uint32_t)prior_ttbr || rd(io,cb+0x24)!=(uint32_t)(prior_ttbr>>32)) continue;
+        }
         bank = i;
         break;
     }
@@ -82,6 +90,12 @@ int marble_apps_smmu_pick(const struct marble_apps_smmu_io *io, const uint16_t *
         d->masks[k] = masks ? masks[k] : 0;
     }
     return 0;
+}
+
+int marble_apps_smmu_pick(const struct marble_apps_smmu_io *io, const uint16_t *sids,
+                          const uint16_t *masks,unsigned count,struct marble_apps_smmu_domain *d)
+{
+    return marble_apps_smmu_pick_owned(io,0,0,sids,masks,count,d);
 }
 
 int marble_apps_smmu_route(const struct marble_apps_smmu_io *io, struct marble_apps_smmu_domain *d)

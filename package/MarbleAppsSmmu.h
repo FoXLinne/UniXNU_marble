@@ -27,6 +27,10 @@ struct marble_apps_smmu_domain {
     unsigned free_slots, unused_banks, exhausted;
 };
 
+// Reacquisition after a verified disable and ASID sync. Reject a changed
+// table root, a new owner, a faulting bank or overlapping stream routes.
+int marble_apps_smmu_pick_owned(const struct marble_apps_smmu_io *,unsigned owned,uint64_t prior_ttbr,
+                               const uint16_t *, const uint16_t *,unsigned,struct marble_apps_smmu_domain *);
 int marble_apps_smmu_pick(const struct marble_apps_smmu_io *, const uint16_t *sids, const uint16_t *masks, unsigned count,
                           struct marble_apps_smmu_domain *);
 int marble_apps_smmu_route(const struct marble_apps_smmu_io *, struct marble_apps_smmu_domain *);

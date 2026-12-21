@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#if defined(MARBLE_IOS27)
+#include "MarbleCamera.h"
+#endif
 #include <IOKit/IOLib.h>
 #include "MarbleWifi.h"
 extern "C" {
@@ -12,6 +15,9 @@ void native_marble_charging_start(void) {
     if (!marble_adsp_prepare()) return;
     marble_battery_probe();
     marble_adsp_start();
+#if defined(MARBLE_IOS27)
+    native_marble_camera_start();
+#endif
 }
 unsigned native_marble_charging_report(char *out,unsigned cap) {
     unsigned at=0;
