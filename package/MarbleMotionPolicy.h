@@ -54,6 +54,17 @@ struct Proximity {
 };
 struct RadioIdle {
     unsigned quiet=0;
+    uint64_t lastRx=0, lastTx=0;
+    void event(uint32_t bits) {
+        if (bits) quiet=0;
+    }
+    unsigned sample(bool configured, bool on, unsigned queued, uint64_t rx,
+                    uint64_t produced, uint64_t reclaimed, bool call) {
+        const bool busy=queued || produced!=reclaimed || rx!=lastRx || produced!=lastTx || call;
+        lastRx=rx;
+        lastTx=produced;
+        return delay(configured,on,busy);
+    }
     unsigned delay(bool configured,bool on,bool busy) {
         if (!configured || on || busy) quiet=0;
         else if (quiet<128) ++quiet;

@@ -85,5 +85,26 @@ int main(){
     assert(r.delay(true,false,true)==2);
     assert(r.delay(true,true,false)==2);
     assert(r.delay(false,false,false)==10);
+    auto quiet = [&] {
+        for (int i=0;i<127;++i) assert(r.sample(true,false,0,0,0,0,false)==2);
+        assert(r.sample(true,false,0,0,0,0,false)==8);
+        r.event(0);
+        assert(r.sample(true,false,0,0,0,0,false)==8);
+    };
+    quiet();
+    r.event(1);
+    quiet();
+    assert(r.sample(true,false,1,0,0,0,false)==2);
+    quiet();
+    assert(r.sample(true,false,0,0,0,0,true)==2);
+    quiet();
+    assert(r.sample(true,true,0,0,0,0,false)==2);
+    quiet();
+    assert(r.sample(true,false,0,1,0,0,false)==2);
+    for (int i=0;i<128;++i) assert(r.sample(true,false,0,1,2,1,false)==2);
+    for (int i=0;i<127;++i) assert(r.sample(true,false,0,1,2,2,false)==2);
+    assert(r.sample(true,false,0,1,2,2,false)==8);
+    assert(r.sample(true,false,0,1,3,3,false)==2);
+    assert(r.sample(false,false,0,1,3,3,false)==10);
     puts("PASS radio: guarded backoff, immediate return on activity, screen on and early boot");
 }
