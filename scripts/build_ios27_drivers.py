@@ -1181,6 +1181,19 @@ def compile_source(record, source, obj, extra_include=None, warn_error=True,
                 '-Wno-missing-field-initializers',
                 '-Wno-implicit-function-declaration',
                 '-Wno-error=deprecated-declarations']
+    if (source.name in ('MarbleCamera.cpp', 'MarbleWifi.cpp', 'MarbleTouch.cpp') and
+            os.environ.get('MARBLE_CAMERA_RECEIVER') == '1'):
+        require(os.environ.get('MARBLE_CAMERA_POWER_SURVEY') == '1' and os.environ.get('MARBLE_GC02M1_INIT'),
+                'Receiver diagnostics require the standby probe')
+        command.append('-DMARBLE_CAMERA_RECEIVER=1')
+        if source.name == 'MarbleCamera.cpp' and os.environ.get('MARBLE_PHY_LANES'):
+            command.append('-DMARBLE_CAMERA_RAW=1')
+            if os.environ.get('MARBLE_MODULE_MODES'):
+                command.append('-DMARBLE_CAMERA_MODULES=1')
+    if source.name == 'MarbleCamera.cpp' and os.environ.get('MARBLE_CAMERA_POWER_SURVEY') == '1':
+        command.append('-DMARBLE_CAMERA_POWER_SURVEY=1')
+        if os.environ.get('MARBLE_GC02M1_INIT'):
+            command.append('-DMARBLE_GC02M1_STANDBY=1')
     if warn_error:
         command.append('-Werror')
     for inc in extra_include or []:
@@ -1456,6 +1469,7 @@ BOOT_SOURCES = [
     'RuntimeUsb.cpp', 'MarbleUsb.cpp',
     'KeyStoreEvents.cpp', 'MarbleBattery.cpp', 'MarbleBatteryProbe.cpp',
     'MarbleCharging.cpp', 'MarbleAdsp.cpp', 'MarbleAudio.cpp',
+    'MarbleCamera.cpp',
     'MarbleHaptics.cpp', 'MarbleHapticsRuntime.cpp',
     'MarbleRuntime18.cpp',
     'MarbleQrtr.c', 'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomQrtr.c',
@@ -2041,6 +2055,33 @@ def build_family(family, tree, kernelcache, out_root, collection=None,
 
     # 2. Resolve and compile the complete source list.
     generated = out / 'generated'
+    if family == 'marble-boot' and os.environ.get('MARBLE_CAMERA_POWER_SURVEY') == '1':
+        require(os.environ.get('MARBLE_CELLULAR') == '1',
+                'Camera diagnostics need the shared MarbleAppsSmmu boot objects')
+        generated.mkdir(parents=True, exist_ok=True)
+        if os.environ.get('MARBLE_MODULE_MODES'):
+            require(os.environ.get('MARBLE_PHY_LANES') and os.environ.get('MARBLE_CAMERA_KO'),
+                    'Module profiles require the PHY table and camera.ko')
+        macro_init = os.environ.get('MARBLE_GC02M1_INIT')
+        if macro_init:
+            table = Path(macro_init).read_bytes()
+            require(len(table) == 402 and hashlib.sha256(table).hexdigest() ==
+                    '4a8a663f381962a1a395d083385cd65551aa180ac9170e18c6d3fca113bdb35c',
+                    'Unexpected GC02M1 table from marble_camera_modes.py')
+            (generated/'MarbleGC02M1Init.inc').write_text(
+                'static const uint8_t macroInit[]={' + ','.join(map(str, table)) + '};\n')
+        if os.environ.get('MARBLE_PHY_LANES'):
+            lanes = Path(os.environ['MARBLE_PHY_LANES']).read_bytes()
+            require(len(lanes) == 364 and hashlib.sha256(lanes).hexdigest() ==
+                    '200b336ea33d9391ba4c274d2bf2f0b18f4d16200e0822ffd642cc1df804ad53',
+                    'Unexpected Marble CSIPHY1 two-phase table')
+            (generated/'MarblePhyLane.inc').write_text(
+                'static const uint8_t macroPhy[]={' + ','.join(map(str, lanes)) + '};\n')
+            if os.environ.get('MARBLE_MODULE_MODES'):
+                from marble_camera_modules import generate
+                (generated/'MarbleModuleData.inc').write_text(generate(
+                    Path(os.environ['MARBLE_MODULE_MODES']).read_bytes(),
+                    Path(os.environ['MARBLE_CAMERA_KO']).read_bytes()))
     generated_sources = []
     audio_slots = None
     cellular = family == 'marble-boot' and os.environ.get('MARBLE_CELLULAR') == '1'

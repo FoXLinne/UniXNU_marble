@@ -10,6 +10,9 @@
 #include <kern/clock.h>
 #include "MarbleMicrosecondDelay.h"
 #include "MarbleInputLatency.h"
+#if MARBLE_CAMERA_RECEIVER
+#include "MarbleTcs0.h"
+#endif
 extern "C" {
 #include "GeniSpi.h"
 #include "SmmuBypass.h"
@@ -220,6 +223,10 @@ struct TouchPower {
         IOLog("MarbleTouch: RPMh ldoc2=%x ldoc9=%x config=%x\n", iovdd, avdd,
             read32(reinterpret_cast<void *>(controller.address), 0xc));
         if (!iovdd || !avdd) return GENI_ERR_IO;
+#if MARBLE_CAMERA_RECEIVER
+        MarbleTcs0 lease;
+        if(!lease.acquired)return GENI_ERR_IO;
+#endif
         int result = enable(iovdd, 1800);
         if (result) return result;
         IOSleep(3);
