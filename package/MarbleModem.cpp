@@ -72,6 +72,15 @@ volatile uint32_t native_xigua_fwopen[20],native_xigua_fwextra[3];
 volatile uint32_t native_xigua_voice_events[12],native_xigua_voice_events2[12];
 volatile int32_t native_xigua_voice2[40];
 volatile uint32_t native_xigua_abp[24];
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+volatile uint32_t native_xigua_dial[24];
+volatile uint32_t native_xigua_pickup[24];
+volatile uint32_t native_xigua_repeat[8];
+bool marble_voice_available(void) __attribute__((weak_import));
+bool marble_voice_pickup_active(uint32_t epoch) {
+    return epoch && __atomic_load_n(native_xigua_pickup+22,__ATOMIC_ACQUIRE)==epoch;
+}
+#endif
 // Step, status, file bytes, digest matched, loads, span, metadata bytes.
 volatile int32_t native_ipa_stage_stats[7];
 volatile int32_t native_radio_status[4][8];
@@ -1941,6 +1950,11 @@ bool bootModem() {
     native_xigua_sim_slots[0]=ipaStage>=66;
     native_xigua_wds[0]=ipaStage>=25 && native_radio_online[0];
     native_xigua_link[0]=ipaStage>=26 && native_xigua_wds[0];
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+    native_xigua_dial[0]=ipaStage>=54 && native_xigua_link[0];
+    native_xigua_pickup[0]=ipaStage>=60 && native_xigua_link[0];
+    native_xigua_repeat[0]=ipaStage>=62 && native_xigua_pickup[0];
+#endif
     if (ipaStage>=29 && native_xigua_link[0]) startMarbleCell();
     native_xigua_recheck[0]=ipaStage>=27 && native_xigua_link[0];
     native_xigua_packets[0]=ipaStage>=30 && native_xigua_link[0];

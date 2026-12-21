@@ -30,6 +30,12 @@ python3 scripts/test_ios27_cellular.py
 
 第一组使用合成 QMI 数据，覆盖空卡启动、单卡原位回插、单卡换槽、单双卡转换、双卡互换、PIN、过期回复、IMS 回收和回铃切换。第二组检查启动参数、运行包与内核配对、设备树和错误清单拒绝。两组均不连接 USB，也不需要 SIM、IPSW 或语音参数。
 
+### 离线语音诊断
+
+`sh scripts/test_hotplug.sh` 还会运行 `test_marble_voice_attempt.cpp`，用合成的 VOICE 消息检查呼出、接听、挂断、超时、代次变化与通话 ID 复用。测试只在内存中构造消息，无需基带或 SIM。
+
+板级诊断代码沿用 marble iOS 18 的单次事务状态机。常规构建不定义 `MARBLE_VOICE_DIAGNOSTICS`。在主机编译检查中，可对 `MarbleModem.cpp`、`MarbleAudio.cpp` 和暂存后的 `coachz_baseband.cpp` 同时添加 `-DMARBLE_VOICE_DIAGNOSTICS=1` 核对接口。即使编入诊断代码，iOS 27 也不会注册诊断拨号和接听接口，系统电话仍由 CommCenter 控制。
+
 ## 构建可选版本
 
 1. 沿用上游 24B119 工作区与 Xcode 工具链。保留原有固件摘要检查。另需本机 vendor EROFS 镜像、`dump.erofs` 和 [AudioReach graphservices](https://github.com/AudioReach/audioreach-graphservices/tree/49cabef6adee2939530591220537d563519866dc)。`VENDOR_IMAGE` 指向镜像，`GRAPHSERVICES` 指向该提交的源码目录。使用空的输出目录，提取工具拒绝覆盖已有包。

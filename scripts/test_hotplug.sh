@@ -12,7 +12,7 @@ from pathlib import Path
 from marble_xigua import prepare_bridge
 prepare_bridge(*map(Path,sys.argv[1:]))
 PY
-for name in reinsert bearer_recovery carrier_bridge sim_slots nas_bridge early_media ims_bearer; do
+for name in reinsert bearer_recovery carrier_bridge sim_slots nas_bridge early_media ims_bearer voice_attempt; do
   "${CXX:-clang++}" -std=c++17 -fsanitize=address,undefined -fno-omit-frame-pointer \
     -Ipackage -I"$tmp" -I"$tmp/marble-xigua" -I"$q/baseband" -I"$q/ipa" \
     "scripts/test_marble_$name.cpp" -o "$tmp/$name"

@@ -71,6 +71,9 @@ volatile uint32_t native_xigua_input_ports[24],native_xigua_input_front[10];
 bool marble_input_publish(void);
 int marble_input_read(void *,int16_t *,unsigned,unsigned *);
 void marble_input_close(void *);
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+bool marble_voice_pickup_active(uint32_t) __attribute__((weak_import));
+#endif
 volatile int32_t native_xigua_endpoints[16];
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 int armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
@@ -769,6 +772,18 @@ extern "C" void marble_voice_occupied(bool occupied) {
     }
     IOLockUnlock(lock);
 }
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+extern "C" bool marble_voice_available(void) {
+    if (!lock || !__atomic_load_n(native_xigua_handset,__ATOMIC_ACQUIRE)) return false;
+    IOLockLock(lock);
+    const auto *d=native_xigua_duplex;
+    const bool ready=!handsetBusy && !__atomic_load_n(&vgDemand,__ATOMIC_ACQUIRE) &&
+        up && !stopping && graphsReady && memoryHandle && d[0] &&
+        (!d[1] || (d[28] && d[23] && d[24] && d[26] && d[27] && d[34]));
+    IOLockUnlock(lock);
+    return ready;
+}
+#endif
 extern "C" void marble_voice_demand(uint64_t value) {
     if (!lock || !__atomic_load_n(native_xigua_handset,__ATOMIC_ACQUIRE)) return;
     IOLockLock(lock);

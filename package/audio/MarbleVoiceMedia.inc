@@ -107,7 +107,14 @@ struct HandsetContext : MicControl {
                marble_voice_native_active(xigua_voice_pack(selected));
     }
     bool duplex() const {
+#if defined(MARBLE_VOICE_DIAGNOSTICS) && MARBLE_VOICE_DIAGNOSTICS
+        if (early) return false;
+        if (system()) return true;
+        return selected.direction==2 && selected.state==3 && !selected.sub &&
+               marble_voice_pickup_active && marble_voice_pickup_active(selected.epoch);
+#else
         return !early && system();
+#endif
     }
     bool current() const {
         const auto c=xigua_voice_unpack(__atomic_load_n(&vgDemand,__ATOMIC_ACQUIRE));
