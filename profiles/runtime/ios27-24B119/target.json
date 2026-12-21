@@ -3,11 +3,11 @@
   "build": "24B119",
   "product": "iPhone12,1",
   "device_class": "n104ap",
-  "advertised_ui_identity": "D37",
+  "advertised_ui_identity": "D83",
   "wallpaper": {
-    "product": "iPhone15,4",
+    "product": "iPhone16,1",
     "compatible_device_fallback": "iPhone15,2",
-    "target_type": "D37",
+    "target_type": "D83",
     "event_timing_source_product": "N104",
     "notes": "Identity keys mirror profiles/ios-18.7.11-22H384.toml [ui_identity] (D37 iPhone 15 identity). 24B119 EventTimingProfiles ships N104.*.plist only; N841 files from 22H384 do not exist."
   },

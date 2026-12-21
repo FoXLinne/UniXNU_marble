@@ -119,17 +119,18 @@
 "systemos_image_sha256" = "fa3596065f16e955a96b2671718ced0992e4957e6d1ec28fc87465bf573ec42f"
 
 ["ui_identity"]
-"product" = "iPhone15,4"
-"name" = "iPhone 15"
-"target_type" = "D37"
-"hardware_model" = "D37AP"
+"product" = "iPhone16,1"
+"name" = "iPhone 15 Pro"
+"target_type" = "D83"
+"hardware_model" = "D83AP"
 "artwork_device_subtype" = 2556
 "compatible_device_fallback" = "iPhone15,2"
-"generation" = 1504
+"generation" = 1601
 "large_format_phone" = false
 "island_notch_location" = 144
 "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
 "oled_display" = true
 "udid_version" = 2
 "device_tree" = "cache/device-identity/d37/DeviceTree.d37ap.raw.im4p"
+"device_tree_product" = "iPhone15,4"
 "device_tree_sha256" = "6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac"

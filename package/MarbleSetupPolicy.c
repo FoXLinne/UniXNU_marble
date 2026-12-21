@@ -104,7 +104,7 @@ static int refreshDisplayCache(proc_t process, user_addr_t scratch, int force)
 
 static int migrateNativeDisplay(proc_t process, user_addr_t scratch)
 {
-    const char *marker = "/private/var/db/marble-display-d37-1179x2556-v2";
+    const char *marker = "/private/var/db/marble-display-d83-1179x2556-v1";
     int error = exists(marker);
     if (!error) return 0;
     if (error != ENOENT) return error;
