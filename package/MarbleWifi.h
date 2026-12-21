@@ -11,6 +11,7 @@ void marble_wifi_start(void);
 void marble_wifi_wake(void);
 void marble_wifi_command_wake(void);
 void marble_wifi_net_start(const uint8_t mac[6]);
+void marble_wifi_net_display_wake(void);
 unsigned marble_wifi_report(char *, unsigned);
 // stage, errno, rail mask, TCS status, GDSC, halted branches, PHY, LTSSM,
 // link, vendor/device, subsystem, BAR0, BAR bytes, SoC version, subversion,

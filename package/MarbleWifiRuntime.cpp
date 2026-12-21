@@ -251,7 +251,10 @@ extern "C" void marble_wifi_runtime(volatile uint32_t *bar,size_t bytes,volatile
         // telemetry cadence; display wake publishes link state immediately.
         const bool displayOn=__atomic_load_n(&displayOnState,__ATOMIC_ACQUIRE)!=0;
         const unsigned idleMs=worker.state==NW_STA_UP && displayOn ? 1000 : 5000;
-        if(__atomic_exchange_n(&displayRefresh,0u,__ATOMIC_ACQ_REL)) {nextReport=0;nextRegistryReport=0;}
+        if(__atomic_exchange_n(&displayRefresh,0u,__ATOMIC_ACQ_REL)) {
+            nextReport=0; nextRegistryReport=0;
+            if (displayOn && networkStarted) marble_wifi_net_display_wake();
+        }
         if (nowMs()>=nextReport) {
             nw_wifi_link_info link{}; nw_wifi_link_info_get(&link);
             static_assert(sizeof(link)==40,"wireless link telemetry");

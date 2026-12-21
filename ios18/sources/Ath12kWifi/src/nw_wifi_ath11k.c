@@ -38,7 +38,7 @@ void nw_wifi_hw_ready(struct ieee80211_hw *hw) {
   if (hw->queues>=4) caps|=1u<<17;
   if (ieee80211_hw_check(hw,SUPPORTS_PS)) caps|=1u<<6;
   for (unsigned i=0;i<hw->wiphy->n_cipher_suites;i++)
-    if (hw->wiphy->cipher_suites[i]==WLAN_CIPHER_SUITE_CCMP) caps|=(1u<<3)|(1u<<14);
+    if (hw->wiphy->cipher_suites[i]==WLAN_CIPHER_SUITE_CCMP) caps|=(1u<<2)|(1u<<3)|(1u<<14);
   for (unsigned band=0;band<NUM_NL80211_BANDS;band++) {
     const struct ieee80211_supported_band *b=hw->wiphy->bands[band];
     if (!b) continue;

@@ -179,7 +179,7 @@ const char *native_marble_ui_environment(vnode_t executable)
     // Use WiFiKit's CoreWiFi monitor for the primary Settings list. It
     // updates the display name and power state together on the main actor.
     if (!strcmp(path, "/Applications/Preferences.app/Preferences"))
-        return "FEATUREFLAGS_ENABLED=WiFiKit/WiFiUIStatus";
+        return "FEATUREFLAGS_DISABLED=WiFiKit/WiFiUIStatus";
     if (launch_services_executable(path))
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleSystemContent.dylib";
     if (!strcmp(path, "/usr/libexec/audiomxd"))

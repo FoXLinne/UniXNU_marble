@@ -22,6 +22,7 @@
 #include <sys/sockio.h>
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <net/if_dl.h>
 #include <net/if_media.h>
 #include <net/if_ether.h>
 #include <net/kpi_interface.h>
@@ -219,7 +220,21 @@ void post_event(uint32_t code, const void *payload, size_t length) {
   msg.dv[0].data_length = sizeof name; msg.dv[0].data_ptr = name;
   msg.dv[1].data_length = static_cast<uint32_t>(length); msg.dv[1].data_ptr = const_cast<void *>(payload);
   const int error = sheng_kev_post(&msg);
-  if (code != kEvScanDone || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
+  if ((code != kEvScanDone && code != kEvScanCacheUpdated && code != kEvRssiChanged) || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
+}
+void post_rssi_changed(int signal_dbm) {
+  if (signal_dbm < -127 || signal_dbm >= 0) return;
+  lqm_event27 ev{};
+  ev.has_rssi = 1;
+  ev.rssi = signal_dbm;
+  ev.has_per_core_rssi = 1;
+  ev.core0_rssi = static_cast<int8_t>(signal_dbm);
+  ev.core1_rssi = static_cast<int8_t>(signal_dbm);
+  ev.has_noise = 1;
+  ev.noise = -95;
+  ev.has_snr = 1;
+  ev.snr = signal_dbm > -95 ? static_cast<int16_t>(signal_dbm + 95) : 0;
+  post_event(kEvRssiChanged, &ev, sizeof ev);
 }
 // link state for the network configuration: the interface's flags and the stack's own link events
 void post_link(bool up) {
@@ -346,6 +361,7 @@ void on_connect_done(int result) {
     nw_wifi_status st; nw_wifi_status_get(&st);
     link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = st.signal_dbm; ev.noise = static_cast<uint16_t>(-95); ev.snr = st.signal_dbm > -95 ? st.signal_dbm + 95 : 0;
     post_event(kEvLinkChanged, &ev, sizeof ev);
+    post_rssi_changed(st.signal_dbm);
   }
 }
 void on_link_lost(int reason) {
@@ -355,9 +371,7 @@ void on_link_lost(int reason) {
 }
 void on_link_update(const nw_wifi_status *status) {
   if (!gPower || gLinkSuppressed || status->state != NW_STA_UP || status->signal_dbm >= 0) return;
-  link_event event{}; event.rssi = status->signal_dbm;
-  event.noise = static_cast<uint16_t>(-95); event.snr = status->signal_dbm > -95 ? status->signal_dbm + 95 : 0;
-  post_event(kEvLinkChanged, &event, sizeof event);
+  post_rssi_changed(status->signal_dbm);
 }
 // What the address configuration exchanges, as it crosses the interface: DHCP messages (type, transaction, offered address) and ARP, the first
 // ones of each direction, and per-kind counts for the traffic line.
@@ -596,7 +610,7 @@ int get_channels_info(apple80211req &rq) {
 int apple80211(bool set, apple80211req &rq) {
   const int type = rq.req_type;
   if (!set && type == kRssiBounds) {
-    const int32_t bounds[4] = {1, -95, -20, -80};
+    const int32_t bounds[4] = {1, -100, 0, -85};
     return copy_out(rq, bounds, sizeof(bounds));
   }
   if (!set && type == kChannelsInfo) return get_channels_info(rq);
@@ -775,7 +789,13 @@ int apple80211(bool set, apple80211req &rq) {
     memcpy(out.raw, &caps, sizeof caps);
     return answer_bytes(rq, out.raw, rq.req_len);
   }
-  case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == NW_STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);
+  case kPhyMode: {
+    nw_wifi_link_info li{};
+    nw_wifi_link_info_get(&li);
+    w[0] = 1;
+    w[1] = li.supported_modes ? li.supported_modes : 0xffu;
+    w[2] = st.state == NW_STA_UP ? (li.active_mode ? li.active_mode : (st.freq_mhz >= 4900 ? 0x80u : 0x10u)) : 0u;
+    return copy_out(rq, w, 12); }
   case kSsid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);
   case kBssid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.bssid, 6);
   case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);
@@ -867,7 +887,18 @@ errno_t if_ioctl(ifnet_t ifp, unsigned long cmd, void *data) {
     m->ifm_active = IFM_IEEE80211 | IFM_AUTO; m->ifm_count = 1;
     return 0;
   }
-  case SIOCSIFFLAGS: case SIOCSIFMTU: case SIOCADDMULTI: case SIOCDELMULTI: case SIOCSIFADDR: case SIOCSIFMEDIA: return 0;
+  case SIOCGIFDEVMTU: {
+    struct ifreq *request = static_cast<struct ifreq *>(data);
+    request->ifr_devmtu.ifdm_current = ifnet_mtu(ifp);
+    request->ifr_devmtu.ifdm_min = IF_MINMTU;
+    request->ifr_devmtu.ifdm_max = ETHERMTU;
+    return 0;
+  }
+  case SIOCSIFMTU: {
+    const int mtu = static_cast<struct ifreq *>(data)->ifr_mtu;
+    return mtu < IF_MINMTU || mtu > ETHERMTU ? EINVAL : ifnet_set_mtu(ifp, mtu);
+  }
+  case SIOCSIFFLAGS: case SIOCADDMULTI: case SIOCDELMULTI: case SIOCSIFADDR: case SIOCSIFMEDIA: return 0;
   default: { static unsigned said; if (said++ < 16) log(6, "wifi-net: interface request %lx not handled", cmd); return EOPNOTSUPP; }
   }
 }
@@ -971,7 +1002,10 @@ extern "C" void marble_wifi_net_start(const uint8_t mac[6]) {
   if (e || !ifp) { log(3, "wifi-net: ifnet allocation failed: %d", e); return; }
   ifnet_set_mtu(ifp, 1500); ifnet_set_flags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST, 0xffff); ifnet_set_baudrate(ifp, 54000000ULL);
   ifnet_set_hdrlen(ifp, 14); ifnet_set_addrlen(ifp, 6); ifnet_set_eflags(ifp, IFEF_ENQUEUE_MULTI, IFEF_ENQUEUE_MULTI);
-  e = ifnet_attach(ifp, nullptr);
+  struct sockaddr_dl address; memset(&address, 0, sizeof address);
+  address.sdl_len = sizeof address; address.sdl_family = AF_LINK; address.sdl_type = IFT_ETHER; address.sdl_alen = 6;
+  memcpy(LLADDR(&address), mac, 6);
+  e = ifnet_attach(ifp, &address);
   if (e) { log(3, "wifi-net: ifnet attach failed: %d", e); ifnet_release(ifp); return; }
   ifnet_set_lladdr(ifp, mac, 6);
   // A driver of its own interface attaches the packet filter itself: the DHCP client sends through it while the interface has no address.
@@ -983,4 +1017,11 @@ extern "C" void marble_wifi_net_start(const uint8_t mac[6]) {
   publish_registry("en0");
   log(6, "wifi-net: en0 is up, hardware address %02x:%02x:%02x:%02x:%02x:%02x, capabilities 0x%x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
       ifnet_capabilities_enabled(ifp));
+}
+
+extern "C" void marble_wifi_net_display_wake(void) {
+  if (!gIf || !gPower || gLinkSuppressed) return;
+  nw_wifi_status st; nw_wifi_status_get(&st);
+  if (st.state == NW_STA_UP && st.signal_dbm < 0 && st.signal_dbm >= -127)
+    post_rssi_changed(st.signal_dbm);
 }
