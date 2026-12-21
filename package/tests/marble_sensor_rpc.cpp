@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "../MarbleSensorRpc.h"
 #include <initializer_list>
-#include "../xigua/XiguaFastrpcQueue.h"
+#include "xigua/XiguaFastrpcQueue.h"
 #include <cassert>
 #include <cstdio>
 using namespace MarbleSensorRpc;

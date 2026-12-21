@@ -57,3 +57,39 @@ for name in marble_motion26 marble_torch; do
     "package/tests/$name.cpp" -o "$OUT/$name" && "$OUT/$name"
 done
 ```
+
+## Sensor checks and Control Center
+
+With the control added through the normal Control Center editor, the
+system34 integrated build reported a native glyph, 50 and 100 mA steps
+and a clean off state. SpringBoard reports only capability bits in
+`marble_flashlight_stats[21]`. The fallback supplies an SF Symbol only
+when the matching module has no image. It never changes the user's layout.
+
+The host checks below work without a phone. The FastRPC fixtures use
+the two headers staged under `$GENERATED/xigua` by the existing cellular
+build. Their digests are listed in `package/xigua/UPSTREAM.json`.
+Use local split SLPI firmware and the matching vendor configuration
+directory for the optional stock-input checks.
+
+```sh
+python3 scripts/tests/check_marble_sensor_usb.py
+python3 scripts/tests/check_marble_slpi_firmware.py "$SLPI_STOCK"
+python3 scripts/prepare_marble_sensor_registry.py "$VENDOR_CONFIG" "$OUT/vendor.bin"
+for n in sensor_hid sensor_listener sensor_rpc sensor_registry sensor_files sensor_service motion26 torch thermal_probe thermal_pairs thermal_policy; do
+    xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -I "$GENERATED" "package/tests/marble_$n.cpp" -o "$OUT/$n" || exit 1
+    case "$n" in
+        sensor_registry) "$OUT/$n" "$OUT/vendor.bin" "$VENDOR_CONFIG" ;;
+        sensor_files|sensor_service) "$OUT/$n" "$OUT/vendor.bin" ;;
+        *) "$OUT/$n" ;;
+    esac || exit 1
+done
+```
+
+`package/ios27-runtime/userspace/MarbleMotionCheck.m` is a standalone
+CoreMotion diagnostic. It needs ten fresh, finite samples from each of
+the accelerometer and gyroscope to pass. It is not installed at boot.
+The host compiled this diagnostic for arm64e. A device pass requires
+running it separately. The [thermal notes](MARBLE-THERMAL-24B119.md)
+describe the two TSENS controllers and the opt-in CPU ceilings.

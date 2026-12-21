@@ -53,6 +53,74 @@ static bool torchAvailable(id c,SEL s) {(void)c;(void)s;return torchActual()<=4;
 // initialized, and the controller's normal observer table remains in use.
 static void torchBackendInit(id c,SEL s) {(void)c;(void)s;}
 static bool torchDynamic(id c,SEL s) {(void)c;(void)s;return false;}
+// 24B119. The SpringBoard process only reports booleans about this module.
+// No layout, unrelated module names, screen pixels or user preferences.
+static unsigned torchCCFlags;
+static IMP torchCCOriginal;
+static void torchCCReport(unsigned bits) {
+    unsigned before=torchCCFlags;
+    torchCCFlags|=bits;
+    if (before!=torchCCFlags) motionAck(7,torchCCFlags);
+}
+static void torchCCGlyph(id vc,const char *get,const char *set,NSString *symbol,unsigned shift) {
+    SEL setter=sel_registerName(set);
+    if (!signature(class_getInstanceMethod(object_getClass(vc),sel_registerName(get)),'@',0,"") ||
+        !signature(class_getInstanceMethod(object_getClass(vc),setter),'v',1,"@")) return;
+    if (motionObject(vc,get)) {torchCCReport(1u<<shift);return;}
+    Class image=objc_lookUpClass("UIImage");
+    SEL lookup=sel_registerName("systemImageNamed:");
+    if (!signature(class_getClassMethod(image,lookup),'@',1,"@")) return;
+    id glyph=((id(*)(id,SEL,id))objc_msgSend)((id)image,lookup,symbol);
+    if (!glyph) return;
+    ((void(*)(id,SEL,id))objc_msgSend)(vc,setter,glyph);
+    if (motionObject(vc,get)) torchCCReport(2u<<shift);
+}
+static void torchCCAppear(id vc,SEL sel,bool animated) {
+    ((void(*)(id,SEL,bool))torchCCOriginal)(vc,sel,animated);
+    if (![NSThread isMainThread]) return;
+    @try {
+        torchCCReport(1u<<7);
+        torchCCGlyph(vc,"glyphImage","setGlyphImage:",@"flashlight.off.fill",8);
+        torchCCGlyph(vc,"selectedGlyphImage","setSelectedGlyphImage:",@"flashlight.on.fill",10);
+        if (motionObject(vc,"buttonView")) torchCCReport(1u<<12);
+    } @catch (NSException *exception) {(void)exception;torchCCReport(1u<<15);}
+}
+static void torchCCInspect(void) {
+    static unsigned checks;
+    if (checks>=90 || ![NSThread isMainThread]) return;
+    @try {
+        unsigned tick=checks++;
+        if (tick==0 || tick==5 || tick==15 || tick==45 || tick==89) {
+            NSString *identifier=@"com.apple.control-center.FlashlightModule";
+            id repo=motionObject((id)objc_lookUpClass("CCSModuleRepository"),"sharedInstance");
+            if (repo) torchCCReport(1);
+            id allowed=motionObject(repo,"loadableModuleIdentifiers");
+            if ([allowed isKindOfClass:[NSSet class]] || [allowed isKindOfClass:[NSArray class]]) {
+                torchCCReport(2);
+                if ([allowed containsObject:identifier]) torchCCReport(4);
+            }
+            void *lib=dlopen("/usr/lib/libMobileGestalt.dylib",RTLD_NOW|RTLD_LOCAL);
+            CFTypeRef (*copy)(CFStringRef)=lib?(CFTypeRef(*)(CFStringRef))dlsym(lib,"MGCopyAnswer"):NULL;
+            if (copy) {
+                CFTypeRef v=copy(CFSTR("camera-flash"));
+                if (v) {
+                    torchCCReport(8);
+                    if (CFEqual(v,kCFBooleanTrue)) torchCCReport(16);
+                    CFRelease(v);
+                }
+            }
+            if (lib) dlclose(lib);
+        }
+        Class cls=objc_lookUpClass("CCUIFlashlightModuleViewController");
+        if (!cls || torchCCOriginal) return;
+        torchCCReport(32);
+        SEL sel=sel_registerName("viewWillAppear:");
+        Method m=class_getInstanceMethod(cls,sel);
+        if (m==class_getInstanceMethod(class_getSuperclass(cls),sel) || !signature(m,'v',1,"B")) return;
+        torchCCOriginal=method_setImplementation(m,(IMP)torchCCAppear);
+        torchCCReport(64);
+    } @catch (NSException *exception) {(void)exception;torchCCReport(1u<<15);}
+}
 static void torchReconcile(void) {
     if (!motionSB || !motionService) return;
     Class cls=objc_lookUpClass("SBUIFlashlightController");
@@ -88,6 +156,7 @@ static void torchReconcile(void) {
         id c=motionObject((id)cls,"sharedInstance");
         if (c) ((void(*)(id,SEL,bool))objc_msgSend)(c,sel_registerName("_postAvailabilityChangeNotification:"),true);
     }
+    torchCCInspect();
     if (!torchGet(nil,NULL)) return;
     id controller=motionObject((id)cls,"sharedInstance");
     @synchronized([NSProcessInfo class]) {

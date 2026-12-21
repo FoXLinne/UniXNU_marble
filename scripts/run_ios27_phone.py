@@ -341,6 +341,10 @@ try:
                                       ('_native_slpi_stats', '16i'), ('_native_ssc_samples', '28i'),
                                       ('_native_battery_stats', '16i'), ('_native_charger_stats', '16i'),
                                       ('_marble_camera_stats', '32I'), ('_marble_flashlight_stats', '32I'),
+                                      ('_marble_thermal_info', '6I'), ('_marble_thermal_group_mc', '7i'),
+                                      ('_marble_thermal_cpu', '9I'), ('_marble_thermal_pairs', '48I'),
+                                      ('_marble_epss_observer', '24I'), ('_marble_dvfs_recheck', '8Q'),
+                                      ('_marble_prime_activity', '18Q'),
                                       ('_native_als_probe', '72I')):
                         if name not in kernel_symbols:
                             continue

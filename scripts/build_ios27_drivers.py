@@ -1468,7 +1468,7 @@ def find_source(name, tree):
 
 
 BOOT_SOURCES = [
-    'MarbleBootWatchdog.cpp', 'MarblePmgr.cpp', 'MarbleRtc.cpp', 'MarbleCpu.cpp', 'MarbleCpuPowerProfile.c',
+    'MarbleBootWatchdog.cpp', 'MarblePmgr.cpp', 'MarbleRtc.cpp', 'MarbleCpu.cpp', 'MarbleThermalProbe.cpp', 'MarbleCpuPowerProfile.c',
     'MarbleSystemOS.c', 'MarbleMetal.c', 'MarbleUiPolicy.c', 'MarbleSetupPolicy.c',
     'MarbleAppPublication.c', 'RootWatchdogPolicy.c', 'MarbleDisplay.cpp', 'MarbleSurfaceClock.c',
     'MarbleScanout.cpp', 'MarbleNativePanel.cpp', 'MarblePanel.cpp',

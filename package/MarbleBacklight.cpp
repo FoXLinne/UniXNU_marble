@@ -254,6 +254,12 @@ public:
         if (auto *ack=OSDynamicCast(OSNumber,properties->getObject("MarbleMotionAck26"))) {
             const unsigned v=ack->unsigned32BitValue(),idx=v>>24;
             if (idx<7) marble_motion_panel[5+idx]=v&0xffffff;
+            if (idx==7) {
+                char process[32]={};
+                proc_selfname(process,sizeof(process));
+                if (strcmp(process,"SpringBoard")) return kIOReturnNotPermitted;
+                marble_flashlight_stats[21]=v&0xffffff;
+            }
             return kIOReturnSuccess;
         }
 #endif
