@@ -56,9 +56,9 @@ static inline bool marble_trial_allowed(const volatile int32_t d[8],const volati
         (sim[4]==1 && sim[8]==1 && sim[9]==2 && sim[10]==7) :
         (u[4]==1 && !u[5] && u[7]>=0 && u[7]<u[6] &&
          sim[3]==1 && sim[6]==2 && sim[7]==7);
-    return d[1]>0 && !d[2] && (d[3]==1 || d[3]==3) && (d[4]==-1 || d[4]==0) &&
+    return d[1]>0 && !d[2] && (d[3]==1 || d[3]==3 || d[3]==5) && (d[4]==-1 || d[4]==0) &&
         (d[5]==-1 || d[5]==0) && u[1]>0 && !u[2] && ready &&
-        ctrl[1] && ctrl[2]==3 && ctrl[4] && ctrl[5]==(unsigned)d[3] &&
+        ctrl[1] && (ctrl[2]==3 || (ctrl[2]==0 && d[3]==5)) && ctrl[4] && ctrl[5]==(unsigned)d[3] &&
         (ctrl[7]==0 || ctrl[7]==7) && ctrl[10] && !ctrl[11] && !ctrl[18] &&
         fs[0]==15 && (fs[1]&3)==3 && fs[2] && !fs[6] && !fs[7] && !fs[8] && !fs[9] && registered;
 }

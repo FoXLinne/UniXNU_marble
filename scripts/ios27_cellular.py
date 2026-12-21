@@ -63,7 +63,10 @@ def boot_arguments(arguments, runtime, native, ram_limit):
                              'marble-audio=2', 'marble-haptics=2'} <= set(tokens):
         raise ValueError('Cellular requires the stage 98 RAM boot profile in docs/CELLULAR.md')
     names = subprocess.check_output(['xcrun', 'nm', '-Uj', str(native)], text=True).splitlines()
-    if not {'_marble_modem_start', '_marble_voice_demand', '_native_xigua_ioa2'} <= set(names):
+    required = {'_marble_modem_start'}
+    if runtime.get('cellular_voice', True):
+        required |= {'_marble_voice_demand', '_native_xigua_ioa2'}
+    if not required <= set(names):
         raise ValueError('Missing cellular drivers in the native kernel')
     result = []
     for token in tokens:

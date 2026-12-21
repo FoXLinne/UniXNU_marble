@@ -49,11 +49,11 @@ def compile_source(record, override=None, extra=(), late_init=False, audio_slots
     if audio_slots is not None:
         from build_ios27_ioaudio import compile_driver
         compile_driver(flags, relocate(recipe['directory']), audio_slots, obj)
-        return obj
-    with obj.with_suffix('.log').open('w') as log:
-        result = subprocess.run(flags, cwd=relocate(recipe['directory']), stdout=log, stderr=log)
-    if result.returncode:
-        raise RuntimeError(obj.with_suffix('.log').read_text()[:1200])
+    else:
+        with obj.with_suffix('.log').open('w') as log:
+            result = subprocess.run(flags, cwd=relocate(recipe['directory']), stdout=log, stderr=log)
+        if result.returncode:
+            raise RuntimeError(obj.with_suffix('.log').read_text()[:1200])
     if late_init or source.stem in ('MarbleBacklight', 'NativeAdrenoAccelerator', 'NativeLegacyDisplay', 'NativeGOPPresenter'):
         late = obj.with_suffix('.late.o')
         subprocess.run(['/opt/homebrew/opt/llvm/bin/llvm-objcopy', '--remove-section=__DATA,__mod_init_func',

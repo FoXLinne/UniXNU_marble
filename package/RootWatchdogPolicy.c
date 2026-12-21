@@ -52,7 +52,12 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  strlcpy(policy,policy_head,sizeof(policy));
  if(enabled==1)strlcat(policy,"<key>com.apple.watchdogd</key><true/>",sizeof(policy));
  for(const char *cursor=jobs;*cursor;)if((error=append_job(&cursor)))return error;
- for(const char *cursor=cellular_jobs;*cursor;)if((error=append_job(&cursor)))return error;
+ {
+  unsigned modem=0;
+  PE_parse_boot_argn("marble-modem",&modem,sizeof(modem));
+  if(modem!=1)
+   for(const char *cursor=cellular_jobs;*cursor;)if((error=append_job(&cursor)))return error;
+ }
  {
   unsigned keep_bg=0;
   PE_parse_boot_argn("marble-keep-bg",&keep_bg,sizeof(keep_bg));

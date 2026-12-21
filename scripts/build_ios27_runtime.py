@@ -120,6 +120,7 @@ def board_runtime(source, output):
             cache = work/'launchd.plist'
             cache.write_bytes(entries['xpc/launchd.plist'][1])
             service = info['cellular'] = add_service(entries, output, cache)
+            info['cellular_voice'] = os.environ.get('MARBLE_CELLULAR_DATA_ONLY') != '1'
             hashes.extend([service['cdhash'], service['signature']['cdhash']])
     cache = (source/'owner.trustcache').read_bytes()
     records = set(struct.iter_unpack('24s', cache[24:]))
