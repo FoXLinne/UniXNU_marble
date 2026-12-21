@@ -14,6 +14,8 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
+#include <sys/proc.h>
+#include "MarbleFlashlight.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -36,6 +38,15 @@ const OSMetaClass *appleClass;
 bool useAppleClass;
 uint64_t pendingBrightness;
 }
+#if defined(MARBLE_IOS27)
+class MarbleBacklight;
+static MarbleBacklight *motionPanel;
+static uint32_t motionWantsBlank;
+extern "C" {
+volatile uint32_t marble_motion_blank,marble_motion_panel[12];
+void native_touch_publish(unsigned,const uint8_t *);
+}
+#endif
 class MarbleBacklight : public IOService {
     OSDeclareDefaultStructors(MarbleBacklight)
     IOWorkLoop *loop=nullptr;
@@ -92,6 +103,42 @@ class MarbleBacklight : public IOService {
     static void update(OSObject *owner,IOTimerEventSource *) {
         auto *self=static_cast<MarbleBacklight *>(owner);
         const uint64_t request=__atomic_exchange_n(&pendingBrightness,0,__ATOMIC_ACQ_REL);
+#if defined(MARBLE_IOS27)
+        // Proximity is a temporary cover. Keep the OS power request and target
+        // separate, including a lock/brightness change while at the ear.
+        const bool cover=__atomic_load_n(&motionWantsBlank,__ATOMIC_ACQUIRE);
+        if (cover && !__atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE) && !self->asleep) {
+            const auto rc=native_legacy_panel_power(0);
+            marble_motion_panel[0]=rc;
+            if (!rc) {
+                __atomic_store_n(&marble_motion_blank,1,__ATOMIC_RELEASE);
+                native_touch_publish(0,nullptr);++marble_motion_panel[1];
+            }
+        }
+        if (cover && __atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE)) {
+            if (request>>63) {
+                self->goal=clamp(uint32_t(request));self->steps=0;
+                self->offRequested=(request&(1ULL<<62))!=0;
+                if(self->offRequested) {
+                    self->asleep=true;marble_backlight_stats[7]=0;
+                    self->notifyPower(false);self->publishLevel(0);
+                }
+            }
+            return;
+        }
+        if (!cover && __atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE)) {
+            if (self->asleep && !(request>>63)) {
+                __atomic_store_n(&marble_motion_blank,0,__ATOMIC_RELEASE);return;
+            }
+            if (!self->offRequested && !(request>>63)) {
+                const auto rc=native_legacy_panel_power(1);
+                marble_motion_panel[0]=rc;
+                if (rc && ++marble_motion_panel[3]<=3) {self->timer->setTimeoutMS(80);return;}
+            }
+            marble_motion_panel[3]=0;++marble_motion_panel[2];
+            __atomic_store_n(&marble_motion_blank,0,__ATOMIC_RELEASE);
+        }
+#endif
         if (request>>63) {
             self->goal=clamp(uint32_t(request));
             self->steps=uint32_t((request>>32)&0x3fffffff)/16;
@@ -126,6 +173,16 @@ class MarbleBacklight : public IOService {
         if (self->steps || __atomic_load_n(&pendingBrightness,__ATOMIC_ACQUIRE)) self->timer->setTimeoutMS(16);
     }
 public:
+#if defined(MARBLE_IOS27)
+    void motion(const uint32_t *state,bool cover) {
+        if (auto *v=OSData::withBytes(state,36)) {
+            setProperty("MarbleMotion26",v);v->release();
+            messageClients(0xe04d5326u);++marble_motion_panel[4];
+        }
+        if (__atomic_exchange_n(&motionWantsBlank,uint32_t(cover),__ATOMIC_ACQ_REL)!=cover)
+            timer->setTimeoutUS(1);
+    }
+#endif
     bool start(IOService *provider) override {
         if (!IOService::start(provider)) return false;
         loop=IOWorkLoop::workLoop();timer=IOTimerEventSource::timerEventSource(this,&MarbleBacklight::update);
@@ -149,12 +206,18 @@ public:
         powerRegistered=true;
         if (changePowerStateToPriv(1)!=kIOReturnSuccess) return false;
         marble_backlight_stats[0]=3;marble_backlight_stats[2]=level;marble_backlight_stats[7]=1;
+#if defined(MARBLE_IOS27)
+        __atomic_store_n(&motionPanel,this,__ATOMIC_RELEASE);
+#endif
         registerService();IOLog("MarbleBacklight: DCS range=%u..%u initial=%u\n",kMin,kMax,level);
         return true;
     }
     IOReturn setPowerState(unsigned long state,IOService *) override {
         if (state>1) return kIOReturnBadArgument;
         const bool on=state!=0;
+#if defined(MARBLE_IOS27)
+        if (on && __atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE)) return kIOPMAckImplied;
+#endif
         if (on==asleep) {
             const IOReturn result=native_legacy_panel_power(state);
             marble_backlight_stats[6]=result;
@@ -179,6 +242,27 @@ public:
     IOReturn setProperties(OSObject *object) override {
         auto *properties=OSDynamicCast(OSDictionary,object);
         if (!properties) return kIOReturnBadArgument;
+#if defined(MARBLE_IOS27)
+        if (auto *value=OSDynamicCast(OSNumber,properties->getObject("MarbleTorchStep"))) {
+            char process[32]={};
+            proc_selfname(process,sizeof(process));
+            if (strcmp(process,"SpringBoard")) return kIOReturnNotPermitted;
+            if (value->unsigned64BitValue()>4) return kIOReturnBadArgument;
+            return marble_torch_request(value->unsigned32BitValue())?kIOReturnIOError:kIOReturnSuccess;
+        }
+        // Aggregate diagnostics only, never use acknowledgements to drive hardware.
+        if (auto *ack=OSDynamicCast(OSNumber,properties->getObject("MarbleMotionAck26"))) {
+            const unsigned v=ack->unsigned32BitValue(),idx=v>>24;
+            if (idx<7) marble_motion_panel[5+idx]=v&0xffffff;
+            if (idx==7) {
+                char process[32]={};
+                proc_selfname(process,sizeof(process));
+                if (strcmp(process,"SpringBoard")) return kIOReturnNotPermitted;
+                marble_flashlight_stats[21]=v&0xffffff;
+            }
+            return kIOReturnSuccess;
+        }
+#endif
         uint32_t target,raw,kind;bool off=false;
         if (auto *number=OSDynamicCast(OSNumber,properties->getObject("brightness-nits"))) {
             const int32_t fixed=int32_t(number->unsigned32BitValue());
@@ -227,3 +311,25 @@ extern "C" void native_marble_backlight_start(void) {
     if (!service || !service->init() || !service->attach(provider) || !service->start(provider))
         IOLog("MarbleBacklight: publication stage=%u\n",marble_backlight_stats[0]);
 }
+
+#if defined(MARBLE_IOS27)
+extern "C" void marble_torch_publish(unsigned step) {
+    if (auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE))
+        p->setProperty("MarbleTorchActual",step,32);
+}
+#if MARBLE_ALS_BRIDGE
+extern "C" bool marble_light_publish(uint32_t seq,uint32_t now,uint32_t signal) {
+    auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE);
+    if (!p) return false;
+    const uint32_t sample[]={seq,now,signal};
+    auto *data=OSData::withBytes(sample,sizeof(sample));
+    if (!data) return false;
+    const bool ok=p->setProperty("MarbleRelativeLight",data);
+    data->release();
+    return ok;
+}
+#endif
+extern "C" void marble_motion_publish(const uint32_t *state,bool cover) {
+    if (auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE)) p->motion(state,cover);
+}
+#endif

@@ -248,10 +248,11 @@ def build_phone_ui(addon_blob, output):
     turnip = bundle / 'libvulkan_freedreno.dylib'
     turnip_hash = sha256(turnip)
     library = bundle / 'MarblePhoneUI.dylib'
-    # D84 screen category (11) retained for the rendered phone UI geometry.
-    write_ui_header(output / 'MarbleScreenGeometryProfile.h', 'ios18')
+    # Build the same native canvas and SpringBoard bridge used on 24B119.
+    write_ui_header(output / 'MarbleScreenGeometryProfile.h', 'ios27')
     run('xcrun', 'clang', '-target', IOS27_TARGET, '-isysroot', iphoneos_sdk(),
         '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
+        '-DMARBLE_SYSTEM26=1', '-framework', 'IOKit',
         '-I', output, REPO / 'package/MarblePhoneUI.m',
         REPO / 'package/MarbleScreenGeometry.m',
         REPO / 'package/ios27-runtime/userspace/MarbleStorageCapacity27.c',
@@ -308,7 +309,7 @@ def merge_wallpaper(addon, os_root, cache, identity):
     cache.mkdir(parents=True, exist_ok=True)
     resources = {}
     converted = native = 0
-    display, layout = display_geometry(), display_layout()
+    display, layout = display_geometry(), display_layout('ios27')
     screen = (f'{round(layout["logical_width"])}w-{round(layout["logical_height"])}h'
               f'@{display["scale"]}x~iphone')
 
