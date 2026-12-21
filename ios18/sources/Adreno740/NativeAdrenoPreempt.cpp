@@ -198,6 +198,36 @@ bool NativeAdrenoPreempt::idleStuck(uint32_t *hw_wptr) const
     *hw_wptr=wptr;
     return true;
 }
+bool NativeAdrenoPreempt::rearm(uint32_t cntl)
+{
+    if(!attached_ || !armed_ || next_>=NativeAdrenoPreemptRingCount)return false;
+    if(io_.gmu_write32 && io_.gmu_write32(io_.gmu_cookie,GmuPreemptKeepalive,1))return false;
+    keepalive_=true;
+    if(io_.barrier(io_.cookie))return false;
+    /* Clear STOP first so writing `cntl` creates a clean 0 -> 1 rising edge in CP hardware. */
+    if(io_.write32(io_.cookie,PreemptCntl,0) || io_.barrier(io_.cookie))return false;
+    const uint64_t info=rings_.smmu_info[next_],record=rings_.record[next_];
+    if(io_.write32(io_.cookie,PreemptSmmuInfo,(uint32_t)info) ||
+        io_.write32(io_.cookie,PreemptSmmuInfo+1,(uint32_t)(info>>32)) ||
+        io_.write32(io_.cookie,PreemptRestoreAddr,(uint32_t)record) ||
+        io_.write32(io_.cookie,PreemptRestoreAddr+1,(uint32_t)(record>>32)) ||
+        io_.barrier(io_.cookie))return false;
+    if(io_.write32(io_.cookie,PreemptCntl,cntl) || io_.barrier(io_.cookie))return false;
+    return true;
+}
+void NativeAdrenoPreempt::debugRegs(uint32_t out[12]) const
+{
+    if(!out)return;
+    for(unsigned i=0;i<12;++i)out[i]=0xffffffffu;
+    if(!attached_ || !io_.read32)return;
+    static const uint32_t regs[10]={PreemptCntl,0x08ab,PreemptSmmuInfo,PreemptSmmuInfo+1,
+        PreemptRestoreAddr,PreemptRestoreAddr+1,0x0800,0x0801,0x0823,RegRbbmInt0Status};
+    for(unsigned i=0;i<10;++i)(void)io_.read32(io_.cookie,regs[i],&out[i]);
+    if(io_.write32) {
+        if(!io_.write32(io_.cookie,0x0908,0))(void)io_.read32(io_.cookie,0x0909,&out[10]);
+        if(!io_.write32(io_.cookie,0x0a87,0))(void)io_.read32(io_.cookie,0x0a88,&out[11]);
+    }
+}
 uint32_t NativeAdrenoPreempt::readCntl() const
 {
     uint32_t value=0xffffffffu;
@@ -207,9 +237,6 @@ uint32_t NativeAdrenoPreempt::readCntl() const
 bool NativeAdrenoPreempt::complete()
 {
     if(!attached_ || !armed_)return false;
-    // KGSL gen7_preemption_callback and msm a6xx_preempt_irq finish on
-    // CP_SW. STOP may clear while the outgoing ring registers remain live.
-    if(io_.completion_sequence && io_.completion_sequence(io_.cookie)==trigger_sequence_)return false;
     uint32_t cntl=0;
     if(io_.read32(io_.cookie,PreemptCntl,&cntl)) {stats_.faulted=stats_.faulted+1;return false;}
     if(cntl&CntlStop)return false;

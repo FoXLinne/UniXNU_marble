@@ -58,7 +58,7 @@ class CommandProcessor {
     bool irqAttached = false;
     volatile uint32_t interrupts = 0;
     thread_call_t preemptCall = nullptr;
-    unsigned preemptMode = 2;
+    unsigned preemptMode = 1;
     NativeAdrenoSubmit submit;
     NativeAdrenoTimer timer;
     uint32_t outputBits = 0;

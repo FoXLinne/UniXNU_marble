@@ -9,7 +9,7 @@ from marble_native_metal import IOS_TARGET, NM_REPO, build_plugin, pack_addon, s
 from build_ios27_runtime import OWNER
 from ios27_target import DEVICE, DEFAULT_OUTPUT, digest, save
 
-BASE = '5af47fa3dbcdd2c5f5d0908154da47675b2fc6a25f9c1e95771229440b61d73e'
+BASE = '0f6d5d0e7900ce369c04410c525d7d89d3bad8a50e6233c4c1cbadda19989a94'
 RETIRED = {bytes.fromhex(h) for h in ('c81fb9e77d4749e841bf06d21287f0434eac102d',
                                       '85d78ba4451f7e05c0ed4f548ef9d783aaff9697')}
 PREFIX = 'addons/NativeAdrenoMetal.bundle/'

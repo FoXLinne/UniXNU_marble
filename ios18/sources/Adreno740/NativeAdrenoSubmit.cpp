@@ -527,16 +527,21 @@ void NativeAdrenoSubmit::driveSwitch(const NativeAdrenoRingClock *clock)
                 markPreemptDead(2);
                 return;
             }
-            /* An MMIO STOP written just as the SQE finishes a ring and parks in waitin (RPTR == WPTR, RBBM_STATUS == 1) never
-             * triggers a Level-1 switch until CP_RB_WPTR moves across a CP_CONTEXT_SWITCH_YIELD. Nudge at most twice before 1 s. */
+            /* An MMIO STOP written just as the SQE finishes a ring and parks in waitin (RPTR == WPTR, RBBM_STATUS == 1) may
+             * miss the STOP edge or stall in L1; re-arm STOP with a clean 0 -> cntl edge (escalating L1 -> L0) and nudge yield. */
             if(!preempt_dead_ && preempt_nudges_<PreemptNudgeMax) {
-                const uint32_t threshold=preempt_nudges_==0?PreemptNudgeFirstUs:PreemptNudgeSecondUs;
+                const uint32_t threshold=preempt_nudges_==0?PreemptNudgeFirstUs:(PreemptNudgeSecondUs*preempt_nudges_);
                 uint32_t hw_wptr=0;
                 if(preempt_.timedOut(threshold) && preempt_.idleStuck(&hw_wptr)) {
                     NativeAdrenoRing *const loaded=ring(preempt_.loaded());
+                    const uint32_t attempt=preempt_nudges_;
                     ++preempt_nudges_;
-                    if(loaded && loaded->nudgePreemptYield(hw_wptr)==kIOReturnSuccess)
+                    static const uint32_t kRearmCntl[4]={0x341u,0x101u,0x001u,0x341u};
+                    const bool rearmed=preempt_.rearm(kRearmCntl[attempt&3u]);
+                    const IOReturn nudged=loaded?loaded->nudgePreemptYield(hw_wptr):kIOReturnNotReady;
+                    if(nudged==kIOReturnSuccess)
                         native_adreno_preempt_nudges=native_adreno_preempt_nudges+1;
+                    (void)rearmed;
                 }
             }
             return;
