@@ -93,8 +93,9 @@ finished:
 
 // PowerlogCore in 22H384 reads an eight-byte microsecond clock. XNU's
 // calendar code reads the same value together with its mach-time latch.
-// Native ownership reads the PMIC's always-on seconds. Resident firmware
-// ownership retains its counter handoff, independently of calendar writes.
+// Both modes use the firmware's PMIC epoch and the always-on physical
+// counter. Reading whole PMIC seconds on each wake loses the fractional
+// part when XNU subtracts the subsecond uptime latch.
 static int marbleMonotonicClock SYSCTL_HANDLER_ARGS
 {
     if (!monotonicFrequency) return ENXIO;
@@ -108,18 +109,13 @@ static int marbleMonotonicClock SYSCTL_HANDLER_ARGS
             (delta % monotonicFrequency) * USEC_PER_SEC / monotonicFrequency,
         machTime
     };
-    if (kernelRtcOwner) {
-        uint32_t raw;
-        if (!readHardwareRtc(&raw)) return EIO;
-        sample[0] = uint64_t(raw) * USEC_PER_SEC;
-    }
     const size_t bytes = req->oldlen == sizeof(uint64_t) ? sizeof(uint64_t) : sizeof(sample);
     return SYSCTL_OUT(req, sample, bytes);
 }
 
 static int marbleMonotonicRate SYSCTL_HANDLER_ARGS
 {
-    const uint64_t resolution = kernelRtcOwner ? USEC_PER_SEC : 1;
+    const uint64_t resolution = 1;
     return SYSCTL_OUT(req, &resolution, sizeof(resolution));
 }
 

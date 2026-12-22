@@ -59,7 +59,7 @@ int native_marble_cpu_resume_request(unsigned cpu)
 {
     if(cpu>=8 || !__atomic_load_n(&retained_parked[cpu],__ATOMIC_ACQUIRE))return 0;
     __atomic_store_n(&retained_release[cpu],1,__ATOMIC_RELEASE);
-    __asm__ volatile("dsb ishst; sev":::"memory");
+    __asm__ volatile("dsb ishst\n\tsev":::"memory");
     return 1;
 }
 static void publish_retained_sleep(void)
@@ -92,7 +92,7 @@ void native_marble_retained_sleep(void *opaque)
             if(i==(int)cpu || !CpuDataEntries[i].cpu_data_vaddr)continue;
             while(!__atomic_load_n(&retained_parked[i],__ATOMIC_ACQUIRE))__asm__ volatile("yield");
         }
-        __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(start),"=r"(frequency));
+        __asm__ volatile("mrs %0,cntpct_el0\n\tmrs %1,cntfrq_el0":"=r"(start),"=r"(frequency));
         native_marble_cpu_l3_sleep(1);
         // Each retained-sleep interval publishes its own wake source.
         __atomic_store_n(&retained_user_wake,0,__ATOMIC_RELAXED);
@@ -114,7 +114,7 @@ void native_marble_retained_sleep(void *opaque)
             now < wifi_deadline &&
             armcpu_spi_mask(MarbleWifiMsiInterrupt, 1) == 0;
         if (wifi_deferred) ++marble_wifi_retained_batch[0];
-        __asm__ volatile("msr cntv_ctl_el0,%0; isb"::"r"(2ULL):"memory");
+        __asm__ volatile("msr cntv_ctl_el0,%0\n\tisb"::"r"(2ULL):"memory");
         armcpu_clear_virtual_timer_pending();
         uint32_t wake_command=0;
         int standby=1;
@@ -132,10 +132,10 @@ void native_marble_retained_sleep(void *opaque)
             }
             const uint64_t deadline = wifi_deferred ? wifi_deadline : mailbox_check;
             if (deadline != armed_deadline) {
-                __asm__ volatile("msr cntv_ctl_el0,%0; isb"::"r"(2ULL):"memory");
+                __asm__ volatile("msr cntv_ctl_el0,%0\n\tisb"::"r"(2ULL):"memory");
                 armcpu_clear_virtual_timer_pending();
                 if (deadline)
-                    __asm__ volatile("msr cntv_cval_el0,%0; msr cntv_ctl_el0,%1; isb"::"r"(deadline),"r"(1ULL):"memory");
+                    __asm__ volatile("msr cntv_cval_el0,%0\n\tmsr cntv_ctl_el0,%1\n\tisb"::"r"(deadline),"r"(1ULL):"memory");
                 armed_deadline = deadline;
             }
             wake_command=native_resident_pending_wake_command();
@@ -150,7 +150,7 @@ void native_marble_retained_sleep(void *opaque)
                 __asm__ volatile("mrs %0,cntpct_el0":"=r"(after));
                 if(status<0 || after-before<frequency/10000)standby=0;
                 else ++marble_system_sleep_wait[1];
-            } else __asm__ volatile("dsb sy; wfi":::"memory");
+            } else __asm__ volatile("dsb sy\n\twfi":::"memory");
             __asm__ volatile("mrs %0,icc_hppir1_el1":"=r"(irq));irq&=0xffffff;
             if(irq<1020 && irq!=27) {marble_system_sleep[3]=irq;break;}
             ++marble_system_sleep[6];
@@ -162,7 +162,7 @@ void native_marble_retained_sleep(void *opaque)
                 __asm__ volatile("mrs %0,isr_el1":"=r"(value));marble_system_sleep_wait[7]=value;
             }
         }
-        __asm__ volatile("msr cntv_ctl_el0,%0; isb"::"r"(2ULL):"memory");
+        __asm__ volatile("msr cntv_ctl_el0,%0\n\tisb"::"r"(2ULL):"memory");
         if (wifi_deferred) {
             armcpu_spi_mask(MarbleWifiMsiInterrupt, 0);
             ++marble_wifi_retained_batch[2];
