@@ -106,8 +106,16 @@ static bool appsync_executable(const char *path)
          !strcmp(path, "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/com.apple.MobileInstallationHelperService"));
 }
 
+static bool media_cpu_profile(const char *path)
+{
+    unsigned enabled = 0;
+    return !strcmp(path, "/System/Library/PrivateFrameworks/MediaAnalysis.framework/mediaanalysisd") &&
+        PE_parse_boot_argn("marble-power", &enabled, sizeof(enabled)) && enabled;
+}
+
 static bool phone_ui_executable(const char *path)
 {
+    if (media_cpu_profile(path)) return true;
     if (!strcmp(path, "/usr/libexec/driverkitd") ||
         !strcmp(path, "/usr/libexec/audiomxd")) return true;
     // backboardd requires single-surface composition before loading the Metal addon.
@@ -182,8 +190,13 @@ const char *native_marble_ui_environment(vnode_t executable)
         return "FEATUREFLAGS_DISABLED=WiFiKit/WiFiUIStatus";
     if (launch_services_executable(path))
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleSystemContent.dylib";
-    if (!strcmp(path, "/usr/libexec/audiomxd"))
+    if (media_cpu_profile(path))
+        return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleMediaCPU.dylib";
+    if (!strcmp(path, "/usr/libexec/audiomxd")) {
+        unsigned wired = 0;
+        if (PE_parse_boot_argn("marble-power", &wired, sizeof(wired)) && wired) return NULL;
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleAudioRetry.dylib";
+    }
     if (!strcmp(path, "/usr/libexec/driverkitd"))
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleExecutablePath.dylib";
     bool layout = phone_ui_executable(path), appsync = appsync_executable(path);

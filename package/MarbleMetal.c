@@ -507,7 +507,13 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     if (haptics >= 2) {
         static const char hal[] = "/private/var/ngpu/haptics-hal";
         static const char tunings[] = "/private/var/ngpu/haptics-tunings";
-        native_gpu_addon_mount(process, scratch, 0x400, hal, sizeof(hal),
+        // A union mount would expose the stock Bluetooth plug-in again.
+        // The wired profile has its own complete HAL tree, including AirPlay.
+        static const char wired[] = "/private/var/ngpu/wired-hal";
+        unsigned wiredOnly = 0;
+        PE_parse_boot_argn("marble-power", &wiredOnly, sizeof(wiredOnly));
+        native_gpu_addon_mount_flags(wiredOnly ? 0 : MNT_UNION, process, scratch, 0x400,
+            wiredOnly ? wired : hal, wiredOnly ? sizeof(wired) : sizeof(hal),
             "/System/Library/Audio/Plug-Ins/HAL", sizeof("/System/Library/Audio/Plug-Ins/HAL"),
             "/System/Library/Audio/Plug-Ins/HAL/AirPlayHalogen.driver/Info.plist",
             "/System/Library/Audio/Plug-Ins/HAL/MarbleHaptics.driver/Info.plist",
