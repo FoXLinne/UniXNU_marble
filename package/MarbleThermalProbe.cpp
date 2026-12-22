@@ -10,6 +10,9 @@ volatile uint32_t marble_thermal_info[6];
 volatile int32_t marble_thermal_group_mc[7];
 volatile uint32_t marble_thermal_raw[32];
 }
+#if MARBLE_AUTO_PANEL
+extern "C" void marble_refresh_tick(bool on,const int32_t *g);
+#endif
 namespace {
 using namespace MarbleThermal;
 struct Window {
@@ -27,7 +30,7 @@ Window tm[2],srot[2];
 unsigned suspended,off,mode;
 uint64_t rate;
 void worker(void *,wait_result_t) {
-    IOSleep(2500);
+    IOSleep(250);
     for(unsigned c=0;c<2;++c) {
         if(!tm[c].open(kTsensController[c]) || !srot[c].open(kTsensCalibration[c])) {
             marble_thermal_info[0]=16+c;
@@ -36,6 +39,8 @@ void worker(void *,wait_result_t) {
         }
     }
     int32_t last[3]={kNone,kNone,kNone};
+    int32_t lastPHot=kNone;
+    bool memThermal=false;
     for(;;) {
         if(__atomic_load_n(&suspended,__ATOMIC_ACQUIRE)) { IOSleep(1000);continue; }
         int32_t values[2][16],g[7];
@@ -55,13 +60,20 @@ void worker(void *,wait_result_t) {
         uint64_t now;
         __asm__ volatile("mrs %0,cntpct_el0":"=r"(now));
         const bool panelOff=__atomic_load_n(&off,__ATOMIC_ACQUIRE);
-        const unsigned period=panelOff?1000:500;
+        const unsigned period=panelOff?1000:200;
+        memThermalUpdate(&memThermal,g[5]);
+        const int32_t pHotRaw=g[1]>g[2]?g[1]:g[2];
+        lastPHot=filtered(lastPHot,pHotRaw);
         if(mode==2 && !__atomic_load_n(&suspended,__ATOMIC_ACQUIRE)) for(unsigned d=0;d<3;++d) {
             last[d]=filtered(last[d],g[d]>g[4]?g[d]:g[4]);
-            marble_thermal_update(d,last[d],kNone,now+rate*period*3/1000,panelOff);
+            marble_thermal_update_ex(d,last[d],kNone,lastPHot,memThermal,now+rate*period*3/1000,panelOff);
         }
         if(mode==2 && !__atomic_load_n(&suspended,__ATOMIC_ACQUIRE))
             marble_thermal_recheck(panelOff);
+#if MARBLE_AUTO_PANEL
+        if(mode==2 && !__atomic_load_n(&suspended,__ATOMIC_ACQUIRE))
+            marble_refresh_tick(!__atomic_load_n(&off,__ATOMIC_ACQUIRE),g);
+#endif
         marble_thermal_info[0]=mode;
         ++marble_thermal_info[1];
         IOSleep(period);

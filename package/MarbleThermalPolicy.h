@@ -14,16 +14,30 @@ constexpr unsigned kSensorsPerController = 16;
 constexpr int32_t kNone = INT32_MIN;
 
 /* Domain order matches MarbleCpu.cpp: E, P, prime.  These are conservative
- * software ceilings. Hardware LMh remains the final protection mechanism. */
-constexpr int32_t kEStartMc = 85000;
-constexpr int32_t kEFullMc = 95000;
-constexpr int32_t kPStartMc = 90000;
-constexpr int32_t kPFullMc = 100000;
-constexpr int32_t kPrimeStartMc = 90000;
-constexpr int32_t kPrimeFullMc = 100000;
+ * software ceilings calibrated below the 95 C host TSENS guard so boot and
+ * sustained workloads throttle smoothly before tripping it. Hardware LMh
+ * remains the final protection mechanism. */
+constexpr int32_t kEStartMc = 75000;
+constexpr int32_t kEFullMc = 88000;
+constexpr int32_t kPStartMc = 78000;
+constexpr int32_t kPFullMc = 90000;
+constexpr int32_t kPrimeStartMc = 78000;
+constexpr int32_t kPrimeFullMc = 90000;
 constexpr int32_t kGpuStartMc = 85000;
 constexpr int32_t kGpuFullMc = 95000;
 constexpr int32_t kHysteresisMc = 5000;
+constexpr int32_t kMemTripMc = 85000;
+constexpr int32_t kMemClearMc = 80000;
+constexpr int32_t kEShedWarmPMc = 82000;
+constexpr int32_t kEShedHotPMc = 86000;
+
+/* DDR/mem-thermal hysteresis (idea ported from UniXNU-sheng). */
+static inline void memThermalUpdate(bool *active, int32_t memMc) {
+    if (!active) return;
+    if (memMc == kNone) *active = false;
+    else if (memMc >= kMemTripMc) *active = true;
+    else if (memMc < kMemClearMc) *active = false;
+}
 
 static inline uint32_t linearCap(unsigned domain, int32_t domainMc,
                                  int32_t packageMc, uint32_t pressure) {
@@ -38,10 +52,38 @@ static inline uint32_t linearCap(unsigned domain, int32_t domainMc,
     return 100u - uint32_t((uint64_t(hot - start) * 45u) / uint32_t(full - start));
 }
 
+/* Domain-aware cap adding E-cluster shedding and DDR thermal hysteresis. */
+static inline uint32_t domainLinearCap(unsigned domain, int32_t domainMc,
+                                       int32_t packageMc, int32_t pHotMc,
+                                       bool memThermalActive, uint32_t pressure) {
+    uint32_t pct = linearCap(domain, domainMc, packageMc, pressure);
+    if (pressure >= 3u) return pct;
+    if (domain == 0u && pHotMc != kNone) {
+        if (pHotMc >= kEShedHotPMc && pct > 65u) pct = 65u;
+        else if (pHotMc >= kEShedWarmPMc && pct > 75u) pct = 75u;
+    }
+    if (memThermalActive) {
+        const uint32_t memPct = domain == 0u ? 66u : 80u;
+        if (pct > memPct) pct = memPct;
+    }
+    return pct;
+}
+
 static inline uint32_t capKHz(unsigned domain, uint32_t maxKHz,
                               uint32_t floorKHz, int32_t domainMc,
                               int32_t packageMc, uint32_t pressure) {
     uint64_t cap = uint64_t(maxKHz) * linearCap(domain, domainMc, packageMc, pressure) / 100u;
+    if (domain == 0u && floorKHz && cap < floorKHz) cap = floorKHz;
+    if (cap > maxKHz) cap = maxKHz;
+    return uint32_t(cap);
+}
+
+static inline uint32_t capKHzWithContext(unsigned domain, uint32_t maxKHz,
+                                         uint32_t floorKHz, int32_t domainMc,
+                                         int32_t packageMc, int32_t pHotMc,
+                                         bool memThermalActive, uint32_t pressure) {
+    uint64_t cap = uint64_t(maxKHz) *
+        domainLinearCap(domain, domainMc, packageMc, pHotMc, memThermalActive, pressure) / 100u;
     if (domain == 0u && floorKHz && cap < floorKHz) cap = floorKHz;
     if (cap > maxKHz) cap = maxKHz;
     return uint32_t(cap);

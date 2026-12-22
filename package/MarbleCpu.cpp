@@ -152,12 +152,14 @@ static void primeActivity(unsigned state,unsigned running,bool panelOff) {
     __asm__ volatile("dmb ishst" ::: "memory");
     p[10]=seq;
 }
-extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff)
+extern "C" void marble_thermal_update_ex(unsigned d,int32_t mc,int32_t cpuss,int32_t pHotMc,
+                                         bool memThermalActive,uint64_t expiry,bool panelOff)
 {
     if (d>=3 || !(configuredDomains&(1u<<d))) return;
     const auto &lut=thermalLut[d];
     const unsigned floor=minimumState[d];
-    const unsigned limit=MarbleThermal::capKHz(d,domainFrequency[d],lut.khz[floor],mc,cpuss,0);
+    const unsigned limit=MarbleThermal::capKHzWithContext(
+        d,domainFrequency[d],lut.khz[floor],mc,cpuss,pHotMc,memThermalActive,0);
     const unsigned row=lut.ceiling(peakState[d],floor,limit);
     const uint64_t vote=row==peakState[d]?0:(expiry<<8)|(row+1u);
     __atomic_store_n(&thermalVote[d],vote,__ATOMIC_RELEASE);
@@ -183,6 +185,10 @@ extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64
     MarbleThermal::track(marble_thermal_pairs+(panelOff?24:0)+8*d,
                          state<40?lut.khz[state]:0,running,
                          before==state && after==state,state==floor);
+}
+extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff)
+{
+    marble_thermal_update_ex(d,mc,cpuss,MarbleThermal::kNone,false,expiry,panelOff);
 }
 
 static void voteForDomain(unsigned domain)
@@ -425,8 +431,10 @@ extern "C" void native_marble_cpu_display_power(bool on)
         }
         touchBudget.reset(native_touch_dispatch_state[6]);
         if (on) {
-            dvfsPolicy.reset(2);
-            setL3(l3Policy.update(true, 0));
+            // Wake at the bounded tier used for cold boot. Touch/render
+            // activity promotes the domains and L3 on demand.
+            dvfsPolicy.reset(1);
+            setL3State(l3MidState, true);
         } else {
             updateIdleL3(counterTicks());
         }
@@ -539,15 +547,18 @@ extern "C" void native_marble_cpu_start(void) {
             if (frequency <= midTarget && frequency > midFreq) { midFreq = frequency; midIdx = index; }
         }
         // Match the EPSS driver's paired PDMEM and performance-state votes.
-        native_marble_boot_record(0x213,0x17d09804+4*domain,selected);
-        pdmem[0x804 / 4 + domain] = selected;
-        native_marble_boot_record(0x214,0x17d91320+domain*0x1000,selected);
-        registers[0x320 / 4] = selected;
+        // Start at the mid OPP (<=72%) instead of peak to avoid a cold-boot
+        // thermal spike before the first TSENS sample arrives.
+        const unsigned bootState = midIdx;
+        native_marble_boot_record(0x213,0x17d09804+4*domain,bootState);
+        pdmem[0x804 / 4 + domain] = bootState;
+        native_marble_boot_record(0x214,0x17d91320+domain*0x1000,bootState);
+        registers[0x320 / 4] = bootState;
         __asm__ volatile("dsb sy" ::: "memory");
         domainFrequency[domain] = best;
         domainState[domain] = registers[0x320 / 4];
         configuredDomains |= 1u << domain;
-        lastRequest[domain] = selected;
+        lastRequest[domain] = bootState;
         lightState[domain] = lightIdx;
         touchState[domain] = touchFreq > lowFreq ? touchIdx : lowIdx;
         marble_cpu_policy12[domain] = lightFreq;
@@ -599,14 +610,19 @@ extern "C" void native_marble_cpu_start(void) {
     if (l3TouchFreq < l3MidFreq) { l3TouchState = l3MidState; l3TouchFreq = l3MidFreq; }
     marble_cpu_policy12[23] = l3TouchFreq;
     l3Available = l3Frequency && l3Floor != UINT32_MAX;
-    l3CurrentState = l3Maximum;
+    // Start the shared L3 at its measured midpoint. The old path voted the
+    // maximum before the first utilization and TSENS windows, making a cold
+    // boot look like a sustained interactive workload.
+    l3CurrentState = l3MidState;
     marble_cpu_l3_power[0] = l3Available ? l3Floor : 0;
     marble_cpu_l3_power[1] = l3Frequency;
     marble_cpu_l3[0]=base[0x90/4];
-    native_marble_boot_record(0x216,0x17d90090,l3Index);
-    base[0x90/4]=l3Index;
+    native_marble_boot_record(0x216,0x17d90090,l3MidState);
+    base[0x90/4]=l3MidState;
     __asm__ volatile("dsb sy":::"memory");
-    marble_cpu_l3[1]=l3Index;marble_cpu_l3[2]=l3Frequency;marble_cpu_l3[3]=base[0x90/4];
+    // Report the state actually written at cold start.  l3Index is the
+    // highest discovered table entry and is only a capability marker.
+    marble_cpu_l3[1]=l3MidState;marble_cpu_l3[2]=l3Frequency;marble_cpu_l3[3]=base[0x90/4];
     IOLog("MarbleCPU: L3 state=%u->%u frequency_khz=%u readback=%u\n",
         marble_cpu_l3[0],l3Index,l3Frequency,marble_cpu_l3[3]);
     const ml_topology_info_t *topology = ml_get_topology_info();
@@ -629,7 +645,7 @@ extern "C" void native_marble_cpu_start(void) {
     PE_parse_boot_argn("marble-cpu-dvfs", &dvfsArg, sizeof(dvfsArg));
     dvfsEnabled = dvfsArg != 0;
     marble_cpu_dvfs_stats[0] = dvfsEnabled;
-    dvfsPolicy.reset(2);
+    dvfsPolicy.reset(1);
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     l3SampleTicks = frequency * 64 / 1000;

@@ -89,7 +89,9 @@ public:
     {
         if (domain >= 3) return false;
         const uint8_t prev = tier_[domain];
-        if (busiest >= 60) {
+        // Keep a moderate burst at the midpoint. Peak is reserved for a
+        // genuinely heavy window, while touch/render hints use touchState.
+        if (busiest >= 80) {
             tier_[domain] = 2;
             quiet_[domain] = 0;
         } else if (busiest >= 30) {
@@ -120,10 +122,12 @@ public:
     bool updateActiveL3(unsigned maxBusiest)
     {
         const bool prev = l3Mid_;
-        if (anyElevated() || maxBusiest >= 30) {
+        // Retain the midpoint through light and moderate work. A peak L3
+        // vote is reserved for a heavy window.
+        if (maxBusiest >= 55) {
             l3Quiet_ = 0;
             l3Mid_ = false;
-        } else if (maxBusiest >= 20) {
+        } else if (maxBusiest >= 20 || anyElevated()) {
             l3Quiet_ = 0;
         } else if (l3Quiet_ < 4 && ++l3Quiet_ == 4) {
             l3Mid_ = true;

@@ -66,3 +66,5 @@ extern "C" void marble_thermal_sleep(bool asleep);
 extern "C" void marble_thermal_display(bool on);
 extern "C" void marble_thermal_recheck(bool panelOff);
 extern "C" void marble_thermal_update(unsigned d,int32_t mc,int32_t cpuss,uint64_t expiry,bool panelOff);
+extern "C" void marble_thermal_update_ex(unsigned d,int32_t mc,int32_t cpuss,int32_t pHotMc,
+                                         bool memThermalActive,uint64_t expiry,bool panelOff);

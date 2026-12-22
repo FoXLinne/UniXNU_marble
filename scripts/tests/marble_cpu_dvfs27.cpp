@@ -21,13 +21,16 @@ int main() {
     assert(p.updateDomain(0, 10));
     assert(p.tier(0) == 0);
 
-    // 2. Instant step-up: 35% jumps low -> mid on first sample; 70% jumps mid -> peak on first sample.
+    // 2. Instant step-up: 35% jumps low -> mid. A moderate 70% window stays
+    // at mid, while an 80% window is the peak trigger.
     assert(p.updateDomain(0, 35));
     assert(p.tier(0) == 1);
-    assert(p.updateDomain(0, 70));
+    assert(!p.updateDomain(0, 70));
+    assert(p.tier(0) == 1);
+    assert(p.updateDomain(0, 80));
     assert(p.tier(0) == 2);
 
-    // 3. Direct jump low -> peak on heavy burst (>=65%).
+    // 3. Direct jump low -> peak on heavy burst (>=80%).
     p.reset(0);
     assert(p.tier(1) == 0);
     assert(p.updateDomain(1, 80));
@@ -48,8 +51,10 @@ int main() {
     }
     assert(p.updateActiveL3(10));
     assert(p.l3Mid());
-    // Any spike >= 30% or elevated domain immediately restores L3 to max.
-    assert(p.updateActiveL3(35));
+    // A moderate window keeps the midpoint. A heavy window restores max.
+    assert(!p.updateActiveL3(35));
+    assert(p.l3Mid());
+    assert(p.updateActiveL3(55));
     assert(!p.l3Mid());
 
     // 6. Idle policy sanity.
