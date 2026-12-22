@@ -103,7 +103,7 @@ static void Submit(NSURL *copy, NSString *bundleID, BOOL retry, InstallResult fi
                         else dispatch_async(dispatch_get_main_queue(), ^{ Submit(updated,bundleID,NO,finish); });
                     });
                 } else if (error) finish(InstallFailure(error));
-                else if (![identifier isEqualToString:bundleID]) finish(@"安装服务返回的应用标识与安装包不一致。");
+                else if (identifier.length && ![identifier isEqualToString:bundleID]) finish(@"安装服务返回的应用标识与安装包不一致。");
                 else finish(nil);
             }];
     } @catch (NSException *ex) { finish(ex.reason ?: ex.name); }

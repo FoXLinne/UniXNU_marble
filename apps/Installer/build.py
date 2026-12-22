@@ -13,8 +13,8 @@ bundle = 'org.unixnu.marble.Installer'
 run = lambda *args: subprocess.run(args, cwd=here, check=True)
 uti = 'com.apple.itunes.ipa'
 info = dict(CFBundleIdentifier=bundle, CFBundleDisplayName='安装器', CFBundleName='Installer',
-    CFBundleExecutable='Installer', CFBundlePackageType='APPL', CFBundleVersion='3',
-    CFBundleShortVersionString='1.2', CFBundleDevelopmentRegion='zh_CN', CFBundleInfoDictionaryVersion='6.0',
+    CFBundleExecutable='Installer', CFBundlePackageType='APPL', CFBundleVersion='4',
+    CFBundleShortVersionString='1.2.1', CFBundleDevelopmentRegion='zh_CN', CFBundleInfoDictionaryVersion='6.0',
     MinimumOSVersion='18.0', UIDeviceFamily=[1], LSRequiresIPhoneOS=True, UILaunchScreen={},
     CFBundleSupportedPlatforms=['iPhoneOS'], CFBundleIcons=dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=['Icon'])),
     UIApplicationSceneManifest=dict(UIApplicationSupportsMultipleScenes=False, UISceneConfigurations={
