@@ -14,10 +14,13 @@
 #include <Protocol/RootStage.h>
 #include "MarbleScanout.h"
 #include "MarbleScanoutWire.h"
+#include "MarbleUbwcScanout.h"
 
 extern "C" {
 IOReturn native_marble_kernel_panel_control(uint32_t,uint32_t,volatile MARBLE_SCANOUT *);
 volatile uint64_t marble_scanout_state[17];
+volatile uint32_t marble_ubwc_state[16];
+volatile uint32_t marble_ubwc_flag_head[16];
 volatile uint64_t marble_panel_dcs_state[8];
 volatile uint32_t marble_panel_mode_state[12];
 volatile uint64_t marble_scanout_latch_ticks[2048];
@@ -169,6 +172,40 @@ MarbleScanoutLayout layout;
 MarbleScanoutOwnership ownership;
 bool ready, failed;
 IOLock *scanoutLock;
+constexpr uint32_t kScanoutPipeBases[8]={0x5000,0x7000,0x9000,0xb000,0x25000,0x27000,0x29000,0x2b000};
+IODeviceMemory *ubwcPoolMemory;
+MarbleUbwc::LinearBaseline ubwcLinear[8];
+MarbleUbwc::Companions ubwcCompanions;
+bool ubwcReady, ubwcActive;
+uint64_t ubwcPendingSeq, ubwcShownSeq;
+uint32_t ubwcPendingSlot = MarbleScanoutSlots;
+void applyPipePlan(const MarbleUbwc::PipePlan &plan) {
+    for (uint32_t j = 0; j < plan.count; ++j)
+        scanoutMdp[plan.writes[j].offset / 4] = plan.writes[j].value;
+}
+void restoreLinearPipes() {
+    const uint32_t mask = mailbox ? mailbox->pipe_mask : 0u;
+    for (unsigned i = 0; i < 8; ++i) if (mask & (1U << i)) {
+        const uint32_t base = kScanoutPipeBases[i];
+        scanoutMdp[(base + MarbleUbwc::kSsppSrc1Addr) / 4] = 0u;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrc2Addr) / 4] = 0u;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrc3Addr) / 4] = 0u;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrcYstride0) / 4] = ubwcLinear[i].ystride0;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrcYstride1) / 4] = 0u;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrcFormat) / 4] = ubwcLinear[i].srcFormat;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrcUnpackPattern) / 4] = ubwcLinear[i].unpackPattern;
+        scanoutMdp[(base + MarbleUbwc::kSsppSrcOpMode) / 4] =
+            ubwcLinear[i].srcOpMode & ~MarbleUbwc::kMdpOpBwcEn;
+        scanoutMdp[(base + MarbleUbwc::kSsppUbwcStaticCtrl) / 4] = 0u;
+        scanoutMdp[(base + MarbleUbwc::kSsppFetchConfig) / 4] = ubwcLinear[i].fetchConfig;
+    }
+    if (mailbox && mailbox->flush_mask) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        scanoutMdp[0x16018 / 4] = mailbox->flush_mask;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    ubwcActive = false;
+}
 void refresh() {
     __asm__ volatile("dc ivac,%0\n\tdsb sy"::"r"(mailbox):"memory");
     marble_scanout_state[1]=mailbox->error;
@@ -225,6 +262,46 @@ bool configure() {
     OSSafeReleaseNULL(mdpMemory);
     if (!scanoutMdpMap) {marble_scanout_state[1]=8;return false;}
     scanoutMdp=reinterpret_cast<volatile uint32_t *>(scanoutMdpMap->getVirtualAddress());
+    // Probe UBWC 4.0 MDSS state and capture live linear SSPP baselines (read-only).
+    marble_ubwc_state[1] = scanoutMdp[MarbleUbwc::kMdssUbwcDecHwVer / 4];
+    marble_ubwc_state[2] = scanoutMdp[MarbleUbwc::kMdssUbwcStaticReg / 4];
+    marble_ubwc_state[3] = scanoutMdp[MarbleUbwc::kMdssUbwcCtrl2Reg / 4];
+    marble_ubwc_state[4] = scanoutMdp[MarbleUbwc::kMdssUbwcPredModeReg / 4];
+    bool recordedPipe0 = false;
+    for (unsigned i = 0; i < 8; ++i) if (mailbox->pipe_mask & (1U << i)) {
+        const uint32_t pb = kScanoutPipeBases[i];
+        ubwcLinear[i].src0Addr      = scanoutMdp[(pb + MarbleUbwc::kSsppSrc0Addr) / 4];
+        ubwcLinear[i].ystride0      = scanoutMdp[(pb + MarbleUbwc::kSsppSrcYstride0) / 4];
+        ubwcLinear[i].srcFormat     = scanoutMdp[(pb + MarbleUbwc::kSsppSrcFormat) / 4];
+        ubwcLinear[i].unpackPattern = scanoutMdp[(pb + MarbleUbwc::kSsppSrcUnpackPattern) / 4];
+        ubwcLinear[i].srcOpMode     = scanoutMdp[(pb + MarbleUbwc::kSsppSrcOpMode) / 4];
+        ubwcLinear[i].fetchConfig   = scanoutMdp[(pb + MarbleUbwc::kSsppFetchConfig) / 4];
+        if (!recordedPipe0) {
+            recordedPipe0 = true;
+            marble_ubwc_state[5] = ubwcLinear[i].srcFormat;
+            marble_ubwc_state[6] = ubwcLinear[i].unpackPattern;
+            marble_ubwc_state[7] = ubwcLinear[i].srcOpMode;
+            marble_ubwc_state[8] = ubwcLinear[i].fetchConfig;
+            marble_ubwc_state[9] = ubwcLinear[i].ystride0;
+        }
+    }
+    unsigned ubwcBootArg = 0;
+    PE_parse_boot_argn("marble-ubwc", &ubwcBootArg, sizeof(ubwcBootArg));
+    ubwcPoolMemory = IODeviceMemory::withRange(MarbleUbwc::kCompanionPoolBase,
+                                               MarbleUbwc::kCompanionPoolBytes);
+    marble_ubwc_state[0] = (ubwcPoolMemory != nullptr) ? 1u : 0u;
+    ubwcReady = (ubwcBootArg == 1u &&
+                 ubwcPoolMemory != nullptr &&
+                 marble_ubwc_state[1] == MarbleUbwc::kMarbleDecVerExpected &&
+                 marble_ubwc_state[2] == MarbleUbwc::kMarbleMdssStaticVal &&
+                 marble_ubwc_state[3] == MarbleUbwc::kMarbleMdssCtrl2Val &&
+                 marble_ubwc_state[4] == MarbleUbwc::kMarbleMdssPredVal);
+    marble_ubwc_state[10] = ubwcReady ? 1u : 0u;
+    IOLog("MarbleUbwc: ready=%u pool=%u mdss=%x/%x/%x/%x pipe0=%x/%x/%x/%x/%u\n",
+          marble_ubwc_state[10], marble_ubwc_state[0],
+          marble_ubwc_state[1], marble_ubwc_state[2], marble_ubwc_state[3], marble_ubwc_state[4],
+          marble_ubwc_state[5], marble_ubwc_state[6], marble_ubwc_state[7],
+          marble_ubwc_state[8], marble_ubwc_state[9]);
     marble_scanout_state[2]=mailbox->pipe_mask;marble_scanout_state[3]=0x16000;
     marble_scanout_state[10]=mailbox->version;marble_scanout_state[11]=video.v_baseAddr;
     marble_scanout_state[12]=video.v_rowBytes;marble_scanout_state[13]=layout.slotBytes;
@@ -305,7 +382,7 @@ IOReturn flip(uint32_t slot, uint64_t timeoutNs=100000000) {
 extern "C" bool native_gop_scanout_active(void) {
     if (!ready) return false;
     IOLockLock(scanoutLock);
-    const bool active = !failed && (ownership.shown < MarbleScanoutSlots || ownership.pending < MarbleScanoutSlots);
+    const bool active = !failed && (ubwcActive || ownership.shown < MarbleScanoutSlots || ownership.pending < MarbleScanoutSlots);
     IOLockUnlock(scanoutLock);
     return active;
 }
@@ -362,6 +439,14 @@ extern "C" IOReturn native_gop_scanout_present(uint32_t slot) {
     if (!ready) return kIOReturnNotReady;
     IOLockLock(scanoutLock);
     if (failed) {IOLockUnlock(scanoutLock);return kIOReturnNotReady;}
+    if (ubwcActive) {
+        if (ubwcPendingSlot < MarbleScanoutSlots) {
+            uint64_t released = 0;
+            ubwcCompanions.latch(ubwcPendingSlot, ubwcPendingSeq, released);
+            ubwcPendingSlot = MarbleScanoutSlots;
+        }
+        restoreLinearPipes();
+    }
     IOReturn status=settlePending();
     if (!status && !ownership.begin(slot)) {IOLockUnlock(scanoutLock);return kIOReturnNotReady;}
     if (!status) {marble_scanout_state[8]=ownership.pending;status=scanoutCommit(slot);}
@@ -387,6 +472,113 @@ extern "C" bool native_gop_scanout_snapshot(void *output, uint64_t capacity) {
     }
     IOLockUnlock(scanoutLock);
     return mapping != nullptr;
+}
+extern "C" IOMemoryDescriptor *native_gop_scanout_ubwc_ring(uint32_t *slots,uint64_t *slotBytes,
+    uint32_t *bodyOffset,uint32_t *bodyPitch,uint32_t *flagPitch) {
+    if (!slots || !slotBytes || !bodyOffset || !bodyPitch || !flagPitch || !configure()) return nullptr;
+    if (!ubwcReady || !ubwcPoolMemory) return nullptr;
+    ubwcPoolMemory->retain();
+    *slots = MarbleScanoutSlots;
+    *slotBytes = MarbleUbwc::kUbwcSlotBytes;
+    *bodyOffset = MarbleUbwc::kUbwcMetadataBytes;
+    *bodyPitch = MarbleUbwc::kUbwcBodyPitch;
+    *flagPitch = MarbleUbwc::kUbwcFlagPitch;
+    return ubwcPoolMemory;
+}
+extern "C" IOReturn native_gop_scanout_present_ubwc(uint32_t slot,uint64_t sequence,uint64_t token,
+    uint64_t producerSequence,uint32_t format,bool fenceComplete) {
+    if (!ready || !ubwcReady) return kIOReturnUnsupported;
+    IOLockLock(scanoutLock);
+    if (failed || ubwcCompanions.disabled()) {
+        marble_ubwc_state[12] = marble_ubwc_state[12] + 1;
+        IOLockUnlock(scanoutLock);
+        return kIOReturnUnsupported;
+    }
+    IOReturn status = settlePending();
+    if (!status && ubwcPendingSlot < MarbleScanoutSlots) {
+        uint64_t released = 0;
+        if (!ubwcCompanions.latch(ubwcPendingSlot, ubwcPendingSeq, released)) {
+            ubwcCompanions.decoderFault();
+            marble_ubwc_state[13] = marble_ubwc_state[13] + 1;
+            restoreLinearPipes();
+            IOLockUnlock(scanoutLock);
+            return kIOReturnIOError;
+        }
+        ubwcShownSeq = ubwcPendingSeq;
+        ubwcPendingSlot = MarbleScanoutSlots;
+    }
+    if (status) {
+        failed = true;
+        ubwcCompanions.decoderFault();
+        IOLockUnlock(scanoutLock);
+        return status;
+    }
+    // Check sticky decoder error status on active pipes before submitting a new UBWC frame.
+    const uint32_t mask = mailbox->pipe_mask, flush = mailbox->flush_mask;
+    for (unsigned i = 0; i < 8; ++i) if (mask & (1U << i)) {
+        const uint32_t err = scanoutMdp[(kScanoutPipeBases[i] + MarbleUbwc::kSsppUbwcErrorStatus) / 4];
+        if (err & 0x7FFFFFFFu) {
+            ubwcCompanions.decoderFault();
+            marble_ubwc_state[13] = marble_ubwc_state[13] + 1;
+            marble_ubwc_state[14] = err;
+            restoreLinearPipes();
+            IOLockUnlock(scanoutLock);
+            return kIOReturnIOError;
+        }
+    }
+    const MarbleUbwc::Surface surf{
+        MarbleUbwc::kPanelWidth, MarbleUbwc::kPanelHeight, MarbleUbwc::kUbwcBodyPitch,
+        format, MarbleUbwc::kUbwcMetadataBytes, MarbleUbwc::kUbwcBodyBytes,
+        MarbleUbwc::kMarbleHbb, MarbleUbwc::kUbwcFlagPitch, MarbleUbwc::kUbwcSlotBytes
+    };
+    const MarbleUbwc::Proof proof{
+        marble_ubwc_state[1], MarbleUbwc::kMarbleDecVerExpected, format,
+        MarbleUbwc::kMarbleHbb, ubwcReady, fenceComplete, marble_ubwc_state[13]
+    };
+    const auto action = ubwcCompanions.submit(slot, sequence, true, token, producerSequence, surf, proof);
+    if (action != MarbleUbwc::Companions::Action::Compressed) {
+        marble_ubwc_state[12] = marble_ubwc_state[12] + 1;
+        IOLockUnlock(scanoutLock);
+        return kIOReturnNotReady;
+    }
+    if (scanoutMdp[0x16018 / 4] & flush) {
+        marble_ubwc_state[12] = marble_ubwc_state[12] + 1;
+        IOLockUnlock(scanoutLock);
+        return kIOReturnBusy;
+    }
+    for (unsigned i = 0; i < 8; ++i) if (mask & (1U << i)) {
+        const auto plan = MarbleUbwc::buildCompanionPlan(
+            kScanoutPipeBases[i], slot, ubwcLinear[i], surf, proof,
+            scanoutMdp[MarbleUbwc::kMdssUbwcStaticReg / 4],
+            scanoutMdp[MarbleUbwc::kMdssUbwcCtrl2Reg / 4],
+            scanoutMdp[MarbleUbwc::kMdssUbwcPredModeReg / 4]);
+        if (!plan.compressed) {
+            ubwcCompanions.decoderFault();
+            restoreLinearPipes();
+            marble_ubwc_state[12] = marble_ubwc_state[12] + 1;
+            IOLockUnlock(scanoutLock);
+            return kIOReturnUnsupported;
+        }
+        applyPipePlan(plan);
+    }
+    if (!marble_ubwc_state[11] && ubwcPoolMemory) {
+        if (auto *fmap = ubwcPoolMemory->map(kIOMapAnywhere | kIOMapWriteCombineCache)) {
+            auto *fw = reinterpret_cast<const volatile uint32_t *>(
+                fmap->getVirtualAddress() + uint64_t(slot) * MarbleUbwc::kUbwcSlotBytes);
+            for (unsigned j = 0; j < 16; ++j) marble_ubwc_flag_head[j] = fw[j];
+            fmap->release();
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    scanoutMdp[0x16018 / 4] = flush;
+    __asm__ volatile("dsb sy" ::: "memory");
+    ubwcActive = true;
+    ubwcPendingSlot = slot;
+    ubwcPendingSeq = sequence;
+    marble_ubwc_state[11] = marble_ubwc_state[11] + 1;
+    marble_scanout_wait_stats[0] = marble_scanout_wait_stats[0] + 1;
+    IOLockUnlock(scanoutLock);
+    return kIOReturnSuccess;
 }
 extern "C" void native_gop_scanout_restore() {
     if (!ready) return;

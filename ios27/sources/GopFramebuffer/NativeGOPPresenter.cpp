@@ -29,6 +29,8 @@ void native_legacy_gpu_complete(void *display,int status);
 void native_legacy_gpu_copied(void *,uint64_t) __attribute__((weak_import));
 IOMemoryDescriptor *native_gop_scanout_ring(uint32_t *,uint64_t *) __attribute__((weak_import));
 IOReturn native_gop_scanout_present(uint32_t) __attribute__((weak_import));
+IOMemoryDescriptor *native_gop_scanout_ubwc_ring(uint32_t *,uint64_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+IOReturn native_gop_scanout_present_ubwc(uint32_t,uint64_t,uint64_t,uint64_t,uint32_t,bool) __attribute__((weak_import));
 void native_gop_scanout_restore(void) __attribute__((weak_import));
 }
 class NativeGOPClient;
@@ -62,6 +64,7 @@ class NativeGOPPresenter : public IOService {
     bool scanoutConfigured=false;
     IOReturn waitSwap(task_t,uint64_t timeoutMs,NGPSwap *,uint32_t *target=nullptr);
     IOReturn completeSwap(uint64_t sequence,int status);
+    IOReturn completeUbwcSwap(const NGPUbwcComplete &);
     void abandonSwap();
     task_t waitingTask=TASK_NULL, swapTask=TASK_NULL;
 public:
@@ -71,6 +74,7 @@ public:
     void setMemorySource(IOService *source) {memorySource=source;}
     static IOReturn handoffCall(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize);
     static IOMemoryDescriptor *handoffMemory();
+    static IOMemoryDescriptor *handoffUbwcMemory();
     bool offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height,uint32_t format,uint64_t tag=0);
 private:
     IOReturn transfer(task_t,const NGPPresent &,NGPTransfer *);
@@ -271,6 +275,32 @@ IOReturn NativeGOPPresenter::completeSwap(uint64_t sequence,int status) {
     native_legacy_gpu_complete(done.display,status);
     return scanoutRing && status?status:kIOReturnSuccess;
 }
+IOReturn NativeGOPPresenter::completeUbwcSwap(const NGPUbwcComplete &q) {
+    if(!scanoutRing || !&native_gop_scanout_present_ubwc)return kIOReturnUnsupported;
+    IOLockLock(gate);
+    if(!swap.offered || !swap.delivered || swap.sequence!=q.sequence || q.target>=scanoutBuffers) {
+        IOLockUnlock(gate);return kIOReturnBadArgument;
+    }
+    const auto tag=swap.tag;void *display=swap.display;
+    IOLockUnlock(gate);
+    if(q.status)return kIOReturnUnsupported;
+    const IOReturn rc=native_gop_scanout_present_ubwc(q.target,q.sequence,q.token,q.producer_sequence,q.format,q.fence_complete!=0);
+    // Keep swap alive on failure so the client can immediately render linearly into 0x5343 and send COMPLETE_SWAP.
+    if(rc!=kIOReturnSuccess)return rc;
+    IOLockLock(gate);
+    if(!swap.offered || !swap.delivered || swap.sequence!=q.sequence) {IOLockUnlock(gate);return kIOReturnBadArgument;}
+    auto done=swap;swap={};swapTask=TASK_NULL;presenting=true;
+    IOLockUnlock(gate);
+    if(tag && &native_legacy_gpu_copied)native_legacy_gpu_copied(display,tag);
+    IOLockLock(gate);
+    nextTarget=(q.target+1)%scanoutBuffers;
+    presenting=false;IOLockWakeup(gate,&swap,false);
+    IOLockUnlock(gate);
+    OSSafeReleaseNULL(done.map);done.memory->release();
+    native_gop_gpu_completions=native_gop_gpu_completions+1;
+    native_legacy_gpu_complete(done.display,kIOReturnSuccess);
+    return kIOReturnSuccess;
+}
 // The client went away with a frame outstanding: the display driver is told it failed, so it can use its own path instead of waiting forever.
 // The kept mappings go with the client (its task's mappings, the surfaces they hold).
 void NativeGOPPresenter::dropKept() {
@@ -355,6 +385,24 @@ IOReturn NativeGOPPresenter::handoffCall(uint32_t op,task_t task,const void *in,
         NGPComplete q={};memcpy(&q,in,sizeof(q));
         return p->completeSwap(q.sequence,(int)q.status);
     }
+    case NGP_METHOD_UBWC_MODE: {
+        p->configureScanout();
+        if(inSize || !out || outSize!=sizeof(NGPUbwcMode))return kIOReturnBadArgument;
+        NGPUbwcMode um={};
+        if(p->scanoutRing && &native_gop_scanout_ubwc_ring) {
+            uint32_t slots=0,bodyOff=0,bodyPitch=0,flagPitch=0;uint64_t slotBytes=0;
+            if(IOMemoryDescriptor *d=native_gop_scanout_ubwc_ring(&slots,&slotBytes,&bodyOff,&bodyPitch,&flagPitch)) {
+                um={1u,slots,NGP_UBWC_FMT_BGRA8888,(uint32_t)p->mode.width,(uint32_t)p->mode.height,bodyPitch,flagPitch,0u,slotBytes,bodyOff};
+                d->release();
+            }
+        }
+        memcpy(out,&um,sizeof(um));return kIOReturnSuccess;
+    }
+    case NGP_METHOD_COMPLETE_UBWC: {
+        if(!in || inSize!=sizeof(NGPUbwcComplete) || outSize)return kIOReturnBadArgument;
+        NGPUbwcComplete q={};memcpy(&q,in,sizeof(q));
+        return p->completeUbwcSwap(q);
+    }
     default:return kIOReturnUnsupported;
     }
 }
@@ -366,10 +414,19 @@ IOMemoryDescriptor *NativeGOPPresenter::handoffMemory() {
     if(memory)memory->retain();
     return memory;
 }
+IOMemoryDescriptor *NativeGOPPresenter::handoffUbwcMemory() {
+    NativeGOPPresenter *p=gHandoff;
+    if(!p || !p->gpuMode || !p->online || !&native_gop_scanout_ubwc_ring)return nullptr;
+    p->configureScanout();
+    if(!p->scanoutRing)return nullptr;
+    uint32_t slots=0,bodyOff=0,bodyPitch=0,flagPitch=0;uint64_t slotBytes=0;
+    return native_gop_scanout_ubwc_ring(&slots,&slotBytes,&bodyOff,&bodyPitch,&flagPitch);
+}
 extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize) {
     return NativeGOPPresenter::handoffCall(op,task,in,inSize,out,outSize);
 }
 extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void) {return NativeGOPPresenter::handoffMemory();}
+extern "C" IOMemoryDescriptor *native_gop_handoff_ubwc_memory(void) {return NativeGOPPresenter::handoffUbwcMemory();}
 IOReturn NativeGOPPresenter::newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **out) {
     if(!out || type)return kIOReturnBadArgument;
     *out=nullptr;NativeGOPClient *client=new NativeGOPClient;if(!client)return kIOReturnNoMemory;
