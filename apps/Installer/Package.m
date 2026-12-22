@@ -38,6 +38,9 @@ NSDictionary *PackageInfo(NSURL *url) {
                                    @"CFBundleShortVersionString",@"CFBundleVersion"])
                 if ([info[k] isKindOfClass:NSString.class] && [info[k] length]) fields[k] = info[k];
             if (!fields[@"CFBundleIdentifier"]) break;
+            NSString *exe = info[@"CFBundleExecutable"];
+            if ([exe isKindOfClass:NSString.class] && exe.length && [exe isEqual:exe.lastPathComponent])
+                fields[@"ExecutablePath"] = [[@(path) stringByDeletingLastPathComponent] stringByAppendingPathComponent:exe];
             result = fields;
         }
     }
@@ -45,28 +48,70 @@ NSDictionary *PackageInfo(NSURL *url) {
     return result;
 }
 
-#ifndef PACKAGE_TEST
-// Installation entry point shared with UniXNU's scripts/appsync/appinst.m.
-@interface NSObject (Workspace)
-+ (id)defaultWorkspace;
-- (BOOL)installApplication:(NSURL *)url withOptions:(NSDictionary *)options error:(NSError **)error;
+#if !defined(PACKAGE_TEST) && !defined(REPACK_TEST)
+typedef void (^InstallResult)(NSString *);
+@interface MIInstallOptions : NSObject
+- (instancetype)initWithLegacyOptionsDictionary:(NSDictionary *)options;
+@end
+@interface IXAppInstallCoordinator : NSObject
++ (void)installApplication:(NSURL *)url consumeSource:(BOOL)consume
+                   options:(MIInstallOptions *)options
+       legacyProgressBlock:(void (^)(NSDictionary *))progress
+                completion:(void (^)(NSString *, NSError *))completion;
 @end
 
-NSString *InstallPackage(NSURL *copy, NSString *bundleID) {
-    @try {
-        dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
-        Class cls = NSClassFromString(@"LSApplicationWorkspace");
-        id ws = [cls respondsToSelector:@selector(defaultWorkspace)] ? [cls defaultWorkspace] : nil;
-        if (![ws respondsToSelector:@selector(installApplication:withOptions:error:)])
-            return @"系统安装服务不可用。";
-        NSError *error = nil;
-        if ([ws installApplication:copy withOptions:@{@"ApplicationType":@"User",
-                 @"CFBundleIdentifier":bundleID} error:&error]) return nil;
-        return error ? [NSString stringWithFormat:@"%@\n%@ · %ld", error.localizedDescription,
-                        error.domain, (long)error.code] : @"系统拒绝安装此应用。";
-    } @catch (NSException *ex) { return ex.reason ?: ex.name; }
+static NSString *InstallFailure(NSError *error) {
+    NSMutableArray *messages = [NSMutableArray array];
+    for (NSUInteger i = 0; error && i < 5; ++i) {
+        [messages addObject:[NSString stringWithFormat:@"%@\n%@ · %ld",
+                             error.localizedDescription, error.domain, (long)error.code]];
+        error = error.userInfo[NSUnderlyingErrorKey];
+    }
+    return [messages componentsJoinedByString:@"\n"];
 }
-#else
+
+NSString *Repack(NSURL *, NSURL *, NSString *);
+
+static BOOL MissingIdentifier(NSError *error) {
+    for (NSUInteger i = 0; error && i < 5; ++i) {
+        if ([error.domain isEqual:@"MIInstallerErrorDomain"] && error.code == 63) return YES;
+        error = error.userInfo[NSUnderlyingErrorKey];
+    }
+    return NO;
+}
+
+static void Submit(NSURL *copy, NSString *bundleID, BOOL retry, InstallResult finish) {
+    @try {
+        dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/InstallCoordination.framework/InstallCoordination", RTLD_NOW);
+        Class coordinator = NSClassFromString(@"IXAppInstallCoordinator");
+        Class optionClass = NSClassFromString(@"MIInstallOptions");
+        if (![coordinator respondsToSelector:@selector(installApplication:consumeSource:options:legacyProgressBlock:completion:)] ||
+            ![optionClass instancesRespondToSelector:@selector(initWithLegacyOptionsDictionary:)]) {
+            finish(@"系统安装服务不可用。");
+            return;
+        }
+        MIInstallOptions *options = [[optionClass alloc] initWithLegacyOptionsDictionary:
+            @{@"ApplicationType":@"User", @"CFBundleIdentifier":bundleID}];
+        [coordinator installApplication:copy consumeSource:!retry options:options
+            legacyProgressBlock:nil completion:^(NSString *identifier, NSError *error) {
+                if (retry && MissingIdentifier(error)) {
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+                        NSURL *updated = [copy.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"update.ipa"];
+                        NSString *failure = Repack(copy,updated,bundleID);
+                        if (failure) finish(failure);
+                        else dispatch_async(dispatch_get_main_queue(), ^{ Submit(updated,bundleID,NO,finish); });
+                    });
+                } else if (error) finish(InstallFailure(error));
+                else if (![identifier isEqualToString:bundleID]) finish(@"安装服务返回的应用标识与安装包不一致。");
+                else finish(nil);
+            }];
+    } @catch (NSException *ex) { finish(ex.reason ?: ex.name); }
+}
+void InstallPackage(NSURL *copy, NSString *bundleID, InstallResult finish) {
+    Submit(copy,bundleID,YES,finish);
+}
+#elif defined(PACKAGE_TEST)
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc != 2) return 2;

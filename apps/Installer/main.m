@@ -3,7 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSDictionary *PackageInfo(NSURL *);
-NSString *InstallPackage(NSURL *, NSString *);
+void InstallPackage(NSURL *, NSString *, void (^)(NSString *));
 
 @interface Installer : UIViewController <UIDocumentPickerDelegate>
 @property UILabel *headline, *detail, *metadata;
@@ -162,8 +162,7 @@ NSString *InstallPackage(NSURL *, NSString *);
     self.busy = YES;
     NSString *name = self.headline.text;
     [self show:@"正在安装" detail:name symbol:@"arrow.down.app"];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-        NSString *failure = InstallPackage(self.staged,self.bundleID);
+    InstallPackage(self.staged, self.bundleID, ^(NSString *failure) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             [self discard];

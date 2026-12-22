@@ -2,6 +2,8 @@
 import plistlib
 import subprocess
 import tempfile
+import shutil
+import signer
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -11,8 +13,8 @@ bundle = 'org.unixnu.marble.Installer'
 run = lambda *args: subprocess.run(args, cwd=here, check=True)
 uti = 'com.apple.itunes.ipa'
 info = dict(CFBundleIdentifier=bundle, CFBundleDisplayName='安装器', CFBundleName='Installer',
-    CFBundleExecutable='Installer', CFBundlePackageType='APPL', CFBundleVersion='1',
-    CFBundleShortVersionString='1.0', CFBundleDevelopmentRegion='zh_CN', CFBundleInfoDictionaryVersion='6.0',
+    CFBundleExecutable='Installer', CFBundlePackageType='APPL', CFBundleVersion='3',
+    CFBundleShortVersionString='1.2', CFBundleDevelopmentRegion='zh_CN', CFBundleInfoDictionaryVersion='6.0',
     MinimumOSVersion='18.0', UIDeviceFamily=[1], LSRequiresIPhoneOS=True, UILaunchScreen={},
     CFBundleSupportedPlatforms=['iPhoneOS'], CFBundleIcons=dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=['Icon'])),
     UIApplicationSceneManifest=dict(UIApplicationSupportsMultipleScenes=False, UISceneConfigurations={
@@ -23,8 +25,9 @@ info = dict(CFBundleIdentifier=bundle, CFBundleDisplayName='安装器', CFBundle
     UTImportedTypeDeclarations=[dict(UTTypeIdentifier=uti,UTTypeDescription='iOS App Archive',
         UTTypeConformsTo=['public.zip-archive'],UTTypeTagSpecification={'public.filename-extension':['ipa']})])
 rights = {'application-identifier':bundle,
-    'com.apple.private.mobileinstall.allowedSPI':['Install','InstallForLaunchServices'],
-    'com.apple.security.exception.mach-lookup.global-name':['com.apple.mobile.installd']}
+    'com.apple.private.InstallCoordination.allowed':True,
+    'com.apple.private.mobileinstall.allowedSPI':['InstallForLaunchServices'],
+    'com.apple.security.exception.mach-lookup.global-name':['com.apple.installcoordinationd','com.apple.mobile.installd']}
 with tempfile.TemporaryDirectory(dir=out) as folder:
     root = Path(folder)
     app = root/'Payload/Installer.app'
@@ -33,9 +36,12 @@ with tempfile.TemporaryDirectory(dir=out) as folder:
     ent = root/'Installer.entitlements'
     ent.write_bytes(plistlib.dumps(rights))
     sdk = subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
+    lib = signer.build(out)
+    shutil.copytree(lib/'licenses',app/'Licenses')
     run('xcrun','clang','-isysroot',sdk,'-target','arm64-apple-ios18.0','-fobjc-arc','-Os',
         '-Wall','-Werror','-framework','UIKit','-framework','UniformTypeIdentifiers','-framework','Foundation',
-        'main.m','Package.m','-larchive','-o',app/'Installer')
+        'main.m','Package.m','Repack.m',lib/'ldid-library.o',lib/'libcrypto.a',lib/'libplist.a',
+        '-lc++','-larchive','-Wl,-dead_strip','-o',app/'Installer')
     run('xcrun','swift',here/'icon.swift',app)
     run('codesign','-f','-s','-','--entitlements',ent,'--generate-entitlement-der',app)
     run('codesign','--verify','--deep','--strict',app)
