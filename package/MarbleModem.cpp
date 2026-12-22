@@ -12,6 +12,9 @@
 #include <libkern/crypto/sha2.h>
 #include "MarbleIpaFirmware.h"
 #include "MarbleRadioStatus.h"
+#if defined(MARBLE_IOS27)
+#include "MarbleMotionPolicy.h"
+#endif
 #include "MarbleRadioStage.h"
 #include "MarbleSimSlots.h"
 #include "MarbleNas.h"
@@ -68,6 +71,11 @@ extern void coachz_baseband_static_init(void) __asm__("__GLOBAL__sub_I_coachz_ba
 // [8] ms to ready, [9] GLINK rx msgs, [10] GLINK tx msgs, [11] QRTR rx pkts,
 // [12] QRTR tx pkts, [13] remote QMI services, [14] last SCM x0, [15] last SCM x1
 volatile int32_t native_modem_stats[16];
+#if defined(MARBLE_IOS27)
+extern volatile uint32_t native_xigua_input[40], marble_backlight_stats[8];
+// Normal/relaxed wait, each split into timeout and event wakeups.
+volatile uint64_t marble_radio_wait[4];
+#endif
 volatile uint32_t native_xigua_fwopen[20],native_xigua_fwextra[3];
 volatile uint32_t native_xigua_voice_events[12],native_xigua_voice_events2[12];
 volatile int32_t native_xigua_voice2[40];
@@ -2232,8 +2240,23 @@ void modemThread(void *, wait_result_t) {
     uint64_t lastReport = mach_absolute_time();
     unsigned seconds = 0, earlySamples = 0;
     uint64_t lastUim=lastReport;
+#if defined(MARBLE_IOS27)
+    MarbleMotion::RadioIdle idleRadio;
+#endif
     for (;;) {
+#if defined(MARBLE_IOS27)
+        // Keep the interrupt path immediate. Only relax the fallback timer
+        // with a confirmed sleeping panel and neither SIM using call audio.
+        const unsigned wait = idleRadio.sample(gBasebandConfigured,
+            marble_backlight_stats[0] != 3 || marble_backlight_stats[7],
+            gTxCount, baseband.rx_packets, baseband.tx.produced, baseband.tx.reclaimed,
+            native_xigua_input[12] != 0);
+        const uint32_t bits = waitEvents(wait);
+        idleRadio.event(bits);
+        ++marble_radio_wait[(wait == 8 ? 2 : 0) + (bits != 0)];
+#else
         const uint32_t bits = waitEvents(gBasebandConfigured ? 2 : 10);
+#endif
         service(bits | (gTxCount ? kEvSend : 0));
         if (gSlave&kFatal) {
             msReset();

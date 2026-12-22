@@ -14,9 +14,22 @@ def display_geometry():
 
 
 
-def display_layout():
+def display_layout(target='ios18'):
     display = display_geometry()
-    layout = tomllib.loads((DEVICE / 'profiles/marble-display.toml').read_text())['layout']
+    key = 'layout_ios27' if target == 'ios27' else 'layout'
+    layout = tomllib.loads((DEVICE / 'profiles/marble-display.toml').read_text())[key]
+    if target == 'ios27':
+        w, h = display['width_pixels'], display['height_pixels']
+        if ((layout['standard_width_pixels'], layout['standard_height_pixels']) != (w, h)
+                or layout['logical_width'] * display['scale'] != w
+                or layout['reference_height'] * display['scale'] != h
+                or layout['zoomed_width_pixels'] * h != layout['zoomed_height_pixels'] * w):
+            raise ValueError('Inconsistent Marble canvas or zoom aspect ratio')
+        # SpringBoard uses its sensor rectangle as the visible island.
+        sw, sh, top = (layout['sensor_' + key + '_pixels'] for key in ('width', 'height', 'top'))
+        if not (0 < layout['cutout_width_pixels'] < sw < w and sw > sh > 0
+                and 0 < top < layout['cutout_height_pixels'] <= top + sh < h):
+            raise ValueError('Marble needs a horizontal inset aperture covering the camera')
     native_scale = display['width_pixels'] / layout['logical_width']
     return dict(layout, point_scale=native_scale, artwork_scale=display['scale'], logical_zoom=1.0,
                 logical_height=layout['standard_height_pixels'] / display['scale'],
@@ -24,14 +37,23 @@ def display_layout():
                 native_points_scale=native_scale)
 
 
+def display_job_environment(target):
+    """Set the embedded window server canvas before Core Animation initializes."""
+    if target != 'ios27':
+        return {}
+    width, height = display_layout(target)['compositor_size']
+    return {'com.apple.backboardd': {'CA_CANVAS_WIDTH': str(width), 'CA_CANVAS_HEIGHT': str(height)}}
+
+
 def write_ui_header(path, target):
     display = display_geometry()
-    identity = tomllib.loads((DEVICE / 'profiles/ios-18.7.11-22H384.toml').read_text())['ui_identity']
-    category = identity['screen_category'] if target == 'ios18' else -1
-    layout = tomllib.loads((DEVICE / 'profiles/marble-display.toml').read_text())['layout']
-    native_scale = display['width_pixels'] / layout['logical_width']
+    profile = {'ios18': 'ios-18.7.11-22H384.toml', 'ios27': 'os/ios-27.2-24B119/profile.toml'}.get(target)
+    category = tomllib.loads((DEVICE / 'profiles' / profile).read_text())['ui_identity']['screen_category'] if profile else -1
+    layout = display_layout(target)
+    native_scale = layout['native_points_scale']
     path.write_text(f'''// Generated from the device display and OS identity profiles.
 #define MARBLE_UI_SCREEN_CATEGORY {category}
+#define MARBLE_UI_SINGLE_CUTOUT {int(layout.get('single_cutout', False))}
 #define MARBLE_UI_ZOOMED_SCREEN_CATEGORY {layout['zoomed_screen_category']}
 #define MARBLE_UI_STANDARD_WIDTH {layout['standard_width_pixels']}.0
 #define MARBLE_UI_STANDARD_HEIGHT {layout['standard_height_pixels']}.0

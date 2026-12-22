@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoPool.h"
 #include <IOKit/IOLib.h>
+#if defined(MARBLE_IOS27_GPU)
+#include <mach/vm_param.h>
+#endif
 extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);
 extern "C" uint64_t gPhysBase,gPhysSize;   /* the kernel's own DRAM: what phystokv covers and the VM manages */
 extern "C" {volatile uint32_t native_adreno_pool_state[12]={0,0,0,0,0,0,0,0,0,0,~0u,0},native_adreno_pool_fallbacks[8];
@@ -161,6 +164,9 @@ extern "C" IOReturn native_adreno_pool_add(uint64_t physical,uint64_t bytes)
 {
     IOReturn status=kIOReturnSuccess;
     if(!physical || !bytes || ((physical|bytes)&4095) || physical>UINT64_MAX-bytes || bytes/4096>SIZE_MAX/2)status=kIOReturnBadArgument;
+#if defined(MARBLE_IOS27_GPU)
+    if((physical|bytes)&PAGE_MASK)status=kIOReturnBadArgument;
+#endif
     /* Memory the VM manages is never the pool's: the VM would hand the same page to someone else. */
     else if(!gPhysSize || !(physical+bytes<=gPhysBase || (physical>=gPhysBase && physical-gPhysBase>=gPhysSize)))status=kIOReturnNotPermitted;
     IOLock *const adding=status?nullptr:lockOnce(&registration),*const lock=status?nullptr:lockOnce(&poolGate);
@@ -211,6 +217,10 @@ IOReturn NativeAdrenoPoolAllocate(size_t bytes,uint64_t limit,bool write_combine
     if(!out)return kIOReturnBadArgument;
     *out=nullptr;
     if(!bytes || (bytes&4095))return kIOReturnBadArgument;
+#if defined(MARBLE_IOS27_GPU)
+    // Route sub-page requests to a private VM object, never share a CPU page between clients.
+    if(bytes&PAGE_MASK)return kIOReturnUnsupported;
+#endif
     if(!NativeAdrenoPoolUsable()) {noteFallback(NativeAdrenoPoolNoRange);return kIOReturnUnsupported;}
     /* A BO with the default attribute is cleaned through the kernel's cacheable physical aperture, which has no pool page. */
     if(!write_combined) {noteFallback(NativeAdrenoPoolKind);return kIOReturnUnsupported;}
