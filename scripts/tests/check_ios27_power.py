@@ -1,5 +1,6 @@
 """Check the assembled 24C101 power runtime against the cellular base."""
 import plistlib
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build_ios27_power import base, output, validate, DEVICE
 from prepare_phone_resources import unpack_addon
 
+from build_ios18_arm64e import read_adt
+
+tree, _ = read_adt((output / 'stage/EFI/UniXNU/Payloads/kernel.macho.adt').read_bytes())
+product = next(node[0] for node in tree[1] if node[0]['name'] == b'product\0')
+assert struct.unpack('<II', product['display-corner-radius']) == (33, 1)
+assert struct.unpack('<I', product['artwork-scale-factor']) == (3,)
 old = validate(base)
 new = validate(output)
 assert old['data_uuid'] == new['data_uuid']

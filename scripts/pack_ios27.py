@@ -282,7 +282,7 @@ def main():
     identity_keys = ('product-name', 'product-description', 'artwork-device-idiom',
                      'artwork-device-subtype', 'artwork-scale-factor', 'artwork-display-gamut',
                      'compatible-device-fallback', 'thin-bezel', 'large-format-phone',
-                     'display-corner-radius', 'island-notch-location', 'chrome-identifier',
+                     'island-notch-location', 'chrome-identifier',
                      'oled-display', 'udid-version')
     for key in identity_keys:
         product.pop(key, None)
@@ -319,6 +319,7 @@ def main():
     chosen[0]['marble-display-size'] = struct.pack('<II', *layout['compositor_size'])
     chosen[0].pop('display-physical-size-mm', None)
     product['artwork-scale-factor'] = struct.pack('<I', geometry['scale'])
+    product['display-corner-radius'] = struct.pack('<II', layout['corner_radius_points'], 1)
     # Capability publishing follows the board hardware; both interfaces are
     # instantiated by the selected WCN6855 and actuator drivers.
     haptics = ({'name': b'haptics\0', 'supports-3rd-party-haptics': struct.pack('<I', 1),

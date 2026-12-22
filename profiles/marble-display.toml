@@ -12,5 +12,7 @@ logical_width = 393.0
 standard_width_pixels = 1179
 standard_height_pixels = 2556
 reference_pixels_per_inch = 460
+# System corner radius for iOS window and launch transitions, in points.
+corner_radius_points = 33
 # Measured physical panel geometry, expressed in scanout pixels.
 corner_radius_pixels = 100.0

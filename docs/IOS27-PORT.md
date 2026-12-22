@@ -24,6 +24,8 @@
 
 ### 24C101 通知中心、搜索与电源管理
 
+系统圆角取自 `profiles/marble-display.toml` 的 `corner_radius_points`。打包时写入设备树 `product/display-corner-radius`，真机从 55 pt 调整为 33 pt，缩放为 3 倍，画布为 1179×2556。
+
 - SpringBoard 启动环境开启 `SpringBoard/CornerPocket` 与 `IntelligenceFlow/Campo`。本版 SBCoverSheetGrabberManager 检查 SBAssistantIslandWorkspace。N104 缺少 Siri AI.app，全局开启工作区会使搜索手势失效。MarblePhoneUI 在通知中心设置锁屏环境期间选择 Campo，并启用对应抓手。桌面走本机 Spotlight。真机确认时钟展开动画与搜索输入同时可用。
 - 真机启动清单移除 photoanalysisd、mediaanalysisd 和 mediaanalysisd.service，保留 assetsd、cloudphotod 和照片文件。图库场景、人脸和媒体语义分析停用。
 - 墙充熄屏时 powerexperienced 多次在工作线程退出时崩溃。24C101 的 _pthread_exit 在 TSD 析构后调用 _os_semaphore_dispose，semaphore_destroy 失败触发断言。MarblePowerThreads 在该进程的线程析构时释放缓存信号量的发送权，由 XNU 的 semaphore_no_senders 回收对象。主机回归入口为 `scripts/tests/check_ios27_power.py`。两次临时启动中，解锁与熄屏期间电源进程保持原 PID，旧版退出崩溃未复现。Mac 连接时 mobile_assertion_agent 持有 com.apple.iTunes 防休眠请求，熄屏样本属于连接主机的运行状态。Apple SMC 写入与充电时长预测仍报错，长时墙充待测。
