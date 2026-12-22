@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdbool.h>
@@ -77,10 +78,49 @@ static void installComposition(void)
     dispatch_async_f(dispatch_get_main_queue(), NULL, configureDisplays);
 }
 
+// QuartzCore iOS 27.3.1 (24C101): enable CAEnableFramebufferCompression in
+// backboardd so CA::OGL::MetalContext::get_surface skips AGX hardware
+// tile-store rotation (bit 0x400 / setRotation:) and landscape apps render via
+// standard GPU shader rotation (matching iOS 18.7.11 22H384 behavior).
+static bool hwRotDisabled;
+static void installDisableHardwareSurfaceRotation(const struct mach_header *header, intptr_t slide)
+{
+    if (__atomic_load_n(&hwRotDisabled, __ATOMIC_ACQUIRE)) return;
+    if (!header || header->magic != MH_MAGIC_64) return;
+    if (strcmp(getprogname(), "backboardd") != 0) return;
+    static const uint8_t kQuartzCoreUUID[16] = {
+        0xf4, 0x90, 0xad, 0x80, 0x44, 0x16, 0x30, 0xa1,
+        0xb0, 0x81, 0xd7, 0xcd, 0x13, 0x86, 0xac, 0x61
+    };
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
+    const uint8_t *cmd = (const uint8_t *)(mh + 1);
+    bool matched = false;
+    for (uint32_t i = 0; i < mh->ncmds; ++i) {
+        const struct load_command *lc = (const struct load_command *)cmd;
+        if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(struct uuid_command)) {
+            const struct uuid_command *uc = (const struct uuid_command *)lc;
+            if (memcmp(uc->uuid, kQuartzCoreUUID, 16) == 0) matched = true;
+            break;
+        }
+        if (lc->cmdsize == 0) break;
+        cmd += lc->cmdsize;
+    }
+    if (!matched) return;
+    const uint32_t *helper = (const uint32_t *)((uintptr_t)0x18438890cULL + (uintptr_t)slide);
+    const uint32_t *callSite = (const uint32_t *)((uintptr_t)0x18438a5dcULL + (uintptr_t)slide);
+    if (helper[0] != 0x90335e48u || helper[1] != 0xf943ed08u ||
+        helper[7] != 0x395f8129u || helper[8] != 0x0a280128u ||
+        *callSite != 0x97fff8ccu) return;
+    volatile uint8_t *fbcFlag = (volatile uint8_t *)((uintptr_t)0x1eaf507e0ULL + (uintptr_t)slide);
+    volatile int64_t *fbcOnce = (volatile int64_t *)((uintptr_t)0x1eaf507d8ULL + (uintptr_t)slide);
+    __atomic_store_n(fbcFlag, (uint8_t)1u, __ATOMIC_RELEASE);
+    __atomic_store_n(fbcOnce, (int64_t)-1LL, __ATOMIC_RELEASE);
+    __atomic_store_n(&hwRotDisabled, true, __ATOMIC_RELEASE);
+}
+
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
-    (void)header;
-    (void)slide;
+    installDisableHardwareSurfaceRotation(header, slide);
     installComposition();
 }
 
