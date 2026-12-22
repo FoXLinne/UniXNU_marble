@@ -168,8 +168,77 @@ static void installCornerPocket(void)
     method_setImplementation(setter, (IMP)setLockEnvironment);
 }
 
+#ifdef MARBLE_DISPLAY_RADIUS
+// 24C101 also derives corners from SBHDisplayCornerMetricsForScreenType.
+// Its four CGFloat results are used independently of the product ADT.
+typedef struct { double a, b, c, d; } MarbleCorners;
+static IMP screenRadius, unscaledRadius;
+static SEL isEmbedded;
+static unsigned installedRadii;
+
+static double deviceRadius(id screen, SEL selector)
+{
+    if (((BOOL (*)(id, SEL))objc_msgSend)(screen, isEmbedded))
+        return MARBLE_DISPLAY_RADIUS;
+    IMP original = selector == sel_registerName("_displayCornerRadius") ? screenRadius : unscaledRadius;
+    return ((double (*)(id, SEL))original)(screen, selector);
+}
+
+static MarbleCorners displayCorners(id object, SEL selector)
+{
+    (void)object;
+    (void)selector;
+    const double radius = MARBLE_DISPLAY_RADIUS;
+    return (MarbleCorners){radius, radius, radius, radius};
+}
+
+static void installDisplayRadii(void)
+{
+    if (installedRadii == 7) return;
+    if (!(installedRadii & 1)) {
+        Class screen = objc_lookUpClass("UIScreen");
+        if (screen) {
+            isEmbedded = sel_registerName("_isEmbeddedScreen");
+            Method scaled = class_getInstanceMethod(screen, sel_registerName("_displayCornerRadius"));
+            Method raw = class_getInstanceMethod(screen, sel_registerName("_displayCornerRadiusIgnoringZoom"));
+            if (class_getInstanceMethod(screen, isEmbedded) && signature(scaled, 'd', 0, "") &&
+                signature(raw, 'd', 0, "")) {
+                screenRadius = method_getImplementation(scaled);
+                unscaledRadius = method_getImplementation(raw);
+                method_setImplementation(scaled, (IMP)deviceRadius);
+                method_setImplementation(raw, (IMP)deviceRadius);
+                installedRadii |= 1;
+            }
+        }
+    }
+    if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 6; return; }
+    static const char *const targets[][2] = {
+        {"SBFluidSwitcherViewController", "displayCornerRadii"},
+        {"SBDeviceApplicationSceneViewController", "_displayCornerRadii"},
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned bit = 2u << i;
+        if (installedRadii & bit) continue;
+        Class cls = objc_lookUpClass(targets[i][0]);
+        if (!cls) continue;
+        Method method = class_getInstanceMethod(cls, sel_registerName(targets[i][1]));
+        if (!signature(method, '{', 0, "")) continue;
+        char *type = method_copyReturnType(method);
+        const char *fields = type ? strchr(type, '=') : NULL;
+        bool matches = fields && !strcmp(fields, "=dddd}");
+        free(type);
+        if (!matches) continue;
+        method_setImplementation(method, (IMP)displayCorners);
+        installedRadii |= bit;
+    }
+}
+#endif
+
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
+#ifdef MARBLE_DISPLAY_RADIUS
+    installDisplayRadii();
+#endif
     installCornerPocket();
     installDisableHardwareSurfaceRotation(header, slide);
     installComposition();
@@ -226,6 +295,9 @@ __attribute__((constructor)) static void initialize(void)
     const char *flags = getenv("FEATUREFLAGS_ENABLED");
     wantsCornerPocket = flags && !strcmp(getprogname(), "SpringBoard") &&
         strstr(flags, "SpringBoard/CornerPocket") && strstr(flags, "IntelligenceFlow/Campo");
+#ifdef MARBLE_DISPLAY_RADIUS
+    installDisplayRadii();
+#endif
     installCornerPocket();
     purgeStaleIconCacheOnce();
     installComposition();

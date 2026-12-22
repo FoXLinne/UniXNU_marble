@@ -5,6 +5,7 @@ import shutil
 import struct
 import subprocess
 
+from marble_display_geometry import display_layout
 from marble_native_metal import IOS_TARGET, NM_REPO, build_plugin, pack_addon, sign_4k, unpack_addon
 from build_ios27_runtime import OWNER
 from ios27_target import DEVICE, DEFAULT_OUTPUT, digest, save
@@ -22,6 +23,7 @@ def build_phone_ui_dylib(out_dir: Path, bundle: Path, sdk: str) -> Path:
         '-isysroot', sdk,
         '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
         '-I', DEVICE / 'package',
+        f"-DMARBLE_DISPLAY_RADIUS={display_layout()['corner_radius_points']}",
         DEVICE / 'package/MarblePhoneUI.m',
         DEVICE / 'package/MarbleIdlePolicy.m',
         '-lobjc', '-framework', 'CoreFoundation', '-framework', 'IOKit',
