@@ -11,6 +11,7 @@ static bool motionSB;
 static uint32_t motionLastWake, motionDirection, motionCount;
 static BOOL motionSeen;
 static MarbleLightState motionLight;
+static MarbleStockLightState stockLight;
 static MarbleRelativeLight relativeLight;
 static void motionAck(unsigned kind,unsigned n) {
     typedef kern_return_t (*WriteMetric)(io_registry_entry_t,CFStringRef,CFTypeRef);
@@ -98,6 +99,7 @@ static void motionBrightness(int32_t lux) {
     if (!motionPreference(CFSTR("AutoBrightnessEnable"),CFSTR("com.apple.CoreBrightness")) ||
         !motionPreference(CFSTR("AutoBrightness"),CFSTR("com.apple.springboard"))) {
         relativeLight=(MarbleRelativeLight){0};motionLight=(MarbleLightState){0};
+        stockLight=(MarbleStockLightState){0};
         motionLightStatus(1);return;
     }
     const MarbleDisplayLight *api=motionDisplayLight();
@@ -108,30 +110,48 @@ static void motionBrightness(int32_t lux) {
     if (!(slider>=0 && slider<=1)) {motionLightPercent=0;motionLightStatus(12);return;}
     const MarbleRelativeLight previousRelative=relativeLight;
     const MarbleLightState previousLight=motionLight;
+    const MarbleStockLightState previousStock=stockLight;
     double target=-1;
+    uint32_t alsCrgb[7]={};
     uint32_t sample[3]={};
     if (lux==0) {
-        CFTypeRef raw=IORegistryEntryCreateCFProperty(motionService,CFSTR("MarbleRelativeLight"),NULL,0);
-        if (raw) {
-            if (CFGetTypeID(raw)==CFDataGetTypeID() && CFDataGetLength(raw)==sizeof(sample))
-                CFDataGetBytes(raw,CFRangeMake(0,sizeof(sample)),(UInt8 *)sample);
-            CFRelease(raw);
+        CFTypeRef rawCrgb=IORegistryEntryCreateCFProperty(motionService,CFSTR("MarbleAlsChannels"),NULL,0);
+        if (rawCrgb) {
+            if (CFGetTypeID(rawCrgb)==CFDataGetTypeID() && CFDataGetLength(rawCrgb)==sizeof(alsCrgb))
+                CFDataGetBytes(rawCrgb,CFRangeMake(0,sizeof(alsCrgb)),(UInt8 *)alsCrgb);
+            CFRelease(rawCrgb);
+        }
+        if (!alsCrgb[0]) {
+            CFTypeRef raw=IORegistryEntryCreateCFProperty(motionService,CFSTR("MarbleRelativeLight"),NULL,0);
+            if (raw) {
+                if (CFGetTypeID(raw)==CFDataGetTypeID() && CFDataGetLength(raw)==sizeof(sample))
+                    CFDataGetBytes(raw,CFRangeMake(0,sizeof(sample)),(UInt8 *)sample);
+                CFRelease(raw);
+            }
         }
     }
+    const uint32_t ageCrgb=(uint32_t)(uint64_t)(now*1000)-alsCrgb[1];
     const uint32_t age=(uint32_t)(uint64_t)(now*1000)-sample[1];
-    if (sample[0] && age<=2500) {
+    if (alsCrgb[0] && ageCrgb<=2500) {
+        relativeLight=(MarbleRelativeLight){0};
+        const int32_t estLux=marbleStockEstimateAmbientLuxMilli(
+            (double)alsCrgb[3]/1000.0,(double)alsCrgb[4]/1000.0,
+            (double)alsCrgb[5]/1000.0,(double)alsCrgb[6]/1000.0,
+            alsCrgb[2],0);
+        target=marbleStockAdjust(&stockLight,now,slider,estLux);
+    } else if (sample[0] && age<=2500) {
         target=marbleRelativeAdjust(&relativeLight,now,slider,sample[0],sample[2]);
     } else if (lux<=0 && (sample[0] || relativeLight.initialized)) {
         target=marbleRelativeExpire(&relativeLight,now,slider);
         if (target<0) {motionLightStatus(3);return;}
     } else if (lux>=0) {
         relativeLight=(MarbleRelativeLight){0};
-        target=marbleAdjust(&motionLight,now,slider,lux);
+        target=marbleStockAdjust(&stockLight,now,slider,lux);
     } else {motionLightStatus(3);return;}
     if (target<0) {motionLightStatus(4);return;}
     CFTypeRef transaction=api->begin(NULL);
     if (!transaction) {
-        relativeLight=previousRelative;motionLight=previousLight;
+        relativeLight=previousRelative;motionLight=previousLight;stockLight=previousStock;
         motionLightPercent=0;motionLightStatus(11);return;
     }
     @try {
@@ -205,8 +225,8 @@ static void motionAttach(void) {
         }
     }
     if (motionService) {motionRead();torchReconcile();}
-    // Slow reconciliation also covers late HID startup and missed/coalesced edges.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(motionInterest?2*NSEC_PER_SEC:NSEC_PER_SEC/2)),
+    // 250 ms polling covers 5 Hz ALS updates cleanly even if an edge notification coalesces.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(motionInterest?NSEC_PER_SEC/4:NSEC_PER_SEC/2)),
                    dispatch_get_main_queue(),^{motionAttach();});
 }
 static void installMotionUI(void) {

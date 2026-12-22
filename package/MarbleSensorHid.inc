@@ -10,7 +10,9 @@ volatile uint32_t marble_motion_stats[24];
 void marble_motion_publish(const uint32_t *,bool);
 #if MARBLE_ALS_BRIDGE
 uint64_t marble_light_snapshot(void);
+bool marble_als_snapshot(uint32_t out[8]);
 bool marble_light_publish(uint32_t,uint32_t,uint32_t);
+bool marble_als_publish(uint32_t,uint32_t,const uint32_t crgb[8]);
 #endif
 void native_touch_publish(unsigned,const uint8_t *);
 }
@@ -66,8 +68,11 @@ static void motionUpdate(const uint32_t *s) {
     if (!on || near || receiver || blank || light!=0 || !s || !seq) {
         lastSeq=seq;
         lastPublish=0;
-    } else if (seq!=lastSeq && (!lastPublish || now-lastPublish>=1000)) {
+    } else if (seq!=lastSeq && (!lastPublish || now-lastPublish>=200)) {
+        uint32_t crgb[8]={};
+        const bool haveCrgb=marble_als_snapshot(crgb) && crgb[0]==seq;
         if (marble_light_publish(seq,now,uint32_t(sample))) {
+            if (haveCrgb) marble_als_publish(seq,now,crgb);
             lastPublish=now;lastSeq=seq;
             m[18]=seq;m[19]=uint32_t(sample);m[20]=now;++m[21];
         }

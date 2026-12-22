@@ -189,11 +189,27 @@ static void reset_sensor(unsigned i)
 #if MARBLE_ALS_BRIDGE
 enum {kAuxLights=1};
 static uint64_t lightTicks, lightSnapshot;
+static uint32_t lightGen, lightCrgb[8];
 uint64_t marble_light_snapshot(void) {
     return __atomic_load_n(&lightSnapshot,__ATOMIC_ACQUIRE);
 }
+bool marble_als_snapshot(uint32_t out[8]) {
+    if (!out) return false;
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        uint32_t g0 = __atomic_load_n(&lightGen, __ATOMIC_ACQUIRE);
+        if (g0 & 1u) continue;
+        for (unsigned k = 0; k < 8; ++k) out[k] = lightCrgb[k];
+        uint32_t g1 = __atomic_load_n(&lightGen, __ATOMIC_ACQUIRE);
+        if (g0 == g1) return out[0] != 0u;
+    }
+    return false;
+}
 static void light_reset(void) {
     lightTicks=0;
+    uint32_t g = __atomic_load_n(&lightGen, __ATOMIC_RELAXED);
+    __atomic_store_n(&lightGen, g | 1u, __ATOMIC_RELEASE);
+    for (unsigned k = 0; k < 8; ++k) lightCrgb[k] = 0;
+    __atomic_store_n(&lightGen, (g | 1u) + 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&lightSnapshot,0,__ATOMIC_RELEASE);
 }
 static void light_capture(const MarbleSscStdEvent *ev, uint64_t ticks) {
@@ -208,6 +224,17 @@ static void light_capture(const MarbleSscStdEvent *ev, uint64_t ticks) {
     lightTicks=ticks;
     uint32_t seq=(uint32_t)(marble_light_snapshot()>>32)+1;
     if (!seq) seq=1;
+    uint32_t g = __atomic_load_n(&lightGen, __ATOMIC_RELAXED);
+    __atomic_store_n(&lightGen, g | 1u, __ATOMIC_RELEASE);
+    lightCrgb[0] = seq;
+    lightCrgb[1] = (uint32_t)ev->value_milli[1];
+    lightCrgb[2] = (uint32_t)ev->value_milli[4]; // C
+    lightCrgb[3] = (uint32_t)ev->value_milli[5]; // R
+    lightCrgb[4] = (uint32_t)ev->value_milli[6]; // G
+    lightCrgb[5] = (uint32_t)ev->value_milli[7]; // B
+    lightCrgb[6] = (uint32_t)ev->value_milli[2]; // gain
+    lightCrgb[7] = (uint32_t)ev->value_milli[3]; // integration time ms
+    __atomic_store_n(&lightGen, (g | 1u) + 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&lightSnapshot,((uint64_t)seq<<32)|(uint32_t)ev->value_milli[1],__ATOMIC_RELEASE);
 }
 #else

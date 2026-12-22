@@ -328,6 +328,17 @@ extern "C" bool marble_light_publish(uint32_t seq,uint32_t now,uint32_t signal) 
     data->release();
     return ok;
 }
+extern "C" bool marble_als_publish(uint32_t seq,uint32_t now,const uint32_t crgb[8]) {
+    auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE);
+    if (!p || !crgb) return false;
+    const uint32_t panelLevel=marble_backlight_stats[2];
+    const uint32_t sample[]={seq,now,panelLevel,crgb[2],crgb[3],crgb[4],crgb[5]};
+    auto *data=OSData::withBytes(sample,sizeof(sample));
+    if (!data) return false;
+    const bool ok=p->setProperty("MarbleAlsChannels",data);
+    data->release();
+    return ok;
+}
 #endif
 extern "C" void marble_motion_publish(const uint32_t *state,bool cover) {
     if (auto *p=__atomic_load_n(&motionPanel,__ATOMIC_ACQUIRE)) p->motion(state,cover);
