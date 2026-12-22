@@ -21,9 +21,12 @@
 - 保留休眠路径的 ARM64 汇编改用换行分隔指令，恢复计数频率读取、定时器使能、WFI 与 SEV。单调时钟由固件时间与持续运行的计数器提供。启用无线网络中断合并，实测短休眠约 0.7 秒。
 - USB 唤醒时，AppleUSBXDCI 的短轮询会记录 CSFTRST 超时。板级驱动继续等待硬件复位，卡住时恢复中继器与 PHY。IRQ 165 在工作循环拆除时进入 IOFilterInterruptEventSource::signalInterrupt，触发空指针 panic。注销时屏蔽中断并等待正在执行的回调结束。复测经历 44 次 USB 断电，主机恢复配对与读取。短休眠期间主机会暂时失去连接。
 - 显示驱动按触摸与提交负载调整翻页等待。静止桌面每秒约 30 次翻页，面板维持 120 Hz。蓝牙关闭的构建使用 24C101 有线音频插件集，移除音频重试注入。
-- 原图库批次有 51 项软失败，SceneNet 返回错误 9。mediaanalysisd 中的 Vision 请求对支持 CPU 的阶段选择 CPU。验收依据为真实图库批次的完成量及软失败数，预热任务单独统计。
 
-墙充熄屏复测时，输入电压约 8.8 V，电池净充入约 7.8 W。静置窗口内内核累计休眠约 90%，每秒约 1.5 次唤醒。电量超过 30% 后，调度器仍因 AcceleratedChargingMode 延期 photoanalysisd.backgroundanalysis。mediaanalysisd 的文本编码另有 E5 模型加载失败。powerexperienced 反复异常退出，launchd 记录 OS_REASON_FOUNDATION 1。需分别验证电源进程、文本编码和图库场景批次。
+### 24C101 待真机验证
+
+- SpringBoard 启动环境开启 `SpringBoard/CornerPocket` 与 `IntelligenceFlow/Campo`。本版 SBCoverSheetGrabberManager 检查 SBAssistantIslandWorkspace。MarblePhoneUI 在该组合下选择新版 Spotlight 工作区，保留 Siri 本身的可用性判断。验收时从状态栏时钟下拉并检查 Spotlight。
+- 启动清单移除 photoanalysisd、mediaanalysisd 和 mediaanalysisd.service，保留 assetsd、cloudphotod 和照片文件。图库场景、人脸和媒体语义分析停用。
+- 墙充熄屏时 powerexperienced 多次在工作线程退出时崩溃。24C101 的 _pthread_exit 在 TSD 析构后调用 _os_semaphore_dispose，semaphore_destroy 失败触发断言。MarblePowerThreads 在该进程的线程析构时释放缓存信号量的发送权，由 XNU 的 semaphore_no_senders 回收对象。主机回归入口为 `scripts/tests/check_ios27_power.py`。真机核对进程持续运行、休眠与充电功耗。
 
 ## 24B119 界面和无线网络修复
 

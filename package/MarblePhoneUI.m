@@ -118,8 +118,31 @@ static void installDisableHardwareSurfaceRotation(const struct mach_header *head
     __atomic_store_n(&hwRotDisabled, true, __ATOMIC_RELEASE);
 }
 
+// 24C101 couples the new Spotlight workspace to enhanced Siri availability.
+// Select the workspace locally, without changing Siri eligibility system-wide.
+static bool wantsCornerPocket;
+static BOOL enableIslandWorkspace(id object, SEL selector)
+{
+    (void)object;
+    (void)selector;
+    return YES;
+}
+
+static void installIslandWorkspace(void)
+{
+    if (!wantsCornerPocket) return;
+    Class cls = objc_lookUpClass("SBAssistantIslandWorkspace");
+    if (!cls) return;
+    Method method = class_getClassMethod(cls, sel_registerName("_computeEnabled"));
+    if (signature(method, 'B', 0, "")) {
+        method_setImplementation(method, (IMP)enableIslandWorkspace);
+        wantsCornerPocket = false;
+    }
+}
+
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
+    installIslandWorkspace();
     installDisableHardwareSurfaceRotation(header, slide);
     installComposition();
 }
@@ -172,6 +195,10 @@ static void purgeStaleIconCacheOnce(void)
 
 __attribute__((constructor)) static void initialize(void)
 {
+    const char *flags = getenv("FEATUREFLAGS_ENABLED");
+    wantsCornerPocket = flags && !strcmp(getprogname(), "SpringBoard") &&
+        strstr(flags, "SpringBoard/CornerPocket") && strstr(flags, "IntelligenceFlow/Campo");
+    installIslandWorkspace();
     purgeStaleIconCacheOnce();
     installComposition();
     _dyld_register_func_for_add_image(imageAdded);
