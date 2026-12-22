@@ -22,11 +22,11 @@
 - USB 唤醒时，AppleUSBXDCI 的短轮询会记录 CSFTRST 超时。板级驱动继续等待硬件复位，卡住时恢复中继器与 PHY。IRQ 165 在工作循环拆除时进入 IOFilterInterruptEventSource::signalInterrupt，触发空指针 panic。注销时屏蔽中断并等待正在执行的回调结束。复测经历 44 次 USB 断电，主机恢复配对与读取。短休眠期间主机会暂时失去连接。
 - 显示驱动按触摸与提交负载调整翻页等待。静止桌面每秒约 30 次翻页，面板维持 120 Hz。蓝牙关闭的构建使用 24C101 有线音频插件集，移除音频重试注入。
 
-### 24C101 待真机验证
+### 24C101 通知中心、搜索与电源管理
 
-- SpringBoard 启动环境开启 `SpringBoard/CornerPocket` 与 `IntelligenceFlow/Campo`。本版 SBCoverSheetGrabberManager 检查 SBAssistantIslandWorkspace。MarblePhoneUI 在该组合下选择新版 Spotlight 工作区，保留 Siri 本身的可用性判断。验收时从状态栏时钟下拉并检查 Spotlight。
-- 启动清单移除 photoanalysisd、mediaanalysisd 和 mediaanalysisd.service，保留 assetsd、cloudphotod 和照片文件。图库场景、人脸和媒体语义分析停用。
-- 墙充熄屏时 powerexperienced 多次在工作线程退出时崩溃。24C101 的 _pthread_exit 在 TSD 析构后调用 _os_semaphore_dispose，semaphore_destroy 失败触发断言。MarblePowerThreads 在该进程的线程析构时释放缓存信号量的发送权，由 XNU 的 semaphore_no_senders 回收对象。主机回归入口为 `scripts/tests/check_ios27_power.py`。真机核对进程持续运行、休眠与充电功耗。
+- SpringBoard 启动环境开启 `SpringBoard/CornerPocket` 与 `IntelligenceFlow/Campo`。本版 SBCoverSheetGrabberManager 检查 SBAssistantIslandWorkspace。N104 缺少 Siri AI.app，全局开启工作区会使搜索手势失效。MarblePhoneUI 在通知中心设置锁屏环境期间选择 Campo，并启用对应抓手。桌面走本机 Spotlight。真机确认时钟展开动画与搜索输入同时可用。
+- 真机启动清单移除 photoanalysisd、mediaanalysisd 和 mediaanalysisd.service，保留 assetsd、cloudphotod 和照片文件。图库场景、人脸和媒体语义分析停用。
+- 墙充熄屏时 powerexperienced 多次在工作线程退出时崩溃。24C101 的 _pthread_exit 在 TSD 析构后调用 _os_semaphore_dispose，semaphore_destroy 失败触发断言。MarblePowerThreads 在该进程的线程析构时释放缓存信号量的发送权，由 XNU 的 semaphore_no_senders 回收对象。主机回归入口为 `scripts/tests/check_ios27_power.py`。两次临时启动中，解锁与熄屏期间电源进程保持原 PID，旧版退出崩溃未复现。Mac 连接时 mobile_assertion_agent 持有 com.apple.iTunes 防休眠请求，熄屏样本属于连接主机的运行状态。Apple SMC 写入与充电时长预测仍报错，长时墙充待测。
 
 ## 24B119 界面和无线网络修复
 
