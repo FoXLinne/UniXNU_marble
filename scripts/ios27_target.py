@@ -29,3 +29,10 @@ def storage():
             or board['data_uuid'].upper() != spec['data_volume_uuid'].upper()):
         raise ValueError('Data identity differs from the installed storage profile')
     return spec
+
+
+SYSTEM_TARGETS = {'24B119': 'ios-27.2-24B119', '24C101': 'ios-27.3.1-24C101'}
+
+
+def system_profile(build):
+    return json.loads((PROFILE.parent / SYSTEM_TARGETS[build] / 'system-images.json').read_text())

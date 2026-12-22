@@ -431,7 +431,7 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
     if (!mayIdle || pending) lastActiveSubmitUs = nowUs;
     const bool screenIdle = activeIdleEnabled && panelOn && !pending &&
         lastActiveSubmitUs != 0 && nowUs >= lastActiveSubmitUs &&
-        (nowUs - lastActiveSubmitUs) >= 100000ULL;
+        (nowUs - lastActiveSubmitUs) >= 80000ULL;
     marble_gpu_idle_power[0]=1;marble_gpu_idle_power[9]=panelOn;
     marble_gpu_idle_power[10]=pending;
     const bool idle=mayIdle && !pending && (!panelOn || screenIdle);

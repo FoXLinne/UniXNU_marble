@@ -59,7 +59,9 @@ enum {
     NativeAdrenoParamsSubmitManifestFlex = 64, /* Method 21 (NativeAdrenoAbiSubmitManifestFlexHdr + packed IBs & accesses, up to 160 accesses) */
     NativeAdrenoParamsImportRwCoherent = 128,  /* Client VM_WIMG_DEFAULT RW imports may request WB-IS coherent map (non-compositor) */
     NativeAdrenoParamsImportUncachedProbe = 256, /* BoMap reserved=NativeAdrenoMapFlagRequireUncached succeeds iff imported pages are verified ownerUncached (WC/NC) */
-    NativeAdrenoParamsImportAutoUncached = 512   /* BoMap reserved=NativeAdrenoMapFlagAutoUncached auto-maps ownerUncached imports RW non-coherent and sets bit0 in reply->iova */
+    NativeAdrenoParamsImportAutoUncached = 512,  /* BoMap reserved=NativeAdrenoMapFlagAutoUncached auto-maps ownerUncached imports RW non-coherent and sets bit0 in reply->iova */
+    NativeAdrenoParamsDpuUbwcModeShift = 10,     /* 2-bit DPU UBWC 4.0 direct-scanout mode (0=off, 1=apps, 2=all) */
+    NativeAdrenoParamsDpuUbwcModeMask = 3
 };
 enum {
     NativeAdrenoMapFlagRequireUncached = 1,    /* BoMap reserved flag: require imported RW non-coherent (wb=0, sh=2) BO to have ownerUncached()==true, else kIOReturnUnsupported */

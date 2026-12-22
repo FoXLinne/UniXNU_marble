@@ -1,4 +1,4 @@
-"""Build, verify, boot and inspect marble iOS 27.2 from the local release artifacts."""
+"""Build, verify, boot and inspect marble iOS 27 from the local release artifacts."""
 import json
 import os
 import hashlib
@@ -10,7 +10,7 @@ import sys
 import time
 from contextlib import closing
 
-from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage
+from ios27_target import DEFAULT_OUTPUT, DEVICE, INPUTS, digest, save, storage, SYSTEM_TARGETS
 from marble_package import require, verify
 
 OUT = DEFAULT_OUTPUT / 'os27'
@@ -47,9 +47,9 @@ def policy(report, blobs, cpus, args):
     spec = storage()
     native = report["usb_owner"] == "kernel"
     expected = list(range(0, 2048, 256)) if native else [0, 512, 768, 1024, 1280, 1536, 1792]
-    require(report['target'] == 'ios-27.2-24B119' and report['usb_owner'] in ('kernel', 'firmware-resident')
+    require(report['target'] in SYSTEM_TARGETS.values() and report['usb_owner'] in ('kernel', 'firmware-resident')
             and report['resident_usb_affinity'] == (None if native else 256) and report['hold_rootstage'] == ('root.stage' in blobs)
-            and cpus == report['enabled_cpu_affinities'] == expected, '24B119 CPU 分配冲突')
+            and cpus == report['enabled_cpu_affinities'] == expected, 'iOS 27 CPU 分配冲突')
     require(not report['hold_rootstage'] or blobs.get('root.stage') == b'1', 'RootStage 等待标记冲突')
     require(all(blobs.get(k) == b'1' for k in ('root.gicawake','root.usb','root.storage'))
             and (blobs.get('root.nativeusb') == b'1' if native else 'root.nativeusb' not in blobs)
@@ -88,7 +88,7 @@ def boot(bootloader):
     report = validate()
     installed = json.loads((OUT/'boot/installation.json').read_text())
     images = json.loads((SLOT/'storage_images.json').read_text())
-    require(installed['target'] == '24B119' and installed['data_logical_bytes'] == report['data_logical_bytes']
+    require(SYSTEM_TARGETS.get(installed['target']) == report['target'] and installed['data_logical_bytes'] == report['data_logical_bytes']
             and installed['system_sha256'][:2] == [x['sha256'] for x in images[:2]], '系统卷与候选冲突')
     serial = bootloader()
     command = ['fastboot', '-s', serial]
@@ -305,8 +305,167 @@ def check(kernel_identity, timeout=300, started=None):
         time.sleep(3)
 
 
+def pack_upgrade():
+    import runpy
+    import tempfile
+    import tomllib
+    from ios27_target import PROFILE, system_profile
+    from build_ios18_arm64e import ADSP_FIRMWARE
+    from marble_native_metal import pack_addon
+    from prepare_phone_resources import unpack_addon
+    base = OUT/'board-metal-v128'
+    report = validate(base)
+    kernel = OUT/'board-build-v124/kernel.release.macho'
+    runtime = OUT/'runtime-board-v128'
+    require(digest(kernel) == report['kernel_sha256'] and
+            digest(runtime/'owner.trustcache') == report['owner_trust_cache_sha256'],
+            'v128 内核或运行包签名记录冲突')
+    # v128 embeds the SystemOS mount UUID in the native XNU constant pool.
+    old = tomllib.loads((PROFILE/'profile.toml').read_text())['root']['systemos_volume_uuid']
+    new = system_profile('24C101')['images']['Cryptex1,SystemOS']['volume_uuid']
+    source = kernel.parent/'kernel.native.macho'
+    native = source.read_bytes()
+    inputs = json.loads((kernel.parent/'kernel.fileset.json').read_text())['inputs']
+    require(digest(source) == inputs['native_sha256'] and native.count(old.encode()) == 1
+            and len(old) == len(new), 'v128 SystemOS 卷标识冲突')
+    work = OUT/'board-build-24C101'
+    work.mkdir(exist_ok=True)
+    patched_native = native.replace(old.encode(), new.encode())
+    native_out = work/'kernel.native.macho'
+    fileset = work/'kernel.fileset.macho'
+    kernel = work/'kernel.release.macho'
+    from patch_ios27_swap_end import patch_swap_end_24c101
+    from patch_ios27_dyld_pins import patch_dyld_pins_24c101
+    if not (native_out.is_file() and fileset.is_file() and native_out.read_bytes() == patched_native):
+        native_out.write_bytes(patched_native)
+        subprocess.run([sys.executable, DEVICE/'scripts/ios27_prelink.py',
+                        '--native', native_out, '--work', work/'prelink',
+                        '--out', fileset], check=True)
+    swap_patch = patch_swap_end_24c101(fileset)
+    dyld_patch = patch_dyld_pins_24c101(fileset, work/'dyld-pins-24C101.json')
+    # Bump the LaunchServices rebuild marker once for the 24B119 -> 24C101 upgrade.
+    fs_bytes = fileset.read_bytes()
+    ls_old, ls_new = b'/private/var/db/.marble-ls-bindfs-v4\0', b'/private/var/db/.marble-ls-bindfs-v5\0'
+    ls_bumped = False
+    if ls_old in fs_bytes:
+        require(fs_bytes.count(ls_old) == 1, 'LaunchServices 标记冲突')
+        fileset.write_bytes(fs_bytes.replace(ls_old, ls_new))
+        ls_bumped = True
+    if not swap_patch.get('already_patched') or not dyld_patch.get('already_patched') or ls_bumped:
+        report_path = fileset.with_suffix('.json')
+        meta = json.loads(report_path.read_text())
+        meta['candidate_sha256'] = digest(fileset)
+        meta['swap_end_24c101'] = swap_patch
+        meta['dyld_pins_24c101'] = dyld_patch
+        meta['ls_marker'] = 'v5'
+        save(report_path, meta)
+    if not kernel.is_file() or not swap_patch.get('already_patched') or not dyld_patch.get('already_patched') or ls_bumped:
+        subprocess.run([sys.executable, DEVICE/'scripts/prepare_ios27_debug.py',
+                        '--kernel', fileset, '--output', kernel], check=True)
+    # 24C101 adds launchd jobs such as com.apple.wirelessperceptiond required by backboardd.
+    os_24c = Path('/Volumes/RaveC24C101.N104OS')
+    source_launchd = os_24c/'System/Library/xpc/launchd.plist'
+    source_sb_info = os_24c/'System/Library/CoreServices/SpringBoard.app/Info.plist'
+    require(source_launchd.is_file() and source_sb_info.is_file(),
+            '请先挂载 24C101 OS 卷至 /Volumes/RaveC24C101.N104OS')
+    runtime_24c = OUT/'runtime-board-24C101'
+    runtime_24c.mkdir(exist_ok=True)
+    boot_rt = runpy.run_path(str(DEFAULT_OUTPUT/'tree/scripts/build-boot-runtime.py'))
+    entries = unpack_addon(runtime/'runtime.gpuaddon')
+    # 24C101 SpringBoard registers additional BSServiceDomains entries (sbdisplay, orientation-lock-service).
+    entries['appsync/coreservices/SpringBoard.app/Info.plist'] = (0o644, source_sb_info.read_bytes())
+    replaced_cdhashes = set()
+    added_cdhashes = set()
+    def _cdhash(path):
+        info = subprocess.run(['codesign', '-d', '--verbose=4', str(path)],
+                              capture_output=True, text=True, check=True).stderr
+        return re.search(r'^CDHash=([0-9a-f]+)$', info, re.M)[1]
+    with tempfile.TemporaryDirectory(dir=runtime_24c) as td:
+        tmp = Path(td)
+        # Update MarbleSystemContent.dylib (injected into lsd) for 24C101 build and SystemOS UUID.
+        bundle_prefix = 'addons/NativeAdrenoMetal.bundle/'
+        bundle_dir = tmp/'NativeAdrenoMetal.bundle'
+        for name, (mode, raw) in entries.items():
+            if name.startswith(bundle_prefix):
+                dest = bundle_dir/name[len(bundle_prefix):]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw)
+                dest.chmod(mode)
+        msc_path = bundle_dir/'MarbleSystemContent.dylib'
+        nm_path = bundle_dir/'NativeAdrenoMetal'
+        replaced_cdhashes.update((_cdhash(msc_path), _cdhash(nm_path)))
+        msc_raw = msc_path.read_bytes()
+        msc_old_uuid = b'9F1E9F09-B2A0-4844-98CB-E1025B99C4CE'
+        require(msc_raw.count(b'24B119') == 2 and msc_raw.count(msc_old_uuid) == 1,
+                'MarbleSystemContent.dylib 24B119 标识冲突')
+        msc_path.write_bytes(msc_raw.replace(b'24B119', b'24C101').replace(msc_old_uuid, new.encode()))
+        # Replace the 24B119 shader pack with the 24C101 precompiled A725 cache.
+        air_24c = OUT/'air-cache-system-24C101.nmpack'
+        require(air_24c.is_file(), '缺少 24C101 预编译着色器缓存 air-cache-system-24C101.nmpack')
+        (bundle_dir/'air-cache.nmpack').write_bytes(air_24c.read_bytes())
+        subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096',
+                        '--digest-algorithm', 'sha256',
+                        '--preserve-metadata=identifier,entitlements,flags', str(msc_path)], check=True)
+        subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096',
+                        '--digest-algorithm', 'sha256',
+                        '--preserve-metadata=identifier,entitlements,flags', str(bundle_dir)], check=True)
+        subprocess.run(['codesign', '--verify', '--strict', str(bundle_dir)], check=True)
+        added_cdhashes.update((_cdhash(msc_path), _cdhash(nm_path)))
+        for path in sorted(bundle_dir.rglob('*')):
+            if path.is_file():
+                rel = bundle_prefix + path.relative_to(bundle_dir).as_posix()
+                if rel in entries:
+                    entries[rel] = (entries[rel][0], path.read_bytes())
+        old_lp, old_sig = tmp/'old.plist', tmp/'old.plist.sig'
+        old_lp.write_bytes(entries['xpc/launchd.plist'][1])
+        old_sig.write_bytes(entries['xpc/launchd.plist.sig'][1])
+        old_cdhash = boot_rt['verified_cdhash'](old_lp, old_sig)
+        replaced_cdhashes.add(old_cdhash)
+        daemons = tmp/'daemons'
+        daemons.mkdir()
+        for name, (_, raw) in sorted(entries.items()):
+            if name.startswith('daemons/') and name.endswith('.plist'):
+                (daemons/Path(name).name).write_bytes(raw)
+        merged = tmp/'launchd.plist'
+        change = boot_rt['merge_launchd_cache'](source_launchd, daemons, merged)
+        sig = boot_rt['sign_launchd_cache'](merged)
+        added_cdhashes.add(sig['cdhash'])
+        entries['xpc/launchd.plist'] = (0o644, merged.read_bytes())
+        entries['xpc/launchd.plist.sig'] = (0o644, merged.with_suffix('.plist.sig').read_bytes())
+        addon_24c = runtime_24c/'runtime.gpuaddon'
+        pack_addon([(k, *v) for k, v in sorted(entries.items())], addon_24c)
+    cache = (runtime/'owner.trustcache').read_bytes()
+    records = {r[0] for r in struct.iter_unpack('24s', cache[24:])}
+    for h in replaced_cdhashes:
+        records.discard(bytes.fromhex(h) + bytes([2, 0, 0, 0]))
+    for h in added_cdhashes:
+        records.add(bytes.fromhex(h) + bytes([2, 0, 0, 0]))
+    body = b''.join(sorted(records))
+    owner_24c = runtime_24c/'owner.trustcache'
+    owner_24c.write_bytes(struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(records)) + body)
+    rt_info = json.loads((runtime/'report.json').read_text())
+    rt_info.update(build='24C101', addon_sha256=digest(addon_24c), trust_cache_sha256=digest(owner_24c),
+                   files=len(entries), launchd=change, launchd_signature=sig)
+    save(runtime_24c/'report.json', rt_info)
+    subprocess.run([
+        sys.executable, DEVICE/'scripts/pack_ios27.py',
+        '--root', DEFAULT_OUTPUT.parent/'ios27_24C101', '--system-build', '24C101',
+        '--output', SLOT, '--resident-usb', '--retained-sleep',
+        *(arg for value in report['boot_argument_overrides'] for arg in ('--boot-arg', value)),
+        '--kernel', kernel, '--runtime', runtime_24c, '--addon', addon_24c,
+        '--owner-trust-cache', owner_24c, '--dsp', ADSP_FIRMWARE,
+        '--binaries', base/'firmware/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64',
+        '--identity-from-adt', base/'stage/EFI/UniXNU/Payloads/kernel.macho.adt',
+        '--ram-boot-limit', str(report['image_capacity_bytes'])], check=True)
+    return validate()
+
+
 def build():
-    """Build the selected 24B119 board, runtime and firmware."""
+    """Build the selected board, runtime and firmware."""
+    if SLOT.name == 'board-metal-24C101':
+        return pack_upgrade()
+    if SLOT.name == 'board-metal-v128':
+        raise SystemExit('v128 是本地归档，请使用 board-metal-24C101 build 打包升级镜像')
     from build_ios18_arm64e import ADSP_FIRMWARE
     from build_ios27_firmware import build as firmware
     from build_ios27_runtime import ADDON, OWNER, assemble
@@ -379,7 +538,7 @@ def build():
 
 def status():
     report = candidate()
-    print('marble iOS 27.2 / 24B119', report['data_logical_bytes'] >> 30, 'GiB Data')
+    print('marble iOS', report['target'][4:].replace('-', ' / '), report['data_logical_bytes'] >> 30, 'GiB Data')
     print('临时启动镜像', report['image'])
     receipt = SLOT/'acceptance.json'
     if receipt.exists() and json.loads(receipt.read_text())['image_sha256'] == report['image_sha256']:

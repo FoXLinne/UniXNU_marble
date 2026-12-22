@@ -163,7 +163,7 @@ class CommandProcessor {
         auto *self = static_cast<CommandProcessor *>(cookie);
         if (self && self->irqAttached && ml_get_interrupts_enabled() &&
             !ml_at_interrupt_context() && get_preemption_level() == 0) {
-            assert_wait_timeout(event_t(&self->interrupts), THREAD_UNINT, 1000, NSEC_PER_USEC);
+            assert_wait_timeout(event_t(&self->interrupts), THREAD_UNINT, 4000, NSEC_PER_USEC);
             const wait_result_t result = thread_block(THREAD_CONTINUE_NULL);
             __atomic_fetch_add(&marble_gpu_irq[5], 1U, __ATOMIC_RELAXED);
             if (result == THREAD_TIMED_OUT)

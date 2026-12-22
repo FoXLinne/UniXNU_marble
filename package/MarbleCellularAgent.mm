@@ -5,12 +5,15 @@
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #import <CoreTelephony/CTSubscriberInfo.h>
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -166,12 +169,158 @@ static void observeRadio(const MarbleCellConfig &c, MarbleCellReport &r) {
     if (!error) child=pid;
     else { r.ct_status=error; next=r.reads+25; }
 }
+static bool isIconCacheName(NSString *name) {
+    NSString *low = name.lowercaseString;
+    return [low containsString:@"iconscache"] ||
+           [low containsString:@"iconcache"] ||
+           [low containsString:@"iconservices"] ||
+           [low hasSuffix:@".isdata"] ||
+           [low hasSuffix:@".iconscache"];
+}
+static void clearDirTree(NSFileManager *fm, NSString *dir, unsigned long &removed, unsigned long &failed) {
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) return;
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *name in items) {
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        if ([fm removeItemAtPath:path error:nil]) {
+            ++removed;
+        } else {
+            ++failed;
+        }
+    }
+}
+static void scanForIconCaches(NSFileManager *fm, NSString *root, int depth,
+                              unsigned long &removed, unsigned long &failed,
+                              NSMutableArray<NSString *> *hits) {
+    if (depth < 0) return;
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:root isDirectory:&isDir] || !isDir) return;
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:root error:nil];
+    for (NSString *name in items) {
+        NSString *path = [root stringByAppendingPathComponent:name];
+        if (isIconCacheName(name)) {
+            [hits addObject:path];
+            BOOL subDir = NO;
+            if ([fm fileExistsAtPath:path isDirectory:&subDir] && subDir) {
+                clearDirTree(fm, path, removed, failed);
+            } else {
+                if ([fm removeItemAtPath:path error:nil]) ++removed;
+                else ++failed;
+            }
+            continue;
+        }
+        if (depth > 0) {
+            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+            if ([attrs[NSFileType] isEqual:NSFileTypeDirectory]) {
+                scanForIconCaches(fm, path, depth - 1, removed, failed, hits);
+            }
+        }
+    }
+}
+static unsigned long signalProcessByName(const char *target) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    size_t len = 0;
+    if (sysctl(mib, 4, nullptr, &len, nullptr, 0) != 0 || len == 0) return 0;
+    size_t cap = len + 4096;
+    char *buf = static_cast<char *>(malloc(cap));
+    if (!buf) return 0;
+    len = cap;
+    unsigned long signaled = 0;
+    if (sysctl(mib, 4, buf, &len, nullptr, 0) == 0) {
+        size_t count = len / sizeof(struct kinfo_proc);
+        auto *procs = reinterpret_cast<struct kinfo_proc *>(buf);
+        size_t tlen = strlen(target);
+        if (tlen > MAXCOMLEN) tlen = MAXCOMLEN;
+        for (size_t i = 0; i < count; ++i) {
+            if (procs[i].kp_proc.p_pid > 1 &&
+                strncmp(procs[i].kp_proc.p_comm, target, tlen) == 0 &&
+                (tlen == MAXCOMLEN || procs[i].kp_proc.p_comm[tlen] == '\0')) {
+                if (kill(procs[i].kp_proc.p_pid, SIGTERM) == 0) ++signaled;
+            }
+        }
+    }
+    free(buf);
+    return signaled;
+}
+static void rebuildIconCacheOnce() {
+    const char *stamp = "/private/var/root/.iconcache-rebuilt-v2";
+    int fd = open(stamp, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return;
+    unsigned long removed = 0, failed = 0, containers = 0;
+    NSMutableArray<NSString *> *hits = [NSMutableArray new];
+    @autoreleasepool {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *containerRoots = @[
+            @"/private/var/containers/Shared/SystemGroup",
+            @"/private/var/containers/Data/System",
+        ];
+        for (NSString *croot in containerRoots) {
+            NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:croot error:nil];
+            for (NSString *u in uuids) {
+                NSString *cdir = [croot stringByAppendingPathComponent:u];
+                NSString *metaPath = [cdir stringByAppendingPathComponent:
+                    @".com.apple.mobile_container_manager.metadata.plist"];
+                NSDictionary *meta = [NSDictionary dictionaryWithContentsOfFile:metaPath];
+                NSString *ident = [meta[@"MCMMetadataIdentifier"] isKindOfClass:NSString.class]
+                    ? meta[@"MCMMetadataIdentifier"] : @"";
+                if ([ident.lowercaseString containsString:@"icon"] ||
+                    [u.lowercaseString containsString:@"icon"]) {
+                    ++containers;
+                    [hits addObject:[NSString stringWithFormat:@"container:%@(%@)", u, ident]];
+                    clearDirTree(fm, [cdir stringByAppendingPathComponent:@"Library/Caches"], removed, failed);
+                    clearDirTree(fm, [cdir stringByAppendingPathComponent:@"tmp"], removed, failed);
+                }
+            }
+        }
+        NSArray<NSString *> *directDirs = @[
+            @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache",
+            @"/private/var/mobile/Library/Caches/com.apple.IconsCache",
+            @"/private/var/mobile/Library/Caches/com.apple.iconservices",
+            @"/private/var/mobile/Library/Caches/com.apple.iconservices.store",
+            @"/private/var/mobile/Library/Caches/com.apple.SpringBoard/IconCache",
+            @"/private/var/db/com.apple.iconservices",
+            @"/private/var/tmp/com.apple.iconservices",
+        ];
+        for (NSString *d in directDirs) {
+            BOOL isDir = NO;
+            if ([fm fileExistsAtPath:d isDirectory:&isDir] && isDir) {
+                [hits addObject:d];
+                clearDirTree(fm, d, removed, failed);
+            }
+        }
+        scanForIconCaches(fm, @"/private/var/mobile/Library/Caches", 3, removed, failed, hits);
+        scanForIconCaches(fm, @"/private/var/containers/Shared/SystemGroup", 4, removed, failed, hits);
+        scanForIconCaches(fm, @"/private/var/containers/Data/System", 4, removed, failed, hits);
+        scanForIconCaches(fm, @"/private/var/db", 2, removed, failed, hits);
+    }
+    unsigned long sigIs = signalProcessByName("iconservicesagent");
+    unsigned long sigLsd = signalProcessByName("lsd");
+    unsigned long sigSb = signalProcessByName("SpringBoard");
+    NSMutableString *msg = [NSMutableString stringWithFormat:
+        @"marble-iconcache-rebuild containers=%lu removed=%lu failed=%lu sig_is=%lu sig_lsd=%lu sig_sb=%lu\n",
+        containers, removed, failed, sigIs, sigLsd, sigSb];
+    for (NSString *h in hits) {
+        if (msg.length > 3800) break;
+        [msg appendFormat:@"  hit=%@\n", h];
+    }
+    const char *utf8 = msg.UTF8String;
+    if (utf8) {
+        size_t n = strlen(utf8);
+        (void)write(fd, utf8, n);
+        int cfd = open("/dev/console", O_WRONLY | O_NOCTTY);
+        if (cfd >= 0) { (void)write(cfd, utf8, n); close(cfd); }
+        fprintf(stderr, "%s", utf8);
+    }
+    close(fd);
+}
 int main(int argc,char **argv) {
     signal(SIGPIPE,SIG_IGN);
     if (argc==2 && !strcmp(argv[1],"--radio")) return radioReport();
     if (argc==2 && !strcmp(argv[1],"--subscriptions")) return radioReport(false,true);
     if (argc==2 && !strcmp(argv[1],"--radio-status")) return radioReport(true);
     if (argc!=1 || geteuid()!=0) return 1;
+    rebuildIconCacheOnce();
     MarbleCellReport r={};r.version=MARBLE_NET_VERSION;
     Store s=nullptr;NSDictionary *values=nil;
     int retry=0;

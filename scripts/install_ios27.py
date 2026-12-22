@@ -1,4 +1,4 @@
-"""Install the three 24B119 windows from OrangeFox, preserving the existing APFS container."""
+"""Install the three iOS 27 windows from OrangeFox, preserving the existing APFS container."""
 import argparse
 import hashlib
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
-from ios27_target import DEFAULT_OUTPUT, PROFILE, digest, save, storage
+from ios27_target import DEFAULT_OUTPUT, SYSTEM_TARGETS, digest, save, storage, system_profile
 
 BLOCK = '/dev/block/by-name/unixnu'
 MIB = 1 << 20
@@ -65,6 +65,7 @@ def manifest(raw):
 def install(dev, folder, write):
     candidate = json.loads((folder/'candidate.json').read_text())
     images = json.loads((folder/'storage_images.json').read_text())
+    build = candidate['target'].split('-')[-1]
     profile = storage()
     size = profile['data_logical_bytes']
     capacity = int(dev.shell('blockdev --getsize64 ' + BLOCK))
@@ -72,7 +73,7 @@ def install(dev, folder, write):
     data = dev.page(boundary)
     if (data[32:36] != b'NXSB' or struct.unpack_from('<IQ', data, 36) != (4096, size//4096)
             or candidate['data_logical_bytes'] != size or candidate['data_uuid'] != profile['data_volume_uuid']
-            or candidate['target'] != 'ios-27.2-24B119' or digest(Path(candidate['image'])) != candidate['image_sha256']):
+            or candidate['target'] != SYSTEM_TARGETS.get(build) or digest(Path(candidate['image'])) != candidate['image_sha256']):
         raise ValueError('Check Data geometry, identity and candidate')
     old = manifest(dev.page(0))
     header = bytearray(manifest((folder/'root_manifest.bin').read_bytes()))
@@ -93,7 +94,7 @@ def install(dev, folder, write):
         if (mail[:8] != b'ROOTLOG1' or mail[64:100].decode().upper() != candidate['data_uuid']
                 or struct.unpack_from('<Q', mail, 56)[0] not in (64 << 30, size)):
             raise ValueError('Installed Data identity differs')
-    expected = json.loads((PROFILE/'system-images.json').read_text())['images']
+    expected = system_profile(build)['images']
     hashes = [expected[k]['sha256'] for k in ('OS', 'Cryptex1,SystemOS')] + [candidate['ram_seed_sha256']]
     end = MIB
     for i, (image, name, h) in enumerate(zip(images, ['OS','SystemOS','KernelSeed'], hashes, strict=True)):
@@ -133,7 +134,7 @@ def install(dev, folder, write):
     dev.write(0, header, boundary)
     if dev.page(0) != header or dev.page(boundary) != data:
         raise ValueError('Final readback mismatch')
-    save(DEFAULT_OUTPUT/'os27/boot/installation.json', dict(target='24B119', data_offset=boundary,
+    save(DEFAULT_OUTPUT/'os27/boot/installation.json', dict(target=build, data_offset=boundary,
          data_logical_bytes=size, data_superblock_sha256=hashlib.sha256(data).hexdigest(),
          system_sha256=hashes, manifest_sha256=hashlib.sha256(header).hexdigest()))
     progress.unlink(missing_ok=True)

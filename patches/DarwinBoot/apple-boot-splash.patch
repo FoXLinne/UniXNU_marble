@@ -1,0 +1,75 @@
+--- a/DarwinBootPkg/Driver/Entry.S
++++ b/DarwinBootPkg/Driver/Entry.S
+@@ -43,19 +43,6 @@ ASM_FUNC(DarwinEnter)
+   RecordEntry 0xb1
+   dsb sy
+   isb
+-  // Paint the top 1/16 of the framebuffer green (BGRA 0xFF00FF00)
+-  // before cache maintenance, MMU shutdown and the branch to the kernel.
+-  cbz x4, 2f
+-  lsr x9, x5, #4
+-  bic x9, x9, #7
+-  mov w10, #0xFF00
+-  movk w10, #0xFF00, lsl #16
+-  mov x11, x4
+-3:
+-  stp w10, w10, [x11], #8
+-  subs x9, x9, #8
+-  b.hi 3b
+-  dsb sy
+ 2:
+   RecordEntry 0xb2
+   add x5, x2, x3
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -19,6 +19,7 @@
+ #include "WindowSize.h"
+ #include "MemoryWindow.h"
+ #include "LoaderInputs.h"
++#include <AppleBootSplash.h>
+ 
+ #define WINDOW_SIZE  SIZE_256MB
+ #define BLOCK_SIZE   SIZE_2MB
+@@ -1170,34 +1170,13 @@ Fail:
+   Print (L"DARWINBOOT: inputs validated; exiting boot services\n");
+ 
+-  //
+-  // The same facts in large type over the whole screen. The firmware's log
+-  // draws far larger than the text console, and the form feed clears the
+-  // screen first. This is what stays visible if the kernel never draws.
+-  //
+-  DEBUG ((DEBUG_ERROR, "\fDARWINBOOT: hand-off to the kernel\n\n"));
+-  DEBUG ((DEBUG_ERROR, "kernel   va 0x%lx  pa 0x%lx\n", Kernel.Base, KernelAddress));
+-  DEBUG ((DEBUG_ERROR, "entry    pa 0x%lx\n", KernelAddress + Kernel.Entry - Kernel.Base));
+-  DEBUG ((DEBUG_ERROR, "args     pa 0x%lx  window 0x%lx bytes\n", ArgsAddress, (UINT64)WindowSize));
+-  if (Excluded != NULL) {
+-    DEBUG ((DEBUG_ERROR, "memory   usable 0x%lx  excluded ranges %lu\n", Args->MemorySizeActual, (UINT64)ExcludedCount));
+-  }
+-  if (InputsOffset != MAX_UINTN) {
+-    DEBUG ((DEBUG_ERROR, "disk     0x%lx + 0x%lx  type %d  state %x\n", Inputs[DARWIN_INPUT_PAYLOAD_DISK].Base,
+-            Inputs[DARWIN_INPUT_PAYLOAD_DISK].Size, (INT32)Inputs[DARWIN_INPUT_PAYLOAD_DISK].Type, Inputs[DARWIN_INPUT_PAYLOAD_DISK].State));
+-    DEBUG ((DEBUG_ERROR, "initrd   0x%lx + 0x%lx  type %d  state %x\n", Inputs[DARWIN_INPUT_INITRD].Base,
+-            Inputs[DARWIN_INPUT_INITRD].Size, (INT32)Inputs[DARWIN_INPUT_INITRD].Type, Inputs[DARWIN_INPUT_INITRD].State));
+-  }
+-  DEBUG ((DEBUG_ERROR, "video    base 0x%lx  %lux%lu  row %lu bytes  %lu bpp\n", Video[0], Video[3], Video[4], Video[2], Video[5]));
+-  DEBUG ((DEBUG_ERROR, "entry words %08x %08x %08x %08x\n",
+-          ReadUnaligned32 ((CONST UINT32 *)(UINTN)(KernelAddress + Kernel.Entry - Kernel.Base)),
+-          ReadUnaligned32 ((CONST UINT32 *)(UINTN)(KernelAddress + Kernel.Entry - Kernel.Base + 4)),
+-          ReadUnaligned32 ((CONST UINT32 *)(UINTN)(KernelAddress + Kernel.Entry - Kernel.Base + 8)),
+-          ReadUnaligned32 ((CONST UINT32 *)(UINTN)(KernelAddress + Kernel.Entry - Kernel.Base + 12))));
+-  DEBUG ((DEBUG_ERROR, "CurrentEL %lu  SCTLR_EL1 0x%lx  TCR_EL1 0x%lx\n", DarwinCurrentEl () >> 2, READ_SYSREG (sctlr_el1), READ_SYSREG (tcr_el1)));
+-  DEBUG ((DEBUG_ERROR, "ID_AA64MMFR0_EL1 0x%lx  (PARange %lu, 4 KiB granule %a)\n", READ_SYSREG (id_aa64mmfr0_el1),
+-          READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
+-  DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+-  DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
++  // Advance the Apple boot progress bar cleanly before exiting boot services.
++  if ((Video[0] != 0) && (Video[3] != 0) && (Video[4] != 0) && (Video[2] >= Video[3] * 4) && (Video[5] == 32)) {
++    marble_apple_splash_draw_bar (
++      (volatile UINT32 *)(UINTN)Video[0],
++      (UINT32)Video[3], (UINT32)Video[4], (UINT32)Video[2],
++      350u, 1
++      );
++  }
+   if (ReturnReserve!=NULL) { FreePages(ReturnReserve,EFI_SIZE_TO_PAGES(SIZE_16MB)); ReturnReserve=NULL; }
+   if (RootStage!=NULL) {
+     Status=GetMap(&Map,&Capacity,&MapSize,&Key,&Stride);

@@ -15,7 +15,7 @@ import zlib
 
 from build_ios18_arm64e import read_adt, write_adt
 from build_pac_uefi import pack_boot_image
-from ios27_target import DEVICE, DEFAULT_OUTPUT, PROFILE, STORAGE, WORKSPACE, digest, save, storage
+from ios27_target import DEVICE, DEFAULT_OUTPUT, PROFILE, STORAGE, WORKSPACE, digest, save, storage, SYSTEM_TARGETS, system_profile
 from marble_display_geometry import display_geometry, display_layout
 
 
@@ -31,7 +31,7 @@ def original_apple_adt(root, profile):
     sys.path.insert(0, str(DEVICE / 'ios18/source/scripts'))
     from unixnu.ipsw import im4p_payload
     name = next(name for name in profile['ipsw']['sha256'] if name.startswith('DeviceTree.'))
-    path = root / 'ipsw/24B119' / name
+    path = root / 'ipsw' / profile['ipsw']['build'] / name
     if digest(path) != profile['ipsw']['sha256'][name]:
         raise ValueError('Target Apple device tree differs from its pinned digest')
     data = im4p_payload(path.read_bytes())
@@ -115,6 +115,7 @@ def storage_manifest(images, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument('--system-build', choices=SYSTEM_TARGETS, default='24B119')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--kernel', type=Path, help='Fileset kernel or its debug-screen copy')
     parser.add_argument('--runtime', type=Path, required=True, help='24B119 addon and owner trust-cache build directory')
@@ -156,8 +157,8 @@ def main():
         if debug['source_sha256'] != digest(source_kernel) or debug['debug_sha256'] != digest(kernel):
             raise ValueError('Debug image provenance differs from this fileset kernel')
     runtime = json.loads((args.runtime / 'report.json').read_text())
-    if runtime.get('build') != '24B119':
-        raise ValueError('Runtime requires the 24B119 target')
+    if runtime.get('build') not in SYSTEM_TARGETS:
+        raise ValueError('Runtime requires a supported target')
     # Runtime builders record signed addon and owner module identities explicitly.
     addon, owner = args.addon.resolve(), args.owner_trust_cache.resolve()
     if runtime.get('addon_sha256') != digest(addon) or runtime.get('trust_cache_sha256') != digest(owner):
@@ -206,13 +207,21 @@ def main():
     if f'cpus={expected_cpus}' not in arguments.split():
         raise ValueError('CPU count differs from the selected USB mode')
     window = kernel_window(kernel, args.dsp.resolve(), metadata, arguments, out / 'KernelSeed.bin')
-    source_images = json.loads((PROFILE / 'system-images.json').read_text())
+    source_images = system_profile(args.system_build)
+    target = SYSTEM_TARGETS[args.system_build]
+    if args.system_build != profile['ipsw']['build']:
+        profile['ipsw'].update(build=args.system_build, sha256=source_images['sha256'])
+        for name, component in [('os', 'OS'), ('systemos', 'Cryptex1,SystemOS')]:
+            image = source_images['images'][component]
+            profile['root'][name + '_volume_uuid'] = image['volume_uuid']
+            profile['root'][name + '_image_sha256'] = image['sha256']
+        board['payload']['adt']['root_match_volume_uuid'] = profile['root']['os_volume_uuid']
     images = []
     for name, component in [('OS', 'OS'), ('SystemOS', 'Cryptex1,SystemOS')]:
         item = source_images['images'][component]
         path = root / item['path']
         if digest(path) != item['sha256']:
-            raise ValueError('System disk differs from its 24B119 source record: ' + name)
+            raise ValueError('System disk differs from its source record: ' + name)
         images.append(dict(name=name, source=str(path), format='raw', raw_bytes=path.stat().st_size,
                            sha256=item['sha256']))
     images.append(dict(name='KernelSeed', source=str(window), format='raw', raw_bytes=window.stat().st_size,
@@ -228,7 +237,7 @@ def main():
     shutil.copyfile(binaries / 'DarwinBoot.efi', payloads / 'DarwinBoot.efi')
     (payloads / 'kernel.macho').unlink(missing_ok=True)
     shutil.copyfile(addon, payloads / 'kernel.macho.gpuaddon')
-    caches = [root / 'ipsw/24B119' / name for name in profile['ipsw']['sha256'] if name.endswith('.trustcache')]
+    caches = [root / 'ipsw' / profile['ipsw']['build'] / name for name in profile['ipsw']['sha256'] if name.endswith('.trustcache')]
     for cache in caches:
         if digest(cache) != profile['ipsw']['sha256'][cache.name]:
             raise ValueError('Original target trust cache differs: ' + cache.name)
@@ -342,7 +351,7 @@ def main():
     (payloads / 'kernel.macho.adt').write_bytes(write_adt(tree))
     text = ('version = 1\n[boot]\ntimeout = 0\ndefault = "marble"\n[kits]\nautoload = false\n'
             '[[driver]]\npath = "Payloads/DarwinBoot.efi"\n[[entry]]\nid = "marble"\n'
-            'title = "marble iOS 27.2"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n'
+            f'title = "marble iOS {target.split("-")[1]}"\ntype = "xnu"\npath = "Payloads/kernel.macho"\n'
             'args = ' + json.dumps(arguments) + '\n')
     (stage / 'unixnu.toml').write_text(text)
     volume = out / 'volume.img'
@@ -385,7 +394,7 @@ def main():
         kernel = out/'kernel.macho'
         shutil.copyfile(args.runtime/'report.json', out/'report.json')
         shutil.copyfile(addon, out/'runtime.gpuaddon')
-    report = {'target': 'ios-27.2-24B119', 'image': str(boot), 'image_sha256': digest(boot),
+    report = {'target': target, 'kernel_base': '24B119', 'image': str(boot), 'image_sha256': digest(boot),
               'delivery': 'fastboot-boot' if args.ram_boot_limit else 'boot-partition',
               'image_capacity_bytes': capacity,
               'boot_argument_overrides': args.boot_arg,

@@ -35,6 +35,7 @@ enum {
 typedef struct {
     int32_t value[BmFields];
     uint32_t valid;               /* bit per field */
+    uint8_t field_errors[BmFields]; /* consecutive error/timeout count per field */
     uint32_t cycle_valid, completed_valid; /* successful reads in the active and completed cycles */
     uint8_t cursor, in_flight, enabled, slow_due;
     uint8_t sample_only, sample_wanted;
@@ -49,7 +50,7 @@ typedef struct {
     uint32_t limit_due, limit_in_flight, limit_tries, limit_sets;
     int32_t limit_result;
     uint32_t source_known,source_firmware_owned,source_limit_ua;
-    uint32_t source_voltage_fault;
+    uint32_t source_voltage_fault, source_voltage_low_count;
 } MarbleBattmgr;
 
 /* Firmware current is discharge-positive; IOPMPowerSource current is charge-positive.
@@ -57,6 +58,7 @@ typedef struct {
  * charge counter is mAh on marble; full/design capacity is uAh. */
 typedef struct {
     int present, external, charging, fully_charged, critical;
+    int external_known, status_known; /* measured fields, not missing/timed-out */
     int percent;                  /* 0..100 */
     int charge_known;             /* percent comes from a reading, not a default */
     int voltage_mv, current_ma;   /* current: positive while the battery takes charge */

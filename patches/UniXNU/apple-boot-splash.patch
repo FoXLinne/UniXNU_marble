@@ -1,0 +1,26 @@
+--- a/package/UniXNUPkg/Library/UniXNULib/Menu.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Menu.c
+@@ -124,6 +124,11 @@ UniXNUMenuRun (
+     RotateMs = DEFAULT_ROTATE_SEC * 1000;
+   }
+ 
++  if (RemainingMs == 0) {
++    UniXNULog ("menu: timeout 0, booting default");
++    return Config->DefaultIndex;
++  }
++
+   UniXNUUiDrawFrame (Ui, Config);
+   for (Index = 0; Index < Count; Index++) {
+     UniXNUUiDrawEntry (Ui, Config, Index, Index == Selected);
+@@ -149,11 +154,6 @@ UniXNUMenuRun (
+     (UINT32)RotateMs
+     );
+ 
+-  if (RemainingMs == 0) {
+-    UniXNULog ("menu: timeout 0, booting default");
+-    return Config->DefaultIndex;
+-  }
+-
+   Status = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Timer);
+   if (EFI_ERROR (Status)) {
+     return Config->DefaultIndex;

@@ -77,7 +77,7 @@
   "marble-skip-setup=1",
   "no-lc=1",
   "armcpu-edge=1",
-  "sheng-gpu-preempt=1",
+  "sheng-gpu-preempt=2",
   "gpu-trace=0",
   "log-gpu=0",
   "darkwake=0",

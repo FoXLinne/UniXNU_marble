@@ -15,6 +15,7 @@
 #include <kern/thread.h>
 #include "MarbleInputLatency.h"
 #include "MarbleDisplayFeatures.h"
+#include "AppleBootSplash.h"
 
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" kmod_info_t g_kernel_kmod_info;
@@ -41,7 +42,12 @@ extern "C" uint64_t native_legacy_surface_width(OSObject *), native_legacy_surfa
 extern "C" uint64_t native_legacy_surface_stride(OSObject *), native_legacy_surface_allocation(OSObject *);
 extern "C" uint32_t native_legacy_surface_format(OSObject *), native_legacy_surface_planes(OSObject *);
 extern "C" IOReturn native_marble_panel_set_refresh(uint32_t);
+extern "C" char native_root_block_panic_text[];
 static unsigned displayRefreshHz;
+static volatile bool splashStarted, splashStop, splashActive;
+static uint32_t splashWidth, splashHeight, splashRowBytes;
+static uintptr_t splashFb;
+static void appleSplashWorker(void *, wait_result_t);
 
 extern "C" unsigned native_legacy_refresh_hz(void) { return displayRefreshHz; }
 
@@ -87,11 +93,76 @@ bool native_legacy_gop_mapping_observed(IOService *, IOMemoryMap *mapping, uint3
     marble_display_geometry[2] = static_cast<uint32_t>(video.v_rowBytes);
     IOLog("MarbleDisplay: GOP %ux%u physical %llx bytes %llu\n", width, height,
           mapping->getPhysicalAddress(), mapping->getLength());
+    bool expected = false;
+    if (!marble_display_transfers && !native_legacy_direct[0] &&
+        __atomic_compare_exchange_n(&splashStarted, &expected, true, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        splashFb = marble_display_mapping;
+        splashWidth = width;
+        splashHeight = height;
+        splashRowBytes = static_cast<uint32_t>(video.v_rowBytes);
+        __atomic_store_n(&splashStop, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&splashActive, true, __ATOMIC_RELEASE);
+        thread_t worker = nullptr;
+        if (!kernel_thread_start(appleSplashWorker, nullptr, &worker)) {
+            thread_deallocate(worker);
+        } else {
+            __atomic_store_n(&splashActive, false, __ATOMIC_RELEASE);
+        }
+    }
     return true;
 }
 
 extern "C" bool native_gop_scanout_snapshot(void *, uint64_t);
 extern "C" bool native_gop_scanout_active(void);
+
+static void appleSplashWorker(void *, wait_result_t)
+{
+    uint32_t shown = 380u;
+    uint64_t startTicks = 0, freq = 19200000ULL;
+    __asm__ volatile("isb\n\tmrs %0, cntpct_el0\n\tmrs %1, cntfrq_el0" : "=r"(startTicks), "=r"(freq));
+    if (!freq) freq = 19200000ULL;
+
+    auto shouldStop = []() -> bool {
+        return __atomic_load_n(&splashStop, __ATOMIC_ACQUIRE) ||
+               __atomic_load_n(&consoleReleased, __ATOMIC_ACQUIRE) ||
+               marble_display_transfers > 0 ||
+               native_legacy_direct[0] > 0 ||
+               native_gop_scanout_active() ||
+               native_root_block_panic_text[0] != 0;
+    };
+
+    if (!shouldStop() && splashFb && splashWidth && splashHeight && splashRowBytes >= splashWidth * 4u) {
+        marble_apple_splash_draw_full(reinterpret_cast<volatile uint32_t *>(splashFb),
+            splashWidth, splashHeight, splashRowBytes, shown, 1);
+    }
+
+    while (!shouldStop()) {
+        uint64_t now = 0;
+        __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(now));
+        uint64_t elapsedMs = ((now - startTicks) * 1000ULL) / freq;
+        // Smooth ease-out curve from 38% toward 93% over ~18 s; stops immediately on first compositor frame.
+        uint32_t target = 380u;
+        if (elapsedMs < 18000ULL) {
+            uint64_t inv = 18000ULL - elapsedMs;
+            uint64_t frac = 1000ULL - (inv * inv) / (18000ULL * 18ULL);
+            target = 380u + static_cast<uint32_t>((550ULL * frac) / 1000ULL);
+        } else {
+            uint64_t extra = (elapsedMs - 18000ULL) / 4000ULL;
+            if (extra > 40ULL) extra = 40ULL;
+            target = 930u + static_cast<uint32_t>(extra);
+        }
+        if (target > 970u) target = 970u;
+        if (target > shown) {
+            shown = target;
+            if (shouldStop()) break;
+            marble_apple_splash_draw_bar(reinterpret_cast<volatile uint32_t *>(splashFb),
+                splashWidth, splashHeight, splashRowBytes, shown, 1);
+        }
+        IOSleep(33);
+    }
+    __atomic_store_n(&splashActive, false, __ATOMIC_RELEASE);
+    thread_terminate(current_thread());
+}
 void native_marble_display_snapshot(void)
 {
     native_marble_touch_report(marble_touch_status, sizeof(marble_touch_status));
@@ -252,6 +323,9 @@ bool native_legacy_prepare_scanout(void)
     // Switching the console takes the screen lock. Transfer ownership once
     // per display power transition, including the first swap after resume.
     if (!__atomic_load_n(&consoleReleased, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&splashStop, true, __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < 40 && __atomic_load_n(&splashActive, __ATOMIC_ACQUIRE); ++i)
+            IOSleep(5);
         PE_initialize_console(nullptr, kPEDisableScreen);
         __atomic_store_n(&consoleReleased, true, __ATOMIC_RELEASE);
     }

@@ -28,6 +28,7 @@ volatile uint32_t native_ufs_dpu_smmu[24];
 volatile uint32_t native_ufs_dpu_state;
 volatile uint32_t native_ufs_dpu_check[8];
 volatile uint32_t marble_scanout_scaler[5];
+volatile uint32_t marble_ubwc_diag[8];
 }
 namespace {
 // Sheng display translation, with marble stream IDs from marble_live.dts.
@@ -263,6 +264,21 @@ bool configure() {
     scanoutDsiMap = dsiMemory ? dsiMemory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     OSSafeReleaseNULL(dsiMemory);
     if (scanoutDsiMap) scanoutDsi = reinterpret_cast<volatile uint32_t *>(scanoutDsiMap->getVirtualAddress());
+    marble_ubwc_diag[0] = scanoutMdp[0x58 / 4];
+    marble_ubwc_diag[1] = scanoutMdp[0x144 / 4];
+    marble_ubwc_diag[2] = scanoutMdp[0x150 / 4];
+    marble_ubwc_diag[3] = scanoutMdp[0x154 / 4];
+    marble_ubwc_diag[4] = scanoutMdp[(kVig0 + 0x38) / 4];
+    marble_ubwc_diag[5] = scanoutMdp[(kVig0 + 0x44) / 4];
+    marble_ubwc_diag[6] = scanoutMdp[(kVig0 + 0x48) / 4];
+    {
+        unsigned ubwcArg = 0;
+        PE_parse_boot_argn("marble-dpu-ubwc", &ubwcArg, sizeof(ubwcArg));
+        marble_ubwc_diag[7] = (ubwcArg <= 2u) ? ubwcArg : 0u;
+    }
+    IOLog("MarbleScanout: ubwc dec=%x static=%x ctrl=%x dither=%x vig0(op=%x cdp=%x fetch=%x) mode=%u\n",
+          marble_ubwc_diag[0], marble_ubwc_diag[1], marble_ubwc_diag[2], marble_ubwc_diag[3],
+          marble_ubwc_diag[4], marble_ubwc_diag[5], marble_ubwc_diag[6], marble_ubwc_diag[7]);
     ready=true;failed=false;marble_scanout_state[0]=2;
     IOLog("MarbleScanout: kernel MMIO buffers=%u pipes=%x span=%llu\n",MarbleScanoutSlots,mailbox->pipe_mask,layout.slotBytes);
     return true;
@@ -581,4 +597,209 @@ extern "C" bool native_gop_direct_scale(uint32_t width, uint32_t height)
     marble_scanout_scaler[2] = destination;
     ++marble_scanout_scaler[3];
     return true;
+}
+
+namespace {
+struct MarbleUbwcEntry {
+    uint64_t physical;
+    IOMemoryDescriptor *compDesc;
+    uint32_t totalBytes, pixelOffset, pixelPitch, flagPitch, users;
+};
+constexpr unsigned kMarbleUbwcSlots = 32;
+MarbleUbwcEntry gMarbleUbwc[kMarbleUbwcSlots];
+IOLock *gMarbleUbwcLock;
+
+bool marbleUbwcCovers(uint32_t bytes, uint32_t offset, uint32_t pitch, uint32_t flags) {
+    return bytes <= (64u << 20) && offset >= 4096 && offset < bytes && !(offset & 4095u) &&
+           pitch && pitch <= 0xffff && !(pitch & 255u) && flags && flags <= 0xffff && !(flags & 63u) &&
+           (pitch / 4u + 15u) / 16u <= flags && offset / flags >= 1u;
+}
+IOLock *ensureMarbleUbwcLock() {
+    IOLock *l = __atomic_load_n(&gMarbleUbwcLock, __ATOMIC_ACQUIRE);
+    if (l) return l;
+    IOLock *created = IOLockAlloc();
+    if (!created) return nullptr;
+    IOLock *expected = nullptr;
+    if (!__atomic_compare_exchange_n(&gMarbleUbwcLock, &expected, created, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        IOLockFree(created);
+        return expected;
+    }
+    return created;
+}
+} // namespace
+
+extern "C" bool native_marble_dpu_ubwc_ready(void) {
+    return __atomic_load_n(&marble_ubwc_diag[0], __ATOMIC_ACQUIRE) == 0x40000000u &&
+           __atomic_load_n(&marble_ubwc_diag[2], __ATOMIC_ACQUIRE) == 2u;
+}
+
+extern "C" int native_marble_dpu_ubwc_mode(void) {
+    if (!native_marble_dpu_ubwc_ready()) return 0;
+    unsigned ubwcArg = 0;
+    PE_parse_boot_argn("marble-dpu-ubwc", &ubwcArg, sizeof(ubwcArg));
+    return (ubwcArg >= 1u && ubwcArg <= 2u) ? int(ubwcArg) : 0;
+}
+
+extern "C" bool native_marble_note_ubwc_surface(uint64_t iosPa,
+    uint32_t totalBytes, uint32_t pixelOffset, uint32_t pixelPitch, uint32_t flagPitch) {
+    if (!iosPa || (iosPa & 4095u) ||
+        !marbleUbwcCovers(totalBytes, pixelOffset, pixelPitch, flagPitch)) return false;
+    IOLock *l = ensureMarbleUbwcLock();
+    if (!l) return false;
+    bool ok = false;
+    IOLockLock(l);
+    int empty = -1;
+    for (unsigned i = 0; i < kMarbleUbwcSlots; ++i) {
+        auto &e = gMarbleUbwc[i];
+        if (!e.physical) {
+            if (empty < 0) empty = int(i);
+            continue;
+        }
+        if (e.physical == iosPa) {
+            if (!e.compDesc && e.totalBytes == totalBytes && e.pixelOffset == pixelOffset &&
+                e.pixelPitch == pixelPitch && e.flagPitch == flagPitch && e.users < UINT32_MAX) {
+                ++e.users;
+                ok = true;
+            }
+            empty = -1;
+            break;
+        }
+    }
+    if (!ok && empty >= 0) {
+        gMarbleUbwc[empty] = {iosPa, nullptr, totalBytes, pixelOffset, pixelPitch, flagPitch, 1u};
+        ok = true;
+    }
+    IOLockUnlock(l);
+    return ok;
+}
+
+extern "C" void native_marble_clear_ubwc_surface(uint64_t iosPa) {
+    if (!iosPa) return;
+    IOLock *l = __atomic_load_n(&gMarbleUbwcLock, __ATOMIC_ACQUIRE);
+    if (!l) return;
+    IOLockLock(l);
+    for (auto &e : gMarbleUbwc) {
+        if (e.physical == iosPa && !e.compDesc && e.users) {
+            if (!--e.users) e = {};
+            break;
+        }
+    }
+    IOLockUnlock(l);
+}
+
+extern "C" bool native_marble_note_ubwc_companion(uint64_t iosPa, IOMemoryDescriptor *compDesc,
+    uint32_t totalBytes, uint32_t pixelOffset, uint32_t pixelPitch, uint32_t flagPitch) {
+    if (!iosPa || (iosPa & 4095u) || !compDesc ||
+        !marbleUbwcCovers(totalBytes, pixelOffset, pixelPitch, flagPitch)) return false;
+    IOLock *l = ensureMarbleUbwcLock();
+    if (!l) return false;
+    compDesc->retain();
+    if (compDesc->prepare() != kIOReturnSuccess) {
+        compDesc->release();
+        return false;
+    }
+    bool ok = false;
+    bool added = false;
+    IOLockLock(l);
+    int empty = -1;
+    for (unsigned i = 0; i < kMarbleUbwcSlots; ++i) {
+        auto &e = gMarbleUbwc[i];
+        if (!e.physical) {
+            if (empty < 0) empty = int(i);
+            continue;
+        }
+        if (e.physical == iosPa) {
+            ok = (e.compDesc == compDesc && e.totalBytes == totalBytes &&
+                  e.pixelOffset == pixelOffset && e.pixelPitch == pixelPitch &&
+                  e.flagPitch == flagPitch);
+            empty = -1;
+            break;
+        }
+        if (e.compDesc == compDesc) {
+            ok = false;
+            empty = -1;
+            break;
+        }
+    }
+    if (!ok && empty >= 0) {
+        gMarbleUbwc[empty] = {iosPa, compDesc, totalBytes, pixelOffset, pixelPitch, flagPitch, 1u};
+        ok = true;
+        added = true;
+    }
+    IOLockUnlock(l);
+    if (!added) {
+        compDesc->complete();
+        compDesc->release();
+    }
+    return ok;
+}
+
+extern "C" void native_marble_clear_ubwc_by_companion(IOMemoryDescriptor *compDesc) {
+    if (!compDesc) return;
+    IOLock *l = __atomic_load_n(&gMarbleUbwcLock, __ATOMIC_ACQUIRE);
+    if (!l) return;
+    bool found = false;
+    IOLockLock(l);
+    for (auto &e : gMarbleUbwc) {
+        if (e.compDesc == compDesc) {
+            e = {};
+            found = true;
+            break;
+        }
+    }
+    IOLockUnlock(l);
+    if (found) {
+        compDesc->complete();
+        compDesc->release();
+    }
+}
+
+extern "C" bool native_marble_query_ubwc_surface(uint64_t iosPa, uint32_t *outTotalBytes,
+    uint32_t *outPixelOffset, uint32_t *outPixelPitch, uint32_t *outFlagPitch) {
+    if (!iosPa) return false;
+    IOLock *l = __atomic_load_n(&gMarbleUbwcLock, __ATOMIC_ACQUIRE);
+    if (!l) return false;
+    bool found = false;
+    IOLockLock(l);
+    for (const auto &e : gMarbleUbwc) {
+        if (e.physical == iosPa) {
+            if (outTotalBytes) *outTotalBytes = e.totalBytes;
+            if (outPixelOffset) *outPixelOffset = e.pixelOffset;
+            if (outPixelPitch) *outPixelPitch = e.pixelPitch;
+            if (outFlagPitch) *outFlagPitch = e.flagPitch;
+            found = true;
+            break;
+        }
+    }
+    IOLockUnlock(l);
+    return found;
+}
+
+extern "C" bool native_marble_retain_ubwc_companion(uint64_t iosPa, IOMemoryDescriptor **outCompDesc,
+    uint32_t *outTotalBytes, uint32_t *outPixelOffset, uint32_t *outPixelPitch, uint32_t *outFlagPitch) {
+    if (outCompDesc) *outCompDesc = nullptr;
+    if (!iosPa) return false;
+    IOLock *l = __atomic_load_n(&gMarbleUbwcLock, __ATOMIC_ACQUIRE);
+    if (!l) return false;
+    bool found = false;
+    IOLockLock(l);
+    for (const auto &e : gMarbleUbwc) {
+        if (e.physical == iosPa && e.compDesc) {
+            e.compDesc->retain();
+            if (e.compDesc->prepare() != kIOReturnSuccess) {
+                e.compDesc->release();
+                break;
+            }
+            if (outCompDesc) *outCompDesc = e.compDesc;
+            if (outTotalBytes) *outTotalBytes = e.totalBytes;
+            if (outPixelOffset) *outPixelOffset = e.pixelOffset;
+            if (outPixelPitch) *outPixelPitch = e.pixelPitch;
+            if (outFlagPitch) *outFlagPitch = e.flagPitch;
+            found = true;
+            break;
+        }
+    }
+    IOLockUnlock(l);
+    return found;
 }

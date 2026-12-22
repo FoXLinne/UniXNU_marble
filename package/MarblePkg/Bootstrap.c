@@ -10,6 +10,7 @@
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/UniXNULoader.h>
+#include <AppleBootSplash.h>
 #include "GunyahWatchdog.h"
 
 // The existing marble BootShim places the appended blobs in this reserved window.
@@ -90,7 +91,30 @@ BootOutput(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, CHAR16 *Text)
   }
   ((CHAR16 *)mFirmwareLog)[mBootTextUsed] = 0;
   __asm__ volatile("dmb ishst" ::: "memory");
-  return mOutputString(This, Text);
+  // Keep firmware boot text in the USB log buffer without painting over the Apple splash.
+  return EFI_SUCCESS;
+}
+
+STATIC VOID
+SplashUpdate(UINT32 Permille, BOOLEAN Full)
+{
+  EFI_GUID Guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;
+  if (EFI_ERROR(gBS->LocateProtocol(&Guid, NULL, (VOID **)&Gop)) ||
+      !Gop->Mode || !Gop->Mode->Info) return;
+  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info = Gop->Mode->Info;
+  if (Info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor ||
+      !Info->HorizontalResolution || !Info->VerticalResolution ||
+      Info->PixelsPerScanLine < Info->HorizontalResolution ||
+      (UINT64)Info->PixelsPerScanLine * Info->VerticalResolution * 4 > Gop->Mode->FrameBufferSize)
+    return;
+  volatile UINT32 *Fb = (volatile UINT32 *)(UINTN)Gop->Mode->FrameBufferBase;
+  UINT32 RowBytes = Info->PixelsPerScanLine * 4u;
+  if (Full) {
+    marble_apple_splash_draw_full(Fb, Info->HorizontalResolution, Info->VerticalResolution, RowBytes, Permille, 1);
+  } else {
+    marble_apple_splash_draw_bar(Fb, Info->HorizontalResolution, Info->VerticalResolution, RowBytes, Permille, 1);
+  }
 }
 
 STATIC EFI_STATUS
@@ -265,12 +289,14 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
   MarbleRootUsbSetFirmwareLog(mFirmwareLog);
   mOutputString = gST->ConOut->OutputString;
   gST->ConOut->OutputString = BootOutput;
+  SplashUpdate(40u, TRUE);
   Status = gBS->CreateEvent(EVT_NOTIFY_SIGNAL, TPL_CALLBACK, LoaderAvailable, NULL, &LoaderEvent);
   if (EFI_ERROR(Status)) return BootReturn(Status, 7);
   Status = gBS->RegisterProtocolNotify(&LoaderGuid, LoaderEvent, &Registration);
   if (EFI_ERROR(Status)) return BootReturn(Status, 8);
   Print(L"UniXNU marble\r\n");
   if (!FindVolume()) return BootReturn(EFI_NOT_FOUND, 1);
+  SplashUpdate(100u, FALSE);
   // Dedicated panic log, inside marble's reserved 0xA8000000..0xB8000000 window.
   ZeroMem((VOID *)(UINTN)0xB7000000, 0x100000);
   if (mRootStorage) {
@@ -295,6 +321,7 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
       BOOLEAN Applied = MarbleDisplaySetBootRate(mBootPanelHz);
       Print(L"Marble panel %u Hz applied=%u\r\n", mBootPanelHz, (UINT32)Applied);
     }
+    SplashUpdate(200u, FALSE);
     if (mRootStage) {
       // Service the preboot session on the boot CPU before starting its AP owner.
       Status=MarbleRootUsbContinue();
@@ -335,6 +362,7 @@ MarbleBootstrapEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     Status = gBS->LoadImage(FALSE, ImageHandle, Path, NULL, 0, &Application);
     FreePool(Path);
     if (!EFI_ERROR(Status)) {
+      SplashUpdate(280u, FALSE);
       Status = mResidentUsb ? EFI_SUCCESS : MarbleWatchdogStart(32000);
       if (!mResidentUsb) Print(L"Marble watchdog: %r, timeout 32000 ms\r\n", Status);
       if (!EFI_ERROR(Status)) Status = gBS->StartImage(Application, NULL, NULL);

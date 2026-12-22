@@ -26,7 +26,9 @@ int main(void){
  b=make(500000,3000000);marble_battmgr_source_budget(&b,1,0,3000000);assert(b.limit_tries==0);assert(request(&b)==1500000);assert(b.limit_tries==1);marble_battmgr_source_budget(&b,1,0,3000000);assert(b.limit_tries==1);
  b=make(500000,500000);b.value[BmUsbTypecCompliant]=0;marble_battmgr_source_budget(&b,1,0,3000000);assert(request(&b)==0);
  b=make(500000,500000);b.valid&=~(1u<<BmUsbTypecCompliant);marble_battmgr_source_budget(&b,1,0,3000000);assert(request(&b)==0);
- b=make(1500000,500000);b.valid|=1u<<BmUsbVoltage;b.value[BmUsbVoltage]=4400000;marble_battmgr_source_budget(&b,1,0,3000000);assert(request(&b)==500000);assert(b.source_voltage_fault);
+ b=make(2000000,3000000);marble_battmgr_source_budget(&b,1,0,3000000);assert(request(&b)==0);
+ b=make(1500000,500000);b.valid|=1u<<BmUsbVoltage;b.value[BmUsbVoltage]=4400000;marble_battmgr_source_budget(&b,1,0,3000000);assert(!b.source_voltage_fault && request(&b)==0);
+ marble_battmgr_refresh(&b,0);b.cursor=0xff;marble_battmgr_source_budget(&b,1,0,1500000);assert(b.source_voltage_fault && request(&b)==500000);
  b.limit_in_flight=0;b.value[BmUsbLimit]=500000;b.value[BmUsbVoltage]=5100000;assert(request(&b)==0);assert(b.source_voltage_fault);
  b.value[BmUsbOnline]=0;b.limit_due=1;assert(request(&b)==0);assert(!b.source_voltage_fault);
 }

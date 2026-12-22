@@ -15,6 +15,7 @@
 #include <miscfs/devfs/devfs.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -239,6 +240,7 @@ class MarbleBattery : public IOPMPowerSource {
     uint32_t ringHead = 0, ringCount = 0;
     volatile uint32_t channelUp = 0, channelChanged = 0;
     bool wasUp = false, published = false;
+    bool rootDomainAcKnown = false, rootDomainAcConnected = false;
     uint32_t refreshes = 0;
     MarbleBattmgr bm;
     uint32_t sdpLimit = 0;
@@ -323,9 +325,9 @@ class MarbleBattery : public IOPMPowerSource {
         if (marble_adsp_send(channel, out, n)) native_battery_stats[15] = native_battery_stats[15] + 1;  // the timer skips the field
         request->setTimeoutMS(kRequestMs);
     }
-    void number(const char *key, int64_t value) {
+    void number(const char *key, int64_t value, unsigned bits = 32) {
         const OSSymbol *symbol = OSSymbol::withCString(key);
-        OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32);
+        OSNumber *n = OSNumber::withNumber((unsigned long long)value, bits);
         if (symbol && n) setPSProperty(symbol, n);
         OSSafeReleaseNULL(n); OSSafeReleaseNULL(symbol);
     }
@@ -362,41 +364,63 @@ class MarbleBattery : public IOPMPowerSource {
         // capacity request leaves the last published sample in IORegistry.
         if (!s.charge_known) return;
         setBatteryInstalled(s.present);
-        setExternalConnected(s.external);
-        // powerd uses this physical connection state for charge-session
-        // boundaries and its discharge-only percentage increase filter.
-        flag("AppleRawExternalConnected", s.external);
-        setExternalChargeCapable(s.external);
-        setIsCharging(s.charging);
+        if (s.external_known) {
+            setExternalConnected(s.external);
+            // powerd uses this physical connection state for charge-session
+            // boundaries and its discharge-only percentage increase filter.
+            flag("AppleRawExternalConnected", s.external);
+            setExternalChargeCapable(s.external);
+            if (!rootDomainAcKnown || rootDomainAcConnected != (s.external != 0)) {
+                // IOPMrootDomain::acAdaptorConnected defaults true and only updates
+                // through receivePowerNotification (IOPMPrivate.h: bits 16 and 18).
+                constexpr UInt32 kAcSetValue = (1u << 16);
+                constexpr UInt32 kAcSetConnected = (1u << 18);
+                if (IOPMrootDomain *root = getPMRootDomain()) {
+                    root->receivePowerNotification(kAcSetConnected | (s.external ? kAcSetValue : 0u));
+                }
+                rootDomainAcKnown = true;
+                rootDomainAcConnected = (s.external != 0);
+            }
+        }
+        if (s.external_known && s.status_known) {
+            setIsCharging(s.charging);
+            flag("FullyCharged", s.fully_charged);
+        }
         setAtCriticalLevel(s.critical);
         setCurrentCapacity((unsigned)s.percent);
         setMaxCapacity(100);
         setVoltage((unsigned)(s.voltage_mv > 0 ? s.voltage_mv : 0));
+        if (s.voltage_mv > 0) number("AppleRawBatteryVoltage", s.voltage_mv);
         setAmperage(s.current_ma);
         if (s.cycles > 0) setCycleCount((unsigned)s.cycles);
         setTimeRemaining(s.charging ? (s.time_to_full_min >= 0 ? s.time_to_full_min : 0xffff)
                                     : (s.time_to_empty_min >= 0 ? s.time_to_empty_min : 0xffff));
-        flag("FullyCharged", s.fully_charged);
-        number("InstantAmperage", s.current_ma);
+        // Signed 64-bit OSNumber matches AppleSmartBattery so negative discharge
+        // currents are never misread as large unsigned 32-bit values.
+        number("InstantAmperage", (int64_t)s.current_ma, 64);
+        number("AverageCurrent", (int64_t)s.current_ma, 64);
+        number("AbsoluteCapacity", s.percent);
         if (s.temperature_valid) number("Temperature", s.temperature);
         if (bm.valid & (1u << BmCharge)) number("AppleRawCurrentCapacity", s.raw_mah);
         if (s.full_mah > 0) {number("AppleRawMaxCapacity", s.full_mah); number("NominalChargeCapacity", s.full_mah);}
         if (s.design_mah > 0) number("DesignCapacity", s.design_mah);
-        OSDictionary *adapter = OSDictionary::withCapacity(5);
-        if (adapter) {
-            OSNumber *family = OSNumber::withNumber(s.adapter_family, 32);
-            if (family) {adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, family); family->release();}
-            if (s.external) {
-                OSNumber *w = OSNumber::withNumber((unsigned long long)s.adapter_watts, 32), *mv = OSNumber::withNumber((unsigned long long)s.adapter_mv, 32),
-                         *ma = OSNumber::withNumber((unsigned long long)s.adapter_ma, 32);
-                if (w) {adapter->setObject(kIOPMPSAdapterDetailsWattsKey, w); w->release();}
-                if (mv) {adapter->setObject(kIOPMPSAdapterDetailsVoltage, mv); mv->release();}
-                if (ma) {adapter->setObject(kIOPMPSAdapterDetailsAmperageKey, ma); ma->release();}
+        if (s.external_known) {
+            OSDictionary *adapter = OSDictionary::withCapacity(5);
+            if (adapter) {
+                OSNumber *family = OSNumber::withNumber(s.adapter_family, 32);
+                if (family) {adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, family); family->release();}
+                if (s.external) {
+                    OSNumber *w = OSNumber::withNumber((unsigned long long)s.adapter_watts, 32), *mv = OSNumber::withNumber((unsigned long long)s.adapter_mv, 32),
+                             *ma = OSNumber::withNumber((unsigned long long)s.adapter_ma, 32);
+                    if (w) {adapter->setObject(kIOPMPSAdapterDetailsWattsKey, w); w->release();}
+                    if (mv) {adapter->setObject(kIOPMPSAdapterDetailsVoltage, mv); mv->release();}
+                    if (ma) {adapter->setObject(kIOPMPSAdapterDetailsAmperageKey, ma); ma->release();}
+                }
+                const OSSymbol *key = OSSymbol::withCString(kIOPMPSAdapterDetailsKey);
+                if (key) setPSProperty(key, adapter);
+                OSSafeReleaseNULL(key);
+                adapter->release();
             }
-            const OSSymbol *key = OSSymbol::withCString(kIOPMPSAdapterDetailsKey);
-            if (key) setPSProperty(key, adapter);
-            OSSafeReleaseNULL(key);
-            adapter->release();
         }
         native_battery_stats[1] = s.percent; native_battery_stats[2] = s.voltage_mv; native_battery_stats[3] = s.current_ma;
         native_battery_stats[4] = s.temperature;
@@ -406,12 +430,12 @@ class MarbleBattery : public IOPMPowerSource {
         // Match AppleSmartBattery's epoch-seconds read-completion properties.
         // The regular cycle reads the user-visible fields; a slow cycle also
         // reads full/design capacity and cycle count.
-        number("UpdateTime", seconds);
-        number("UserVisiblePathUpdated", seconds);
+        number("UpdateTime", (int64_t)seconds, 64);
+        number("UserVisiblePathUpdated", (int64_t)seconds, 64);
         const uint32_t fullFields = (1u << BmFull) | (1u << BmDesign) | (1u << BmCycles);
-        if (!published) number("BootPathUpdated", seconds);
+        if (!published) number("BootPathUpdated", (int64_t)seconds, 64);
         if ((bm.completed_valid & fullFields) == fullFields) {
-            number("FullPathUpdated", seconds);
+            number("FullPathUpdated", (int64_t)seconds, 64);
         }
         if (!published) {
             // The properties are in place before anyone finds the service.

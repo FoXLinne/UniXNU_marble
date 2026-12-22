@@ -190,5 +190,6 @@ public:
     /* Borrowed descriptor, never release independently or expose table pools
      * through clientMemoryForType. Sharing requires a separate owner/task ABI. */
     IOBufferMemoryDescriptor *descriptor() const {return descriptor_;}
+    IOMemoryDescriptor *importedDescriptor() const {return imported_;}
 };
 #endif

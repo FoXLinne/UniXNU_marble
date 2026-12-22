@@ -91,26 +91,28 @@ public:
         busyUs_ = 0;
         windowStartUs_ = nowUs;
         const unsigned pct = busy >= span ? 100u : unsigned(busy * 100ULL / span);
-        if (pct >= 55) {
+        if (pct >= 40) {
             quietWindows_ = 0;
             return setTarget(7, 11, vote);
         }
-        if (pct >= 25) {
+        if (pct >= 10) {
             if (level_ < 5) {
                 quietWindows_ = 0;
                 return setTarget(5, 9, vote);
             }
             if (level_ == 7) {
-                if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(5, 9, vote); }
+                if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(5, 9, vote); }
             } else {
                 quietWindows_ = 0;
             }
             return 0;
         }
         if (level_ == 7) {
-            if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(5, 9, vote); }
+            if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(5, 9, vote); }
         } else if (level_ == 5) {
-            if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(3, 6, vote); }
+            if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(3, 6, vote); }
+        } else if (level_ == 3 && pct < 5) {
+            if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(1, 1, vote); }
         } else {
             quietWindows_ = 0;
         }

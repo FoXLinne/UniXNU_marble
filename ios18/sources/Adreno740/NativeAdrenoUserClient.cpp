@@ -2,6 +2,14 @@
 #include "NativeGpuTrace.h"
 /* SPDX-License-Identifier: MIT */
 #include "NativeAdrenoUserClient.h"
+extern "C" int native_marble_dpu_ubwc_mode(void) __attribute__((weak_import));
+extern "C" bool native_marble_note_ubwc_surface(uint64_t iosPa,
+    uint32_t totalBytes, uint32_t pixelOffset, uint32_t pixelPitch, uint32_t flagPitch) __attribute__((weak_import));
+extern "C" void native_marble_clear_ubwc_surface(uint64_t iosPa) __attribute__((weak_import));
+extern "C" bool native_marble_note_ubwc_companion(uint64_t iosPa, IOMemoryDescriptor *compDesc,
+    uint32_t totalBytes, uint32_t pixelOffset, uint32_t pixelPitch, uint32_t flagPitch) __attribute__((weak_import));
+extern "C" void native_marble_clear_ubwc_by_companion(IOMemoryDescriptor *compDesc) __attribute__((weak_import));
+extern "C" bool native_legacy_is_direct_surface_pa(uint64_t pa) __attribute__((weak_import));
 #include "NativeAdrenoSubmitDiagnostic.h"
 #include <kern/task.h>
 #include <sys/resource_private.h>   /* PRIO_DARWIN_GPU_*: the process's GPU role, set by the system */
@@ -43,6 +51,7 @@ static void noteImportState(uint64_t handle,uint64_t state)
 extern "C" volatile uint32_t native_adreno_io_coherent;
 /* Per kernel method: [method][0] calls, [1] calls that returned non-zero, [2] last status, [3] total time (us, 32-bit). Method numbers are the ABI's (1..21). */
 extern "C" {extern uint64_t (*native_adreno_vm_now_us)(void);volatile uint32_t native_adreno_method_stats[22][4];volatile uint32_t native_adreno_map_fail[7][2];
+volatile uint32_t native_adreno_air_meta_count;char native_adreno_air_meta[16][64];
 uint32_t native_adreno_submit_count(void) {return native_adreno_method_stats[NativeAdrenoMethodSubmit][0]+native_adreno_method_stats[NativeAdrenoMethodSubmitManifest][0]+native_adreno_method_stats[NativeAdrenoMethodSubmitManifestFlex][0];}
 /* The last failed map: the bytes asked, and the mapping it met (address, bytes, handle, jobs, kind | imported 0x100 | upper 0x1000). */
 volatile uint64_t native_adreno_map_met[7];}
@@ -222,6 +231,9 @@ IOReturn NativeAdrenoUserClient::query(NativeAdrenoAbiParams *params)
     if(!open_)return kIOReturnNotReady;
     params->abi_version=NativeAdrenoAbiVersion;
     params->input_bits=input_bits_;params->output_bits=output_bits_;
+    const int ubwcMode=&native_marble_dpu_ubwc_mode?native_marble_dpu_ubwc_mode():0;
+    const uint32_t ubwcBits=(ubwcMode>=1 && ubwcMode<=2)
+        ?((uint32_t(ubwcMode)&NativeAdrenoParamsDpuUbwcModeMask)<<NativeAdrenoParamsDpuUbwcModeShift):0u;
     params->flags=NativeAdrenoParamsHostImport|(ownedCoherent()?NativeAdrenoParamsOwnedCoherent:0u)|
         (NativeAdrenoMemory::memoryPressure()?NativeAdrenoParamsMemoryPressure:0u)|
         NativeAdrenoParamsSubmitManifest | NativeAdrenoParamsSubmitManifestSeed |
@@ -229,7 +241,8 @@ IOReturn NativeAdrenoUserClient::query(NativeAdrenoAbiParams *params)
         (statusPageEnabled()?NativeAdrenoParamsStatusPage:0u)|
         (importRwCoherentAllowed()?NativeAdrenoParamsImportRwCoherent:0u)|
         NativeAdrenoParamsImportUncachedProbe|
-        NativeAdrenoParamsImportAutoUncached;
+        NativeAdrenoParamsImportAutoUncached|
+        ubwcBits;
     params->max_bo_bytes=maxBoBytes();
     return kIOReturnSuccess;
 }
@@ -420,6 +433,13 @@ IOReturn NativeAdrenoUserClient::freeBo(const NativeAdrenoAbiBoFree *request)
         entry->mapped_state=false;entry->mapped=0;entry->iova=0;
     }
     const size_t bytes=entry->memory.bytes();
+    if(entry->imported) {
+        if(&native_marble_clear_ubwc_by_companion && entry->memory.importedDescriptor())
+            native_marble_clear_ubwc_by_companion(entry->memory.importedDescriptor());
+        if(&native_marble_clear_ubwc_surface && entry->metadata_bytes==20 &&
+           memcmp(entry->metadata,"UBW4",4)==0 && entry->memory.spans() && entry->memory.spanCount())
+            native_marble_clear_ubwc_surface(entry->memory.spans()[0].physical);
+    }
     const IOReturn release=freed_pages_?entry->memory.releaseSystemInto(freed_pages_):entry->memory.release();
     if(release) {noteFreeRefused(entry->imported,entry->handle,release);return release;}
     if(!entry->imported) {
@@ -974,8 +994,45 @@ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *requ
     if(!request)return kIOReturnBadArgument;
     if(!open_)return kIOReturnNotReady;
     if(request->reserved || request->bytes>NativeAdrenoAbiMetadataBytes)return kIOReturnBadArgument;
+    if(!request->handle) {
+        if(request->bytes) {
+            const uint32_t idx=__atomic_fetch_add(&native_adreno_air_meta_count,1u,__ATOMIC_RELAXED)&15u;
+            const size_t n=request->bytes<63u?request->bytes:63u;
+            memcpy(native_adreno_air_meta[idx],request->text,n);
+            native_adreno_air_meta[idx][n]='\0';
+        }
+        return kIOReturnSuccess;
+    }
     Entry *entry=find(request->handle);
     if(!entry || entry->unreleasable)return kIOReturnBadArgument;
+    if(request->bytes==28 && memcmp(request->text,"UBWC",4)==0) {
+        if(!entry->imported || !&native_marble_note_ubwc_companion)return kIOReturnUnsupported;
+        const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();
+        if(!iosSpans || !entry->memory.spanCount() || !iosSpans[0].physical)return kIOReturnBadArgument;
+        uint64_t compHandle=0;uint32_t layout[4]={};
+        memcpy(&compHandle,request->text+4,8);
+        memcpy(layout,request->text+12,16);
+        Entry *comp=find(compHandle);
+        if(!comp || comp->unreleasable || !comp->imported || !comp->memory.importedDescriptor())return kIOReturnBadArgument;
+        if(!native_marble_note_ubwc_companion(iosSpans[0].physical,comp->memory.importedDescriptor(),
+            layout[3],layout[0],layout[1],layout[2]))return kIOReturnUnsupported;
+    } else if(request->bytes==20 && memcmp(request->text,"UBW4",4)==0) {
+        if(!entry->imported || !&native_marble_note_ubwc_surface)return kIOReturnUnsupported;
+        const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();
+        if(!iosSpans || !entry->memory.spanCount() || !iosSpans[0].physical)return kIOReturnBadArgument;
+        uint32_t layout[4]={};
+        memcpy(layout,request->text+4,16);
+        if(!native_marble_note_ubwc_surface(iosSpans[0].physical,
+            layout[3],layout[0],layout[1],layout[2]))return kIOReturnUnsupported;
+    } else if(request->bytes==4 && memcmp(request->text,"DPUQ",4)==0) {
+        const int ubwcMode=&native_marble_dpu_ubwc_mode?native_marble_dpu_ubwc_mode():0;
+        if(ubwcMode<1 || ubwcMode>2)return kIOReturnUnsupported;
+        if(!entry->imported)return kIOReturnUnsupported;
+        const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();
+        if(!iosSpans || !entry->memory.spanCount() || !iosSpans[0].physical)return kIOReturnUnsupported;
+        if(!&native_legacy_is_direct_surface_pa ||
+           !native_legacy_is_direct_surface_pa(iosSpans[0].physical))return kIOReturnUnsupported;
+    }
     if(request->bytes)memcpy(entry->metadata,request->text,request->bytes);
     entry->metadata_bytes=request->bytes;
     return kIOReturnSuccess;

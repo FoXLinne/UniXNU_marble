@@ -140,10 +140,20 @@ static uint32_t wanted_limit(const MarbleBattmgr *b, int port)
 static void check_limit(MarbleBattmgr *b)
 {
     b->limit_due=0;
-    if (!(b->valid & (1u << BmUsbOnline)) || !b->value[BmUsbOnline]) {b->limit_port = -1; b->limit_tries = 0; b->limit_due = 0; b->source_voltage_fault=0;return;}
+    if (!(b->valid & (1u << BmUsbOnline)) || !b->value[BmUsbOnline]) {
+        b->limit_port = -1; b->limit_tries = 0; b->limit_due = 0;
+        b->source_voltage_fault=0; b->source_voltage_low_count=0;
+        return;
+    }
     if(b->source_known && !b->source_voltage_fault && b->source_limit_ua>=1500000u &&
-        (b->valid&(1u<<BmUsbVoltage)) && b->value[BmUsbVoltage]>0 && b->value[BmUsbVoltage]<4500000) {
-        b->source_voltage_fault=1;b->limit_tries=0;
+        (b->valid&(1u<<BmUsbVoltage)) && b->value[BmUsbVoltage]>0) {
+        if (b->value[BmUsbVoltage] < 4500000) {
+            if (++b->source_voltage_low_count >= 2u) {
+                b->source_voltage_fault=1; b->limit_tries=0;
+            }
+        } else {
+            b->source_voltage_low_count=0;
+        }
     }
     const int port = (b->valid >> BmUsbAdapter) & 1 ? b->value[BmUsbAdapter] : (b->valid >> BmUsbType) & 1 ? b->value[BmUsbType] : 0;
     if (port != b->limit_port) {b->limit_port = port; b->limit_tries = 0;}
@@ -152,7 +162,9 @@ static void check_limit(MarbleBattmgr *b)
     if ((b->valid >> BmUsbLimit) & 1) {
         const int64_t current=b->value[BmUsbLimit],target=want;
         if(b->source_known) {
-            if(current>=target-100000 && current<=target)return;
+            const int64_t ceiling = (!b->source_voltage_fault && b->source_limit_ua > want)
+                ? (int64_t)b->source_limit_ua : target;
+            if(current>=target-100000 && current<=ceiling)return;
         } else if(current>=target-100000)return;
     }
     b->limit_due = want;
@@ -172,8 +184,7 @@ static int finish(MarbleBattmgr *b)
     if (b->cursor == NO_CYCLE || b->cursor < BmFields) return BmAnswer;
     const int result = b->sample_only ? BmSampleDone : BmCycleDone;
     b->cursor = NO_CYCLE;
-    b->completed_valid = b->cycle_valid;
-    if (!b->sample_only) {b->cycles_done++; check_limit(b);}
+    if (!b->sample_only) {b->completed_valid = b->cycle_valid; b->cycles_done++; check_limit(b);}
     b->sample_only = 0;
     if (b->refresh_wanted) {
         const int slow = b->refresh_wanted == 2;
@@ -191,7 +202,7 @@ int marble_battmgr_timeout(MarbleBattmgr *b)
     if (b->cursor == NO_CYCLE || !b->in_flight) return BmAnswer;
     b->timeouts++;
     b->last_timeout = b->cursor;
-    b->valid &= ~(1u << b->cursor);
+    if (++b->field_errors[b->cursor] >= 3u) b->valid &= ~(1u << b->cursor);
     advance(b);
     return finish(b);
 }
@@ -225,8 +236,9 @@ int marble_battmgr_receive(MarbleBattmgr *b, const uint8_t *data, uint32_t lengt
     b->responses++;
     if (result) {
         b->errors++;
-        b->valid &= ~(1u << b->cursor);
+        if (++b->field_errors[b->cursor] >= 3u) b->valid &= ~(1u << b->cursor);
     } else {
+        b->field_errors[b->cursor] = 0u;
         b->value[b->cursor] = (int32_t)value;
         b->valid |= 1u << b->cursor;
         b->cycle_valid |= 1u << b->cursor;
@@ -254,12 +266,14 @@ void marble_battmgr_snapshot(const MarbleBattmgr *b, MarbleBatterySnapshot *s)
 #define HAS(f) ((b->valid >> (f)) & 1u)
 #define V(f) (b->value[(f)])
     const int status = HAS(BmStatus) ? V(BmStatus) : 0;  /* POWER_SUPPLY_STATUS: 1 charging, 2 discharging, 3 not charging, 4 full */
+    s->external_known = HAS(BmUsbOnline);
+    s->status_known = HAS(BmStatus);
     s->present = HAS(BmPresent) ? V(BmPresent) != 0 : HAS(BmCapacity);
     s->external = HAS(BmUsbOnline) && V(BmUsbOnline) != 0;
     const int percent = HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : 0;
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
     s->charge_known = HAS(BmCapacity);
-    s->charging = s->external && status == 1;
+    s->charging = s->external && (status == 1);
     s->fully_charged = s->external && (status == 4);
     s->critical = s->present && !s->external && s->percent <= 2;
     s->voltage_mv = HAS(BmVoltage) ? V(BmVoltage) / 1000 : 0;

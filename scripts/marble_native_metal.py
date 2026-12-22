@@ -273,6 +273,7 @@ def build_plugin(out_dir, features=(), display=None):
         '-lobjc', '-lc++', '-lz',
         '-framework', 'Foundation', '-framework', 'Metal',
         '-framework', 'IOSurface', '-framework', 'CoreFoundation',
+        '-framework', 'IOKit',
         '-o', exe,
     ])
 

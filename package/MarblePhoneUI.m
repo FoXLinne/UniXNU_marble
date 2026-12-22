@@ -2,12 +2,17 @@
 // Single-surface composition for the board display backend.
 #import <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static IMP originalDisplayComposition, originalAddDisplay;
 static unsigned compositionInstalling;
@@ -79,8 +84,55 @@ static void imageAdded(const struct mach_header *header, intptr_t slide)
     installComposition();
 }
 
+static void clearDirContents(NSFileManager *fm, NSString *dir, unsigned long *removed, unsigned long *failed)
+{
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) return;
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *name in items) {
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        if ([fm removeItemAtPath:path error:nil]) {
+            (*removed)++;
+        } else {
+            (*failed)++;
+        }
+    }
+}
+
+static void purgeStaleIconCacheOnce(void)
+{
+    const char *prog = getprogname();
+    if (!prog) return;
+    if (strcmp(prog, "SpringBoard") != 0 &&
+        strcmp(prog, "lsd") != 0 &&
+        strcmp(prog, "iconservicesagent") != 0) return;
+    const char *stampDir = "/private/var/mobile/Library/Caches/org.unixnu.metal";
+    const char *stampPath = "/private/var/mobile/Library/Caches/org.unixnu.metal/.iconscache-purged-v117";
+    (void)mkdir(stampDir, 0755);
+    int fd = open(stampPath, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return;
+    unsigned long removed = 0;
+    unsigned long failed = 0;
+    @autoreleasepool {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *dirs = @[
+            @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache",
+            @"/private/var/mobile/Library/Caches/com.apple.IconsCache",
+            @"/private/var/mobile/Library/Caches/com.apple.SpringBoard/IconCache",
+        ];
+        for (NSString *dir in dirs) {
+            clearDirContents(fm, dir, &removed, &failed);
+        }
+    }
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "proc=%s removed=%lu failed=%lu\n", prog, removed, failed);
+    if (n > 0) (void)write(fd, buf, (size_t)n);
+    close(fd);
+}
+
 __attribute__((constructor)) static void initialize(void)
 {
+    purgeStaleIconCacheOnce();
     installComposition();
     _dyld_register_func_for_add_image(imageAdded);
 }

@@ -60,13 +60,33 @@ static uint64_t nativeCanvasSize;
 // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
 extern "C" {volatile uint32_t native_legacy_direct[14];}
 // Number of owner-idle swaps accepted after the submission grace window.
-extern "C" {volatile uint32_t native_legacy_owner_idle_swaps;}
+extern "C" {volatile uint32_t native_legacy_owner_idle_swaps; volatile uint32_t native_legacy_surf_fences[4]; volatile uint32_t native_legacy_ubwc_stats[6]; volatile uint64_t native_legacy_direct_pas[4];}
+extern "C" bool native_legacy_is_direct_surface_pa(uint64_t pa) {
+    if(!pa)return false;
+    for(unsigned k=0;k<4;++k) {
+        if(__atomic_load_n(&native_legacy_direct_pas[k],__ATOMIC_ACQUIRE)==pa)return true;
+    }
+    return false;
+}
+struct NativeAdrenoSurfaceFenceInfo {
+    uint32_t global_submitted;
+    uint32_t global_retired;
+    uint32_t ring_done[2];
+    uint32_t surf_target[2];
+    uint32_t recovery_epoch;
+    uint32_t detail_state;
+    uint32_t flags;
+};
 extern "C" bool native_adreno_fences(uint32_t *submitted,uint32_t *retired) __attribute__((weak_import));
 extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 extern "C" bool native_adreno_owner_fences(int32_t,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+extern "C" bool native_adreno_surface_fence(uint64_t,uint64_t,uint64_t,NativeAdrenoSurfaceFenceInfo *) __attribute__((weak_import));
 extern "C" void native_adreno_register_display_wake(void (*)(void *),void *) __attribute__((weak_import));
 extern "C" void native_adreno_arm_display_watch(uint32_t,uint32_t,uint32_t,bool) __attribute__((weak_import));
 extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
+extern "C" int native_marble_dpu_ubwc_mode(void) __attribute__((weak_import));
+extern "C" bool native_marble_query_ubwc_surface(uint64_t,uint32_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+extern "C" bool native_marble_retain_ubwc_companion(uint64_t,IOMemoryDescriptor **,uint32_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
 // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
 // begun, 3 fence passed, 4 flipped to a slot, 5 latched, 6 retired, 7 offered to the GPU copy, 8 blank frame. native_legacy_snap is the 64
@@ -291,7 +311,19 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // Direct scanout state, used on the work loop only. DPU 9.2 inside the MDP block (0xae01000): VIG 0 and 1 at 0x4000 and 0x6000 (source
     // address 0 at +0x14, stride 0 at +0x24; VIG 1 takes the right half through its own source x), CTL 0 at 0x15000 (flush at +0x18, VIG 0
     // and 1 are bits 0 and 1). i562: a flush of the two pipes latched within 5.4 ms with no start (the panel refreshes by itself).
-    struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical;};
+    struct DirectSlot {
+        OSObject *surface;
+        IOMemoryDescriptor *memory;
+        IOMemoryDescriptor *compDesc;
+        uint32_t iova, ubwcIova;
+        uint64_t used, physical, midPa, lastPa;
+        uint64_t compFirstPa, compMidPa, compLastPa;
+        uint32_t ubwcTotal, ubwcPixOff, ubwcPixPitch, ubwcFlagPitch;
+        bool ubwcActive;
+        bool iovaIsComp;
+    };
+    bool pipeBootSaved=false, pipeWasUbwc=false;
+    uint32_t pipeBootFmt=0, pipeBootUnpack=0, pipeBootOp=0x80000000u, pipeBootCdp=0, pipeBootFetch=0x87u;
     static constexpr unsigned kDirectSlots=4;
     DirectSlot directSlots[kDirectSlots]={};
     IOMemoryMap *mdpMap=nullptr;
@@ -314,8 +346,11 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     // Keep the first successful fence snapshot for this request across pending and busy polls.
     const OriginalLegacySwapRequest *fenceFor=nullptr;
     uint32_t fenceTarget=0;
+    uint32_t fenceSurfTarget[2]={0,0};
+    uint32_t fenceSurfEpoch=0;
+    uint64_t fenceFirstPa=0,fenceMidPa=0,fenceLastPa=0;
     uint64_t fenceSince=0;
-    bool fenceCaptured=false,fenceSlow=false;
+    bool fenceCaptured=false,fenceSlow=false,fenceSurfMode=false;
     IOTimerEventSource *fenceTimer=nullptr;
     IOInterruptEventSource *fenceWakeSource=nullptr;
     const OriginalLegacySwapRequest *observedFenceFor=nullptr;
@@ -343,7 +378,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     void cancelFenceWait() {
         if(fenceWakeSource)native_adreno_disarm_display_watch();
         if(fenceTimer)fenceTimer->cancelTimeout();
-        fenceFor=nullptr;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+        fenceFor=nullptr;fenceTarget=0;fenceSurfTarget[0]=fenceSurfTarget[1]=0;fenceSurfEpoch=0;
+        fenceFirstPa=fenceMidPa=fenceLastPa=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;fenceSurfMode=false;
         observedFenceFor=nullptr;
     }
     void stopFenceWake() {
@@ -390,7 +426,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             return true;
         }
         const bool ready = !directScale || native_gop_direct_scale(frame.width, frame.height);
-        if (ready) flip(frame.slot < 0 ? bootIova : directSlots[frame.slot].iova, frame.stride);
+        if (ready) flip(frame.slot < 0 ? bootIova : (directSlots[frame.slot].ubwcActive && directSlots[frame.slot].ubwcIova ? directSlots[frame.slot].ubwcIova : directSlots[frame.slot].iova), frame.stride, frame.slot);
         native_gop_direct_end();
         if (!ready) return false;
 
@@ -442,21 +478,151 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         for(uint32_t y=0;y<height && uint64_t(y+1)*video.v_rowBytes<=bootMapping->getLength();++y)
             if(source->readBytes(uint64_t(y)*shown.stride,out+uint64_t(y)*video.v_rowBytes,uint64_t(width)*4)!=uint64_t(width)*4)return;
     }
-    void flip(uint32_t iova,uint32_t stride) {
+    void recordPipeErrors(uint32_t p) {
+        const uint32_t data=mdp[(p+0x138)/4], meta=mdp[(p+0x12c)/4];
+        if(data) { ++native_legacy_ubwc_stats[2]; native_legacy_ubwc_stats[4]=data; mdp[(p+0x138)/4]=1u<<31; }
+        if(meta) { ++native_legacy_ubwc_stats[3]; native_legacy_ubwc_stats[5]=meta; mdp[(p+0x12c)/4]=1u<<31; }
+    }
+    void flip(uint32_t iova,uint32_t stride,int slotIndex=-1) {
+        const bool useUbwc = slotIndex>=0 && slotIndex<int(kDirectSlots) && directSlots[slotIndex].ubwcActive &&
+            &native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0;
         for(unsigned i=0;i<8;++i)if(directMask&(1U<<i)) {
-            const uint32_t offset=(directOffsets[i]/bootStride)*stride+directOffsets[i]%bootStride;
-            mdp[(directPipes[i]+0x14)/4]=iova+offset;
-            mdp[(directPipes[i]+0x24)/4]=stride&0xffff;
+            const uint32_t p=directPipes[i];
+            if(!pipeBootSaved) {
+                pipeBootFmt=mdp[(p+0x30)/4];
+                pipeBootUnpack=mdp[(p+0x34)/4];
+                pipeBootOp=mdp[(p+0x38)/4];
+                pipeBootCdp=mdp[(p+0x44)/4];
+                pipeBootFetch=mdp[(p+0x48)/4];
+                pipeBootSaved=true;
+            }
+            if(useUbwc) {
+                const DirectSlot &ds=directSlots[slotIndex];
+                mdp[(p+0x14)/4]=iova+ds.ubwcPixOff;
+                mdp[(p+0x18)/4]=0u;
+                mdp[(p+0x1c)/4]=iova;
+                mdp[(p+0x20)/4]=0u;
+                mdp[(p+0x24)/4]=ds.ubwcPixPitch&0xffffu;
+                mdp[(p+0x28)/4]=ds.ubwcFlagPitch&0xffffu;
+                mdp[(p+0x30)/4]=(pipeBootFmt & ~(3u<<30)) | (2u<<30);
+                mdp[(p+0x34)/4]=0x03010002u;
+                mdp[(p+0x38)/4]=pipeBootOp | 1u;
+                mdp[(p+0x44)/4]=0x40000000u;
+                mdp[(p+0x48)/4]=pipeBootFetch;
+                if(pipeWasUbwc) recordPipeErrors(p);
+                else { mdp[(p+0x12c)/4]=1u<<31; mdp[(p+0x138)/4]=1u<<31; }
+            } else {
+                const uint32_t offset=(directOffsets[i]/bootStride)*stride+directOffsets[i]%bootStride;
+                mdp[(p+0x14)/4]=iova+offset;
+                mdp[(p+0x24)/4]=stride&0xffff;
+                if(pipeWasUbwc) {
+                    recordPipeErrors(p);
+                    mdp[(p+0x18)/4]=0u;
+                    mdp[(p+0x1c)/4]=0u;
+                    mdp[(p+0x20)/4]=0u;
+                    mdp[(p+0x28)/4]=0u;
+                    mdp[(p+0x30)/4]=pipeBootFmt;
+                    mdp[(p+0x34)/4]=pipeBootUnpack;
+                    mdp[(p+0x38)/4]=pipeBootOp;
+                    mdp[(p+0x44)/4]=pipeBootCdp;
+                    mdp[(p+0x48)/4]=pipeBootFetch;
+                }
+            }
         }
+        pipeWasUbwc=useUbwc;
+        if(useUbwc) ++native_legacy_ubwc_stats[0];
+        else ++native_legacy_ubwc_stats[1];
         __asm__ volatile("dsb sy" ::: "memory");
         mdp[kCtlFlush/4]=directFlush;
         __asm__ volatile("dsb sy" ::: "memory");
+    }
+    bool mapMemoryIntoSlot(unsigned slotIdx, IOMemoryDescriptor *desc, uint32_t &outIova,
+                           uint64_t *outFirst=nullptr, uint64_t *outMid=nullptr, uint64_t *outLast=nullptr) {
+        outIova=0;
+        if(!desc || desc->getLength()>8192ull*4096)return false;
+        unsigned count=0;bool ok=true;
+        for(IOByteCount offset=0;offset<desc->getLength() && ok;) {
+            IOByteCount length=0;
+            const addr64_t pa=desc->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+            if(!pa || (pa&0xfff) || !length){ok=false;break;}
+            for(IOByteCount at=0;at<length && offset+at<desc->getLength();at+=4096)directPages[count++]=pa+at;
+            offset+=length;
+        }
+        const uint32_t iova=ok && count?native_ufs_dpu_map(slotIdx,directPages,count):0;
+        if(!iova)return false;
+        outIova=iova;
+        if(outFirst)*outFirst=directPages[0];
+        if(outMid)*outMid=directPages[count/2];
+        if(outLast)*outLast=directPages[count-1];
+        return true;
+    }
+    void restoreSlotLinearMapping(unsigned idx, DirectSlot &slot) {
+        if(!slot.iovaIsComp || !slot.memory)return;
+        uint32_t linIova=0;
+        if(mapMemoryIntoSlot(idx,slot.memory,linIova)) {
+            slot.iova=linIova;
+            slot.iovaIsComp=false;
+        }
+    }
+    void refreshSlotUbwc(unsigned idx, DirectSlot &slot) {
+        const int mode=&native_marble_dpu_ubwc_mode?native_marble_dpu_ubwc_mode():0;
+        if(mode<=0 || !slot.physical) {
+            if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
+            restoreSlotLinearMapping(idx,slot);
+            slot.compFirstPa=slot.compMidPa=slot.compLastPa=0;
+            slot.ubwcActive=false;slot.ubwcIova=0;
+            return;
+        }
+        // 1. Companion UBWC 4.0 surface (separate IOSurface paired via SET_METADATA "UBWC")
+        IOMemoryDescriptor *comp=nullptr;
+        uint32_t tot=0,poff=0,ppitch=0,fpitch=0;
+        if(&native_marble_retain_ubwc_companion &&
+           native_marble_retain_ubwc_companion(slot.physical,&comp,&tot,&poff,&ppitch,&fpitch) && comp) {
+            const uint64_t compLen=comp->getLength();
+            if(!tot || poff>=compLen || tot>compLen) {
+                comp->complete();comp->release();
+            } else if(slot.compDesc==comp && slot.ubwcActive && slot.ubwcIova && slot.iovaIsComp &&
+                      slot.ubwcTotal==tot && slot.ubwcPixOff==poff &&
+                      slot.ubwcPixPitch==ppitch && slot.ubwcFlagPitch==fpitch) {
+                comp->complete();comp->release();
+                return;
+            } else {
+                uint32_t uIova=0;uint64_t c0=0,cm=0,cl=0;
+                if(mapMemoryIntoSlot(idx,comp,uIova,&c0,&cm,&cl)) {
+                    if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
+                    slot.compDesc=comp;slot.ubwcIova=uIova;slot.iovaIsComp=true;
+                    slot.compFirstPa=c0;slot.compMidPa=cm;slot.compLastPa=cl;
+                    slot.ubwcTotal=tot;slot.ubwcPixOff=poff;slot.ubwcPixPitch=ppitch;slot.ubwcFlagPitch=fpitch;
+                    slot.ubwcActive=true;
+                    return;
+                }
+                comp->complete();comp->release();
+            }
+        }
+        // 2. In-place UBWC 4.0 surface (SET_METADATA "UBW4")
+        if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
+        slot.compFirstPa=slot.compMidPa=slot.compLastPa=0;
+        restoreSlotLinearMapping(idx,slot);
+        if(&native_marble_query_ubwc_surface &&
+           native_marble_query_ubwc_surface(slot.physical,&tot,&poff,&ppitch,&fpitch) &&
+           tot && poff<tot && tot <= slot.memory->getLength()) {
+            slot.ubwcIova=slot.iova;
+            slot.ubwcTotal=tot;slot.ubwcPixOff=poff;slot.ubwcPixPitch=ppitch;slot.ubwcFlagPitch=fpitch;
+            slot.ubwcActive=true;
+            return;
+        }
+        slot.ubwcActive=false;slot.ubwcIova=0;
     }
     // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
         ++directClock;
         int pick=-1;
-        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){directSlots[k].used=directClock;return int(k);}
+        for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){
+            directSlots[k].used=directClock;
+            if(int(k)!=shown.slot && int(k)!=armed.slot && int(k)!=deferred.slot)
+                refreshSlotUbwc(k,directSlots[k]);
+            return int(k);
+        }
         for(unsigned k=0;k<kDirectSlots;++k) {
             if(int(k)==shown.slot || int(k)==armed.slot || int(k)==deferred.slot)continue;
             if(pick<0 || !directSlots[k].surface || (directSlots[pick].surface && directSlots[k].used<directSlots[pick].used))pick=int(k);
@@ -464,34 +630,126 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(pick<0)return -1;
         DirectSlot &slot=directSlots[pick];
         if(slot.surface) {
+            __atomic_store_n(&native_legacy_direct_pas[pick],0ULL,__ATOMIC_RELEASE);
+            if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
             slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
             native_legacy_direct[6]=native_legacy_direct[6]+1;
         }
         if(memory->getLength()>8192ull*4096 || memory->prepare()!=kIOReturnSuccess){native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
-        unsigned count=0;bool ok=true;
-        for(IOByteCount offset=0;offset<memory->getLength() && ok;) {
-            IOByteCount length=0;
-            const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
-            if(!pa || (pa&0xfff) || !length){ok=false;break;}
-            for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
-            offset+=length;
-        }
-        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
-        if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+        uint32_t iova=0;uint64_t p0=0,pm=0,pl=0;
+        if(!mapMemoryIntoSlot(unsigned(pick),memory,iova,&p0,&pm,&pl)){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
         surface->retain();memory->retain();
-        slot={surface,memory,iova,directClock,directPages[0]};
+        slot={surface,memory,nullptr,iova,0,directClock,p0,pm,pl,0,0,0,0,0,0,0,false,false};
+        __atomic_store_n(&native_legacy_direct_pas[pick],p0,__ATOMIC_RELEASE);
+        refreshSlotUbwc(unsigned(pick),slot);
         native_legacy_direct[1]=native_legacy_direct[1]+1;
         return pick;
     }
     // A provider's failed query is not completion. Poll without blocking the display work loop;
     // a slow GPU leaves the previous frame on screen until completion or family cancellation.
     bool traceGpuComplete=false;
-    bool gpuWrote(const OriginalLegacySwapRequest *request) {
+    void readDescKeys(IOMemoryDescriptor *desc,uint64_t &firstPa,uint64_t &midPa,uint64_t &lastPa) const {
+        firstPa=midPa=lastPa=0;
+        if(!desc)return;
+        const IOByteCount len=desc->getLength();
+        if(!len || len>8192ull*4096)return;
+        IOByteCount segLen=0;
+        firstPa=desc->getPhysicalSegment(0,&segLen,kIOMemoryMapperNone);
+        const IOByteCount lastOff=(len-1)&~IOByteCount(4095);
+        const IOByteCount midOff=((lastOff/4096)/2)*4096;
+        segLen=0;
+        midPa=desc->getPhysicalSegment(midOff,&segLen,kIOMemoryMapperNone);
+        segLen=0;
+        lastPa=desc->getPhysicalSegment(lastOff,&segLen,kIOMemoryMapperNone);
+    }
+    void lookupSurfaceKeys(OSObject *surface,IOMemoryDescriptor *memory,uint64_t &firstPa,uint64_t &midPa,uint64_t &lastPa) const {
+        firstPa=midPa=lastPa=0;
+        if(!surface || !memory)return;
+        for(unsigned k=0;k<kDirectSlots;++k) {
+            const DirectSlot &s=directSlots[k];
+            if(s.surface==surface && s.memory==memory && s.physical) {
+                if(s.ubwcActive && s.compDesc && s.compFirstPa) {
+                    firstPa=s.compFirstPa;midPa=s.compMidPa;lastPa=s.compLastPa;
+                    return;
+                }
+                if(&native_marble_retain_ubwc_companion) {
+                    IOMemoryDescriptor *comp=nullptr;
+                    uint32_t tot=0,poff=0,ppitch=0,fpitch=0;
+                    if(native_marble_retain_ubwc_companion(s.physical,&comp,&tot,&poff,&ppitch,&fpitch) && comp) {
+                        readDescKeys(comp,firstPa,midPa,lastPa);
+                        comp->complete();comp->release();
+                        if(firstPa)return;
+                    }
+                }
+                firstPa=s.physical;midPa=s.midPa;lastPa=s.lastPa;
+                return;
+            }
+        }
+        if(memory->prepare()!=kIOReturnSuccess)return;
+        uint64_t a0=0,am=0,al=0;
+        readDescKeys(memory,a0,am,al);
+        memory->complete();
+        if(a0 && &native_marble_retain_ubwc_companion) {
+            IOMemoryDescriptor *comp=nullptr;
+            uint32_t tot=0,poff=0,ppitch=0,fpitch=0;
+            if(native_marble_retain_ubwc_companion(a0,&comp,&tot,&poff,&ppitch,&fpitch) && comp) {
+                readDescKeys(comp,firstPa,midPa,lastPa);
+                comp->complete();comp->release();
+                if(firstPa)return;
+            }
+        }
+        firstPa=a0;midPa=am;lastPa=al;
+    }
+    bool gpuWrote(const OriginalLegacySwapRequest *request,OSObject *surface=nullptr,IOMemoryDescriptor *memory=nullptr) {
         traceGpuComplete=false;
         if(fenceFor!=request) {
-            fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
+            fenceFor=request;fenceTarget=0;fenceSurfTarget[0]=fenceSurfTarget[1]=0;fenceSurfEpoch=0;
+            fenceFirstPa=fenceMidPa=fenceLastPa=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;fenceSurfMode=false;
+            if(&native_adreno_surface_fence && surface && memory) {
+                lookupSurfaceKeys(surface,memory,fenceFirstPa,fenceMidPa,fenceLastPa);
+            }
             for(unsigned i=0;i<8;++i)if(validated[i]==request && validatedFenceCaptured[i]) {
                 fenceTarget=validatedFences[i];fenceCaptured=true;break;
+            }
+        }
+        if(&native_adreno_surface_fence && fenceFirstPa && (fenceSurfMode || !fenceSince)) {
+            NativeAdrenoSurfaceFenceInfo sfi={};
+            if(native_adreno_surface_fence(fenceFirstPa,fenceMidPa,fenceLastPa,&sfi) && sfi.detail_state==2u) {
+                if(!fenceSurfMode) {
+                    if(!(sfi.flags&1u)) {
+                        fenceSurfMode=true;
+                        fenceSurfTarget[0]=sfi.surf_target[0];
+                        fenceSurfTarget[1]=sfi.surf_target[1];
+                        fenceSurfEpoch=sfi.recovery_epoch;
+                        fenceCaptured=true;
+                        ++native_legacy_surf_fences[0];
+                    } else {
+                        ++native_legacy_surf_fences[1];
+                    }
+                } else if(sfi.recovery_epoch!=fenceSurfEpoch || (sfi.flags&1u)) {
+                    fenceSurfMode=false;
+                    fenceCaptured=false;
+                    ++native_legacy_surf_fences[3];
+                }
+                if(fenceSurfMode) {
+                    const bool r0Done=!fenceSurfTarget[0] || int32_t(sfi.ring_done[0]-fenceSurfTarget[0])>=0;
+                    const bool r1Done=!fenceSurfTarget[1] || int32_t(sfi.ring_done[1]-fenceSurfTarget[1])>=0;
+                    if(r0Done && r1Done) {
+                        traceGpuComplete=true;
+                        if(!fenceSince)++native_legacy_surf_fences[2];
+                        else note(3,-1,request);
+                        cancelFenceWait();
+                        return true;
+                    }
+                    if(!fenceSince) {fenceSince=mach_absolute_time();native_legacy_direct[9]=native_legacy_direct[9]+1;stat(6);note(2,-1,request);}
+                    uint64_t elapsedNs=0;
+                    absolutetime_to_nanoseconds(mach_absolute_time()-fenceSince,&elapsedNs);
+                    if(elapsedNs>=250000000ull && !fenceSlow) {native_legacy_direct[12]=native_legacy_direct[12]+1;fenceSlow=true;}
+                    if(fenceWakeSource)
+                        native_adreno_arm_display_watch(r0Done?0u:fenceSurfTarget[0],r1Done?0u:fenceSurfTarget[1],0u,true);
+                    fenceTimer->setTimeoutUS(fenceSlow?8000:200);
+                    return false;
+                }
             }
         }
         const int32_t owner=requestOwner(request);
@@ -683,6 +941,12 @@ public:
         self->setProperty("NativeManifestErrors", native_adreno_method_stats[19][1] + native_adreno_method_stats[21][1], 32);
         self->setProperty("NativeSpringBoardExits", __atomic_load_n(&marble_primary_ui_exit_count[0], __ATOMIC_ACQUIRE), 32);
         self->setProperty("NativeBackboardExits", __atomic_load_n(&marble_primary_ui_exit_count[1], __ATOMIC_ACQUIRE), 32);
+        self->setProperty("NativeSurfFenceHits", native_legacy_surf_fences[0], 32);
+        self->setProperty("NativeSurfFenceFast", native_legacy_surf_fences[2], 32);
+        self->setProperty("NativeUbwcMode", uint32_t(&native_marble_dpu_ubwc_mode ? native_marble_dpu_ubwc_mode() : 0), 32);
+        self->setProperty("NativeUbwcFlips", native_legacy_ubwc_stats[0], 32);
+        self->setProperty("NativeUbwcDataErr", native_legacy_ubwc_stats[2], 32);
+        self->setProperty("NativeUbwcMetaErr", native_legacy_ubwc_stats[3], 32);
         return IOMobileFramebufferLegacy::serializeProperties(serializer);
     }
     void gpuCopied(uint64_t tag) {
@@ -712,6 +976,7 @@ public:
         stopVsync();
         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
         directToBoot();latchRequest=nullptr;armed={};deferred={};
+        for(unsigned k=0;k<kDirectSlots;++k)__atomic_store_n(&native_legacy_direct_pas[k],0ULL,__ATOMIC_RELEASE);
         if(gDirectDisplay==this)gDirectDisplay=nullptr;
         if(fenceTimer){fenceTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(fenceTimer);OSSafeReleaseNULL(fenceTimer);}
         if(latchTimer){latchTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(latchTimer);OSSafeReleaseNULL(latchTimer);}
@@ -912,7 +1177,7 @@ public:
             uint64_t(sourceWidth) | (uint64_t(sourceHeight) << 32), __ATOMIC_RELEASE);
         noteSurface(surface,memory);
         const bool half=nativeHalf(native_legacy_surface_format(surface),native_legacy_surface_planes(surface));
-        if(!gpuBypass && fenceTimer && observedFenceFor!=request && !gpuWrote(request)) {transferred=true;return;}
+        if(!gpuBypass && fenceTimer && observedFenceFor!=request && !gpuWrote(request,surface,memory)) {transferred=true;return;}
         observedFenceFor=nullptr;
         const bool canScanDirect = directOn && !half && !gpuBypass && sourceStride <= UINT16_MAX &&
             (!scaled || (directScale && native_gop_direct_scale_supported(sourceWidth, sourceHeight)));

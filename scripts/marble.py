@@ -378,9 +378,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action')
     sub.add_parser('status')
-    os27 = sub.add_parser('os27', help='iOS 27.2 构建、临时启动及真机验收')
+    os27 = sub.add_parser('os27', help='iOS 27 构建、临时启动及真机验收')
     from marble_ios27 import APPLE_SLOTS
-    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', *APPLE_SLOTS))
+    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', 'board-metal-v128', 'board-metal-24C101', *APPLE_SLOTS))
     os27.add_argument('task', nargs='?', default='status',
                        choices=('status', 'build', 'verify', 'boot', 'reboot', 'check'))
     b = sub.add_parser('build')
@@ -409,7 +409,7 @@ def main():
     installed = WORKSPACE / 'outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json'
     if installed.is_file() and args.action in (None, 'status', 'boot', 'check'):
         if args.action == 'boot' and (args.name != 'current' or args.wait_for):
-            raise SystemExit('本机系统卷为 24B119，请使用 ./marble os27 boot')
+            raise SystemExit('本机系统卷为 iOS 27，请使用 ./marble os27 boot')
         args.task = args.action or 'status'
         args.action = 'os27'
     if args.action in (None, 'status'):

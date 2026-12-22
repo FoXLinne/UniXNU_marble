@@ -40,7 +40,12 @@ int main(void) {
     usb[7]=2;usb[6]=2;usb[5]=100000;marble_battmgr_refresh(&b,0);cycle(&b);assert(writes==2);
     marble_battmgr_refresh(&b,0);assert(marble_battmgr_next(&b,q)==24);
     put(r,32778);put(r+4,1);put(r+8,0x30);put(r+12,99);assert(marble_battmgr_receive(&b,r,24)==BmIgnored);
-    assert(b.in_flight);marble_battmgr_timeout(&b);assert(!(b.valid&(1u<<BmStatus)));cycle(&b);assert(b.timeouts==1);
+    assert(b.in_flight);marble_battmgr_timeout(&b);assert((b.valid&(1u<<BmStatus)));cycle(&b);assert(b.timeouts==1);
+    marble_battmgr_refresh(&b,0);assert(marble_battmgr_next(&b,q)==24);marble_battmgr_timeout(&b);assert((b.valid&(1u<<BmStatus)));cycle(&b);
+    marble_battmgr_refresh(&b,0);assert(marble_battmgr_next(&b,q)==24);marble_battmgr_timeout(&b);assert(!(b.valid&(1u<<BmStatus)));
+    marble_battmgr_snapshot(&b,&s);assert(!s.status_known && s.external_known);cycle(&b);
+    marble_battmgr_refresh(&b,0);cycle(&b);
+    marble_battmgr_snapshot(&b,&s);assert(s.status_known && s.external_known);
     put(r+8,7);put(r+4,1);assert(marble_battmgr_receive(&b,r,16)==BmIgnored);
     put(r+4,2);assert(marble_battmgr_receive(&b,r,12)==BmIgnored);assert(marble_battmgr_receive(&b,r,16)==BmNotified);
     cycle(&b);assert(b.notifications==1);

@@ -14,7 +14,7 @@ TOOLS = NM_REPO/'cpp/air-to-nir/tools'
 
 
 def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS'), full=False):
-    compiler = OUT_ROOT/'nm_air_precompile_pr74'
+    compiler = OUT_ROOT/'nm_air_precompile_v125'
     name = 'air-cache-system' if full else 'air-cache'
     output = root/(name + '.nmpack')
     report = root/(name + '.json')
@@ -38,7 +38,7 @@ def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS
     with tempfile.TemporaryDirectory(dir=root) as staging:
         def compile_one(path):
             try:
-                result = subprocess.run([compiler, path, '--cache-dir', staging, '--chip', 'a725', '--fs-desc-set-1'],
+                result = subprocess.run([compiler, path, '--cache-dir', staging, '--chip', 'a725', '--fs-desc-set-1', '--with-binning'],
                                         env=compiler_env, capture_output=True, text=True, errors='replace',
                                         timeout=240 if full else 120)
             except subprocess.TimeoutExpired:
