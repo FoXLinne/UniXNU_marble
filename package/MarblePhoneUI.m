@@ -192,9 +192,29 @@ static MarbleCorners displayCorners(id object, SEL selector)
     return (MarbleCorners){radius, radius, radius, radius};
 }
 
+// 24C101 introduced a full-width masked backdrop behind live activities.
+// On marble its falloff renders as a solid rectangle. Leave the system's
+// element sizing, clipping, sensor cover and touch targets untouched.
+static void omitApertureBackdrop(id object, SEL selector)
+{
+    (void)object;
+    (void)selector;
+}
+
+static void installApertureBackdropPolicy(void)
+{
+    if (!objc_lookUpClass("SBSystemApertureBackgroundBlurView")) return;
+    Class controller = objc_lookUpClass("SBSystemApertureViewController");
+    if (!controller) return;
+    Method configure = class_getInstanceMethod(controller, sel_registerName("_configureVariableBlur"));
+    if (!signature(configure, 'v', 0, "")) return;
+    method_setImplementation(configure, (IMP)omitApertureBackdrop);
+    installedRadii |= 8;
+}
+
 static void installDisplayRadii(void)
 {
-    if (installedRadii == 7) return;
+    if (installedRadii == 15) return;
     if (!(installedRadii & 1)) {
         Class screen = objc_lookUpClass("UIScreen");
         if (screen) {
@@ -211,7 +231,8 @@ static void installDisplayRadii(void)
             }
         }
     }
-    if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 6; return; }
+    if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 14; return; }
+    if (!(installedRadii & 8)) installApertureBackdropPolicy();
     static const char *const targets[][2] = {
         {"SBFluidSwitcherViewController", "displayCornerRadii"},
         {"SBDeviceApplicationSceneViewController", "_displayCornerRadii"},

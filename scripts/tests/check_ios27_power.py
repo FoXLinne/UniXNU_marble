@@ -14,7 +14,7 @@ from build_ios18_arm64e import read_adt
 
 tree, _ = read_adt((output / 'stage/EFI/UniXNU/Payloads/kernel.macho.adt').read_bytes())
 product = next(node[0] for node in tree[1] if node[0]['name'] == b'product\0')
-assert struct.unpack('<II', product['display-corner-radius']) == (33, 1)
+assert struct.unpack('<II', product['display-corner-radius']) == (255000, 10000)
 assert struct.unpack('<I', product['artwork-scale-factor']) == (3,)
 old = validate(base)
 new = validate(output)

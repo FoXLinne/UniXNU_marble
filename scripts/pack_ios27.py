@@ -319,7 +319,7 @@ def main():
     chosen[0]['marble-display-size'] = struct.pack('<II', *layout['compositor_size'])
     chosen[0].pop('display-physical-size-mm', None)
     product['artwork-scale-factor'] = struct.pack('<I', geometry['scale'])
-    product['display-corner-radius'] = struct.pack('<II', layout['corner_radius_points'], 1)
+    product['display-corner-radius'] = struct.pack('<II', round(layout['corner_radius_points'] * 10000), 10000)
     # Capability publishing follows the board hardware; both interfaces are
     # instantiated by the selected WCN6855 and actuator drivers.
     haptics = ({'name': b'haptics\0', 'supports-3rd-party-haptics': struct.pack('<I', 1),
