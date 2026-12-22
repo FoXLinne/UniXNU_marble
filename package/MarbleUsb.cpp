@@ -8,6 +8,7 @@
 #include "RuntimeUsbRegisters.h"
 #include <libkern/OSKextLib.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOEventSource.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -72,6 +73,7 @@ void resetCore();
 void resetPhy(bool sleepable = false);
 void initializePhy();
 bool resumePhyClock();
+bool restartRepeater();
 // This lock protects the USB stream transaction; other drivers retain their
 // stream entries. Existing firmware USB entries are saved for resident return.
 
@@ -190,12 +192,21 @@ class QcomDwc3Nub : public IOService {
     OSObject *target = nullptr;
     void *refcon = nullptr;
     bool enabled = false;
+    unsigned inHandler = 0;
+    IOEventSource *event = nullptr;
     static void primary(void *) {
         QcomDwc3Nub *self = gActiveNub;
         native_usb_stats[11] = native_usb_stats[11] + 1;
-        if (self && self->action) self->action(self->target, self->refcon, self, 0);
+        if (!self) return;
+        // A pending GIC interrupt may reach the CPU after the source was
+        // masked. Drain dispatch before setWorkLoop(nullptr) removes it.
+        __atomic_add_fetch(&self->inHandler, 1u, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&self->enabled, __ATOMIC_SEQ_CST) && self->action &&
+            (!self->event || self->event->getWorkLoop()))
+            self->action(self->target, self->refcon, self, 0);
+        __atomic_sub_fetch(&self->inHandler, 1u, __ATOMIC_SEQ_CST);
     }
-    void unmask() {if (gActiveNub == this) armcpu_spi_mask(kIrq, !enabled);}
+    void unmask() {if (gActiveNub == this) armcpu_spi_mask(kIrq, !__atomic_load_n(&enabled, __ATOMIC_ACQUIRE));}
 public:
     bool serializeProperties(OSSerialize *serializer) const override {
         auto *self=const_cast<QcomDwc3Nub *>(this);
@@ -227,7 +238,9 @@ public:
     IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *context) override {
         if (source != 0 || !handler) return kIOReturnNoInterrupt;
         if (action) return kIOReturnNoResources;
-        target = owner; refcon = context; action = handler; enabled = false;
+        event = OSDynamicCast(IOEventSource, owner);
+        target = owner; refcon = context; action = handler;
+        __atomic_store_n(&enabled, false, __ATOMIC_RELEASE);
         __asm__ volatile("dmb ish" ::: "memory");
         if (!gLineAttached) {
             if (armcpu_spi_attach(kIrq, false, primary, nullptr, nullptr, nullptr) != kIOReturnSuccess) {action = nullptr; return kIOReturnNoResources;}
@@ -238,20 +251,22 @@ public:
     }
     IOReturn unregisterInterrupt(int source) override {
         if (source != 0) return kIOReturnNoInterrupt;
-        enabled = false;
+        __atomic_store_n(&enabled, false, __ATOMIC_SEQ_CST);
         unmask();
+        while (__atomic_load_n(&inHandler, __ATOMIC_SEQ_CST)) __asm__ volatile("yield");
+        event = nullptr;
         action = nullptr; target = nullptr; refcon = nullptr;
         return kIOReturnSuccess;
     }
     IOReturn enableInterrupt(int source) override {
         if (source != 0) return kIOReturnNoInterrupt;
-        enabled = true;
+        __atomic_store_n(&enabled, true, __ATOMIC_RELEASE);
         unmask();
         return kIOReturnSuccess;
     }
     IOReturn disableInterrupt(int source) override {
         if (source != 0) return kIOReturnNoInterrupt;
-        enabled = false;
+        __atomic_store_n(&enabled, false, __ATOMIC_RELEASE);
         unmask();
         return kIOReturnSuccess;
     }
@@ -280,7 +295,12 @@ class QcomDwc3Xdci : public AppleUSBXDCI {
         // asserts it, including when waking without a power-state transition.
         wakePipes();
         const IOReturn result = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
-        if (result != kIOReturnTimeout || recoveryUsed || gStopping) return result;
+        if (result != kIOReturnTimeout || gStopping) return result;
+        // The family polls for less than a millisecond. Give the eUSB2
+        // PHY time to finish a reset issued immediately after resume.
+        auto *dctl = gCoreMap.va + (DWC3_DCTL - 0xc000) / 4;
+        if (waitBits(dctl, DWC3_DCTL_CSFTRST, 0, 10)) return kIOReturnSuccess;
+        if (recoveryUsed) return result;
         const uint32_t ctl = read(DWC3_DCTL - 0xc000);
         if ((ctl & (DWC3_DCTL_RUN_STOP | DWC3_DCTL_CSFTRST)) != DWC3_DCTL_CSFTRST) return result;
 
@@ -291,13 +311,17 @@ class QcomDwc3Xdci : public AppleUSBXDCI {
         const bool present = (gScratch.va[kHsPhyControl] & kHsVbusOverride) == kHsVbusOverride;
         vbusOverride(false);
         resetCore();
+        if (!restartRepeater()) return result;
         resetPhy(true);
         if (gStopping) return result;
         initializePhy();
         wakePipes();
         if (gStopping) return result;
         vbusOverride(present);
-        return AppleUSBXDCI::XDCI_CONTROLLER_RESET();
+        const IOReturn retry = AppleUSBXDCI::XDCI_CONTROLLER_RESET();
+        if (retry == kIOReturnTimeout && waitBits(dctl, DWC3_DCTL_CSFTRST, 0, 10))
+            return kIOReturnSuccess;
+        return retry;
     }
 public:
 #include "ios27-runtime/UsbXdciMethods.inc"
@@ -316,6 +340,7 @@ public:
     IOReturn XDCI_POWER_ON() override {
         native_usb_stats[12] = native_usb_stats[12] + 1;
         if (gStopping || !gPhyInitialized) return kIOReturnNotReady;
+        recoveryUsed = false;
         if (!resumePhyClock()) return kIOReturnTimeout;
         if (gStopping) return kIOReturnNotReady;
         wakePipes();
@@ -516,6 +541,13 @@ bool programRepeater() {
     }
     native_usb_stats[8]=ok?1u:uint32_t(bus.error_status);
     return ok;
+}
+bool restartRepeater() {
+    if (!repeaterReady || !setRepeaterReset(true)) return false;
+    IOSleep(2);
+    if (!setRepeaterReset(false)) return false;
+    IOSleep(1);
+    return programRepeater();
 }
 bool repeater() {
     repeaterReady=configureRepeaterReset()&&mapRegion(repeaterEngine,0x994000,0x4000)&&

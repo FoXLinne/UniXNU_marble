@@ -79,7 +79,14 @@ constexpr int kIOReturnTimeout=-2, kIOReturnNotReady=-1;
 static bool gPhyInitialized=true, clocks=true, present=true;
 constexpr unsigned kHsPhyControl=0, kHsVbusOverride=3;
 static struct {uint32_t va[1]={3};} gScratch;
-static unsigned recoveries, resets;
+static unsigned recoveries, resets, repeaterRestarts;
+static bool delayedReset;
+static struct {uint32_t va[1024];} gCoreMap;
+static bool waitBits(volatile uint32_t *reg, uint32_t mask, uint32_t value, unsigned ms) {
+    assert(reg==gCoreMap.va+0x704/4 && mask==DWC3_DCTL_CSFTRST && value==0 && ms==10);
+    return delayedReset;
+}
+static bool restartRepeater() {assert(!present);++repeaterRestarts;return true;}
 static void vbusOverride(bool on) {present=on;gScratch.va[0]=on?3:0;}
 static bool boardClocks() {return clocks;}
 static void resetCore() {assert(!present); ++recoveries;}
@@ -121,6 +128,11 @@ static void resetCases() {
     assert(fault.resetController()==kIOReturnTimeout && recoveries==2 && resets==8);
     gStopping=true;
     assert(fault.resetController()==kIOReturnNotReady && resets==8);
+    assert(repeaterRestarts==2);
+    gStopping=false;
+    delayedReset=true;
+    assert(fault.resetController()==kIOReturnSuccess && recoveries==2);
+    delayedReset=false;
     gStopping=false;
 }
 static void run(const char *test, std::vector<int> expected) {
