@@ -198,6 +198,7 @@ extern volatile uint32_t marble_scanout_scaler[5], marble_display_transfers;
 extern volatile uint64_t native_gop_gpu_completions, native_gop_gpu_failures;
 extern unsigned marble_primary_ui_exit_count[2];
 extern volatile uint32_t native_adreno_method_stats[22][4];
+extern uint64_t marbleLastTouch __attribute__((weak_import));
 }
 class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(NativeLegacyDisplay)
@@ -333,7 +334,32 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     const OriginalLegacySwapRequest *latchRequest=nullptr;
     uint64_t latchRequestId=0;
     uint64_t latchStart=0,directClock=0;
-    bool latchSlow=false;
+    bool latchSlow=false, paceIdle=false;
+    uint64_t sampleStart=0;
+    uint32_t sampleSubmits=0;
+    unsigned quietFrames=0;
+    bool lowCadence=false;
+    // Count GPU work independently of swap requests. A compositor repeating
+    // a 30 fps source at 120 Hz otherwise wakes the CPU every 500 us.
+    unsigned latchDelayUs() {
+        if (!paceIdle || !&marbleLastTouch) return 500;
+        const uint64_t now=mach_absolute_time();
+        uint64_t elapsed=0;
+        absolutetime_to_nanoseconds(now-__atomic_load_n(&marbleLastTouch,__ATOMIC_ACQUIRE),&elapsed);
+        const uint32_t submits=native_adreno_method_stats[19][0]+native_adreno_method_stats[21][0];
+        if (elapsed<1200000000ull || !sampleStart) {
+            lowCadence=false;quietFrames=0;sampleStart=now;sampleSubmits=submits;
+        } else {
+            absolutetime_to_nanoseconds(now-sampleStart,&elapsed);
+            if (elapsed>=250000000ull) {
+                const uint64_t rate=uint64_t(submits-sampleSubmits)*1000000000ull/elapsed;
+                if (rate>45) {lowCadence=false;quietFrames=0;}
+                else if (++quietFrames>=2) lowCadence=true;
+                sampleStart=now;sampleSubmits=submits;
+            }
+        }
+        return lowCadence ? 32000 : 6000;
+    }
     // A zero stride means empty. Slot -1 with a stride is the boot plane.
     // Addresses, geometry and ownership move together only at CTL completion.
     struct DirectFrame {
@@ -440,7 +466,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             ++native_legacy_direct[0];
             stat(9);
         }
-        latchTimer->setTimeoutUS(500);
+        latchTimer->setTimeoutUS(frame.slot < 0 ? 500 : latchDelayUs());
         return true;
     }
     void flushDeferredDirect() {
@@ -1071,6 +1097,9 @@ public:
         // Nothing in the family publishes IOMFBDisplayRefresh (its platform subclass does), and without it the render server keeps its own
         // 1/60 s heartbeat (int-210: refresh=0). Publish it before any client can find the display, only when sheng-vsync asks for more.
         unsigned hz=native_legacy_refresh_hz();
+        unsigned powerPolicy=0;
+        PE_parse_boot_argn("marble-power",&powerPolicy,sizeof(powerPolicy));
+        paceIdle=primary && hz==120 && powerPolicy==1;
         if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);
         IOService::registerService(options);native_legacy_registration_observed(this);
     }
@@ -1088,7 +1117,12 @@ public:
         const uint64_t interval=(1ull<<32)/hz;
         uint64_t machTime=0;nanoseconds_to_absolutetime(interval*1000000000ull>>32,&machTime);
         words[0]=interval;words[1]=machTime;
-        if(fixed || locked==1){words[2]=interval;words[3]=machTime;}
+        // The DPU continues scanning at the panel rate. The compositor can
+        // hold a frame for up to four scans, with no panel mode switch.
+        unsigned power=0;PE_parse_boot_argn("marble-power",&power,sizeof(power));
+        if(power==1 && hz==120 && !fixed) {
+            words[2]=interval*4;words[3]=machTime*4;
+        } else if(fixed || locked==1){words[2]=interval;words[3]=machTime;}
         native_legacy_vsync_observed(5,hz);
         return true;
     }

@@ -20,6 +20,7 @@ IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *,
 }
 
 extern "C" {
+uint64_t marbleLastTouch;
 volatile MarbleInputLatency marble_input_latency[128];
 volatile uint64_t marble_input_latency_count, marble_input_latency_unmatched;
 volatile uint64_t marble_input_timebase[2];
@@ -492,6 +493,7 @@ struct Touch {
                 }
                 contactDown=count!=0;
                 touchFrames++;
+                __atomic_store_n(&marbleLastTouch,readEnded,__ATOMIC_RELEASE);
                 native_touch_publish(count, frame + 8);
                 firstRead=firstContactIrq=0;firstHeaderRetries=firstPayloadDrops=0;
             } else {
