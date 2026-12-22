@@ -14,6 +14,15 @@
 | `./marble os27 --slot board-metal boot` | 七核 RootStage，核对 Data、界面进程、GPU 和面板时钟 |
 | `./marble os27 --slot apple-native boot` | 八核 Apple USB，按当前目标配置画布与 DPU 直出 |
 
+## 24C101 休眠、USB 与功耗
+
+从 v127 蜂窝版构建的功耗修复版使用 `scripts/build_ios27_power.py`。真机通过八核、Apple USB、SpringBoard、backboardd 和蜂窝进程检查。
+
+- 保留休眠路径的 ARM64 汇编改用换行分隔指令，恢复计数频率读取、定时器使能、WFI 与 SEV。单调时钟由固件时间与持续运行的计数器提供。启用无线网络中断合并，实测短休眠约 0.7 秒。
+- USB 唤醒时，AppleUSBXDCI 的短轮询会记录 CSFTRST 超时。板级驱动继续等待硬件复位，卡住时恢复中继器与 PHY。IRQ 165 在工作循环拆除时进入 IOFilterInterruptEventSource::signalInterrupt，触发空指针 panic。注销时屏蔽中断并等待正在执行的回调结束。复测经历 44 次 USB 断电，主机恢复配对与读取。短休眠期间主机会暂时失去连接。
+- 显示驱动按触摸与提交负载调整翻页等待。静止桌面每秒约 30 次翻页，面板维持 120 Hz。蓝牙关闭的构建使用 24C101 有线音频插件集，移除音频重试注入。
+- 原图库批次有 51 项软失败，SceneNet 返回错误 9。mediaanalysisd 中的 Vision 请求对支持 CPU 的阶段选择 CPU。验收依据为真实图库批次的完成量及软失败数，预热任务单独统计。
+
 ## 24B119 界面和无线网络修复
 
 本轮源码采用 1179×2556 画布。以下为实现进度，实机效果待确认。下文的 1080×2400 数据属于早期镜像。

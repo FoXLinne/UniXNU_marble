@@ -9,12 +9,12 @@
 | 功能 | 已观察到的结果 | 下次验证 |
 | --- | --- | --- |
 | 启动与存储 | UFS 启动，Data 容器 240 GiB。安卓升级后验证 `data240-usb-v1`，在原有约 256 GiB 的 `unixnu` 分区内迁移 64 GiB APFS 容器，保留卷 UUID。离线检查与回读通过，八核、SpringBoard、backboardd 和 USB 日志正常。`com.apple.disk_usage` 报告总容量 257698037760 字节、当时用户可用约 218.2 GiB。旧包回退须按[当前布局](WORKSPACE.md#data-卷与临时启动包)重新打包。RootStage 可读内核日志。`ufs-v3` 真机开机通过：32 槽写合并请求列表、GIC SPI 265 中断、Auto-Hibernate 8（`AHIT=0xc0a`，10 ms）、零拷贝 PRDT、固态介质与 1 MiB 传输声明、16 份并发缓冲池（根卷 256 KiB / Data 512 KiB）与写缓存生效（峰值 25 并发槽、32.1 万次零拷贝、根卷池等待由 12437 降至 214、中断超时由 3234 降至 138、Data 读均耗时 133 us、写均耗时 32 us、零毒化）；SM7475 `apps_smmu` 无硬件 ATOS，默认保持 bypass。`ufs-v4` 优先注册 Data 卷占用 `disk0`（对应 `MobileGestalt` `NANDSize`）并在 `vfs_getattr` 为根卷及 SystemOS 联合挂载镜像 Data 容器总容量与空闲空间、保留根卷自身已用块数，扩容前实测通过（内核累计 2962 次映射零报错，`data_total=64.00 GiB`、`data_avail=46.89 GiB`，用户确认系统设置显示已用 16 / 69 GB） | 按需验证 SM7475 Stage-1 一致性（`marble-ufs-coherent=1`）与长时待机功耗 |
-| USB 与调试 | 历史八核版本曾在断开 35 秒后重连并读取机型。Apple USB 曾配对并运行 SSH。本轮主机复现快速拔插丢失断开事件，修复后回归通过。apple-usb-v1 真机记录显示 SpringBoard 与 backboardd 已运行。apple-usb-rebuild-v1 真机临时启动通过，配套内核 UUID 匹配，八核和两个界面进程已核对，USB 与 Wi-Fi 在线，USB 实时系统和内核日志可读。两次 Apple 诊断重启均返回 RootStage，分别验证 `reboot-bootloader` 进入 Fastboot 和固件阶段 `reboot` 回到 Android 17。后者经 USB ADB 读取机型 marble 与 `sys.boot_completed=1`，可执行 shell 命令。加入 Apple 有线及无线日志接收、按需归档和启动会话核验 | 分别测锁屏、拔插、无线接续与无主机待机。独立验证复位和日志保存 |
+| USB 与调试 | 24C101 休眠恢复时处理 DWC3 复位超时，注销中断时等待回调结束。复测通过多轮断电恢复和主机配对，详见 [27.3.1](IOS27-PORT.md)。历史八核版本曾在断开 35 秒后重连并读取机型。Apple USB 曾配对并运行 SSH。本轮主机复现快速拔插丢失断开事件，修复后回归通过。apple-usb-v1 真机记录显示 SpringBoard 与 backboardd 已运行。apple-usb-rebuild-v1 真机临时启动通过，配套内核 UUID 匹配，八核和两个界面进程已核对，USB 与 Wi-Fi 在线，USB 实时系统和内核日志可读。两次 Apple 诊断重启均返回 RootStage，分别验证 `reboot-bootloader` 进入 Fastboot 和固件阶段 `reboot` 回到 Android 17。后者经 USB ADB 读取机型 marble 与 `sys.boot_completed=1`，可执行 shell 命令。加入 Apple 有线及无线日志接收、按需归档和启动会话核验 | 分别测锁屏、拔插、无线接续与无主机待机。独立验证复位和日志保存 |
 | NativeMetal 与 GLES | 桌面、Safari、设置可渲染，动态条纹和游戏字体修复。v13 强制 SYSMEM 后出现闪烁和发热，v14 恢复 GMEM、程序复用及 IOSurface 围栏等待 | Arcaea 实际游玩核对丢字、Sky 音符和闪烁，复测 PiliPlus 画面 |
 | 视频 | v7 播放 H.264、HEVC 8 位 1080p60 和 HEVC 10 位 4K30，PiliPlus 729 帧零丢帧 | VP9 实际解码和连续切换视频 |
 | Infuse 8.3.5 | NativeMetal 按本地文件读取 MetalFX 传入的无协议绝对路径，恢复 `MFX_Scale` 和 `MFX_Sharpen`。真机 H.264 1080p 播放 1249 帧，解码零丢帧，用户确认画面和声音正常。手机使用移除 InfusePlus、跳过 CloudKit 初始化的本地测试包 | 在 Infuse 中验证 HEVC 和连续切换视频 |
 | 音频与触觉 | perf-v2 两轮熄屏恢复后游戏有声。内核自检可振动 | 主动锁屏后播放、系统触觉入口 |
-| 显示与电源 | 标准与放大视图、自动锁屏、调频有真机记录。高速亮度写入通过主机回归测试 | 观察自动调暗、点按回亮、深睡后触摸和实体键唤醒。验证电池统计，接入环境光与原彩 |
+| 显示与电源 | 标准与放大视图、自动锁屏、调频有真机记录。高速亮度写入通过主机回归测试。24C101 修复休眠计时与唤醒定时器，静止桌面实测每秒约 30 次翻页 | 观察自动调暗、点按回亮、深睡后触摸和实体键唤醒。验证电池统计，接入环境光与原彩 |
 | 网络与蓝牙 | Wi-Fi 关联、DHCP、睡眠恢复收包。photos-v1 断开 USB 时，Mac 通过 Wi-Fi 使用 `ideviceinfo -n` 读取设备信息、`idevicesyslog -n` 接收实时系统日志。鼠标可配对和重连，AirPods 出盒掉线 | 蓝牙音频、键盘及多设备连接 |
 | 界面 | 标准缩放恢复多处布局，手动锁屏可触发 SpringBoard | 键盘右缘裁切、照片墙纸添加、横屏显示 |
 
