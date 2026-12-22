@@ -428,10 +428,12 @@ def pack_upgrade():
                 (daemons/Path(name).name).write_bytes(raw)
         merged = tmp/'launchd.plist'
         change = boot_rt['merge_launchd_cache'](source_launchd, daemons, merged)
-        sig = boot_rt['sign_launchd_cache'](merged)
-        added_cdhashes.add(sig['cdhash'])
-        entries['xpc/launchd.plist'] = (0o644, merged.read_bytes())
-        entries['xpc/launchd.plist.sig'] = (0o644, merged.with_suffix('.plist.sig').read_bytes())
+        from ios27_cellular import add_service
+        cellular = add_service(entries, runtime_24c, merged)
+        sig = cellular['signature']
+        change['added_jobs'].extend(cellular['launchd']['added_jobs'])
+        change['output_sha256'] = cellular['launchd']['output_sha256']
+        added_cdhashes.update((sig['cdhash'], cellular['cdhash']))
         addon_24c = runtime_24c/'runtime.gpuaddon'
         pack_addon([(k, *v) for k, v in sorted(entries.items())], addon_24c)
     cache = (runtime/'owner.trustcache').read_bytes()
@@ -445,7 +447,7 @@ def pack_upgrade():
     owner_24c.write_bytes(struct.pack('<I16sI', 2, hashlib.sha256(body).digest()[:16], len(records)) + body)
     rt_info = json.loads((runtime/'report.json').read_text())
     rt_info.update(build='24C101', addon_sha256=digest(addon_24c), trust_cache_sha256=digest(owner_24c),
-                   files=len(entries), launchd=change, launchd_signature=sig)
+                   files=len(entries), cellular=cellular, launchd=change, launchd_signature=sig)
     save(runtime_24c/'report.json', rt_info)
     subprocess.run([
         sys.executable, DEVICE/'scripts/pack_ios27.py',

@@ -319,8 +319,9 @@ int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--radio")) return radioReport();
     if (argc==2 && !strcmp(argv[1],"--subscriptions")) return radioReport(false,true);
     if (argc==2 && !strcmp(argv[1],"--radio-status")) return radioReport(true);
-    if (argc!=1 || geteuid()!=0) return 1;
-    rebuildIconCacheOnce();
+    const bool networkOnly = argc == 2 && !strcmp(argv[1], "--network-only");
+    if ((!networkOnly && argc != 1) || geteuid() != 0) return 1;
+    if (!networkOnly) rebuildIconCacheOnce();
     MarbleCellReport r={};r.version=MARBLE_NET_VERSION;
     Store s=nullptr;NSDictionary *values=nil;
     int retry=0;

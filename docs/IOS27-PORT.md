@@ -1,4 +1,6 @@
-# marble iOS 27.2 24B119
+# marble iOS 27.3.1 24C101
+
+24C101 八核 Apple USB 真机通过蜂窝数据验收。升级包在合并系统启动清单时加入 `marble-cellular --network-only`。关闭 Wi-Fi 后，configd 选择 pdp_ip0 作为 IPv4 和 DNS 主服务，酷安和 mobileassetd 均建立蜂窝连接。
 
 工作分支为 `os27`。设备仓从 `main` 的 `7a0d68ff` 分出，`2ec5e50e` 为 27.2 初次启动记录。工作区命令使用 `./marble os27`，本机安装记录位于 `outputs/UniXNU_marble/ios27_24B119/os27/boot/installation.json`。系统卷切换后，默认状态、启动和验收入口也读取该记录。
 

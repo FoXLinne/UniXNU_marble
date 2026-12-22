@@ -31,7 +31,7 @@ def add_service(files, output, cache):
             '-framework', 'Foundation', '-framework', 'SystemConfiguration',
             '-framework', 'CoreTelephony', source, '-o', exe], check=True)
         identity = sign_4k(exe, LABEL)
-        job = dict(Label=LABEL, ProgramArguments=['/usr/libexec/' + PROGRAM],
+        job = dict(Label=LABEL, ProgramArguments=['/usr/libexec/' + PROGRAM, '--network-only'],
                    UserName='root', GroupName='wheel', RunAtLoad=True, KeepAlive=True,
                    ProcessType='Background', ThrottleInterval=15, Umask=0o77)
         jobs = work / 'daemons'
