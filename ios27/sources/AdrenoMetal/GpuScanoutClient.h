@@ -100,6 +100,15 @@ public:
             stats_->error = 0xe00002c2u;
             return false;
         }
+        return completeBuffered(buffered);
+    }
+    bool completeBuffered(const NGPBufferedSwap &buffered) {
+        const NGPSwap &swap = buffered.frame;
+        if (buffered.target >= (buffered_ ? NGP_MAX_SCANOUT_BUFFERS : 1)) {
+            ++stats_->failures;
+            stats_->error = 0xe00002c2u;
+            return false;
+        }
         presenter_ = presenters_[buffered.target];
         scanout_ = scanouts_[buffered.target];
         const size_t page = (size_t)getpagesize();
