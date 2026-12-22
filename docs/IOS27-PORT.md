@@ -23,6 +23,8 @@
 - 显示驱动按触摸与提交负载调整翻页等待。静止桌面每秒约 30 次翻页，面板维持 120 Hz。蓝牙关闭的构建使用 24C101 有线音频插件集，移除音频重试注入。
 - 原图库批次有 51 项软失败，SceneNet 返回错误 9。mediaanalysisd 中的 Vision 请求对支持 CPU 的阶段选择 CPU。验收依据为真实图库批次的完成量及软失败数，预热任务单独统计。
 
+墙充熄屏复测时，输入电压约 8.8 V，电池净充入约 7.8 W。静置窗口内内核累计休眠约 90%，每秒约 1.5 次唤醒。电量超过 30% 后，调度器仍因 AcceleratedChargingMode 延期 photoanalysisd.backgroundanalysis。mediaanalysisd 的文本编码另有 E5 模型加载失败。powerexperienced 反复异常退出，launchd 记录 OS_REASON_FOUNDATION 1。需分别验证电源进程、文本编码和图库场景批次。
+
 ## 24B119 界面和无线网络修复
 
 本轮源码采用 1179×2556 画布。以下为实现进度，实机效果待确认。下文的 1080×2400 数据属于早期镜像。
