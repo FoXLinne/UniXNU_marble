@@ -118,31 +118,59 @@ static void installDisableHardwareSurfaceRotation(const struct mach_header *head
     __atomic_store_n(&hwRotDisabled, true, __ATOMIC_RELEASE);
 }
 
-// 24C101 couples the new Spotlight workspace to enhanced Siri availability.
-// Select the workspace locally, without changing Siri eligibility system-wide.
+// 24C101 checks Campo while constructing the cover sheet, including
+// registration of the lock-state observers. Keep that choice local to
+// the setter. A global override sends Spotlight gestures to Siri AI.app,
+// which is absent on the N104 system volume.
 static bool wantsCornerPocket;
-static BOOL enableIslandWorkspace(id object, SEL selector)
+static _Thread_local unsigned coverSheetDepth;
+static IMP originalWorkspaceEnabled, originalLockEnvironment;
+
+static BOOL coverSheetWorkspace(id object, SEL selector)
+{
+    return coverSheetDepth || ((BOOL (*)(id, SEL))originalWorkspaceEnabled)(object, selector);
+}
+
+static BOOL coverSheetGrabber(id object, SEL selector)
 {
     (void)object;
     (void)selector;
     return YES;
 }
 
-static void installIslandWorkspace(void)
+static void setLockEnvironment(id object, SEL selector, id environment)
+{
+    ++coverSheetDepth;
+    @try {
+        ((void (*)(id, SEL, id))originalLockEnvironment)(object, selector, environment);
+    } @finally {
+        --coverSheetDepth;
+    }
+}
+
+static void installCornerPocket(void)
 {
     if (!wantsCornerPocket) return;
-    Class cls = objc_lookUpClass("SBAssistantIslandWorkspace");
-    if (!cls) return;
-    Method method = class_getClassMethod(cls, sel_registerName("_computeEnabled"));
-    if (signature(method, 'B', 0, "")) {
-        method_setImplementation(method, (IMP)enableIslandWorkspace);
-        wantsCornerPocket = false;
-    }
+    Class workspace = objc_lookUpClass("SBAssistantIslandWorkspace");
+    Class manager = objc_lookUpClass("SBCoverSheetPresentationManager");
+    Class grabber = objc_lookUpClass("SBCoverSheetGrabberManager");
+    if (!workspace || !manager || !grabber) return;
+    Method enabled = class_getClassMethod(workspace, sel_registerName("isEnabled"));
+    Method setter = class_getInstanceMethod(manager, sel_registerName("setLockScreenEnvironment:"));
+    Method campo = class_getClassMethod(grabber, sel_registerName("_isCampoEnabled"));
+    if (!signature(enabled, 'B', 0, "") || !signature(setter, 'v', 1, "@") ||
+        !signature(campo, 'B', 0, "")) return;
+    wantsCornerPocket = false;
+    originalWorkspaceEnabled = method_getImplementation(enabled);
+    originalLockEnvironment = method_getImplementation(setter);
+    method_setImplementation(enabled, (IMP)coverSheetWorkspace);
+    method_setImplementation(campo, (IMP)coverSheetGrabber);
+    method_setImplementation(setter, (IMP)setLockEnvironment);
 }
 
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
-    installIslandWorkspace();
+    installCornerPocket();
     installDisableHardwareSurfaceRotation(header, slide);
     installComposition();
 }
@@ -198,7 +226,7 @@ __attribute__((constructor)) static void initialize(void)
     const char *flags = getenv("FEATUREFLAGS_ENABLED");
     wantsCornerPocket = flags && !strcmp(getprogname(), "SpringBoard") &&
         strstr(flags, "SpringBoard/CornerPocket") && strstr(flags, "IntelligenceFlow/Campo");
-    installIslandWorkspace();
+    installCornerPocket();
     purgeStaleIconCacheOnce();
     installComposition();
     _dyld_register_func_for_add_image(imageAdded);

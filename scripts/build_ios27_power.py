@@ -8,8 +8,8 @@ import build_ios27_gpu_kernel as k
 
 base = OUT / 'board-metal-24C101-v127-cellular'
 work = OUT / 'board-build-24C101-power4'
-output = OUT / 'board-metal-24C101-power4'
-runtime = OUT / 'runtime-board-24C101-power4'
+output = OUT / 'board-metal-24C101-power5'
+runtime = OUT / 'runtime-board-24C101-power5'
 system = Path('/Volumes/RaveC24C101.N104OS')
 
 def kernel_build():

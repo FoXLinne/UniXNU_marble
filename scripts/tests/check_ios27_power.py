@@ -44,4 +44,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['xcrun','clang','-Os','-Wall','-Werror','-I'+str(DEVICE/'package/ios27-runtime'),
                     Path(__file__).with_name('marble_power_threads.c'),'-o',exe],check=True)
     subprocess.run([exe],check=True)
+    ui = Path(tmp) / 'corner-pocket'
+    subprocess.run(['xcrun','clang','-Wall','-Werror','-framework','Foundation','-I'+str(DEVICE/'package'),
+                    Path(__file__).with_name('marble_corner_pocket.m'),'-o',ui],check=True)
+    subprocess.run([ui],check=True)
 print('PASS: launch jobs, UI flags, signatures, trust cache, Data identity')
