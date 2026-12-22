@@ -457,8 +457,14 @@ static void restoreNativeIdlePolicy(void)
     }
 }
 
+#if defined(MARBLE_SYSTEM26)
+#include "MarbleMotionUI.inc"
+#endif
 __attribute__((constructor)) static void initialize(void)
 {
+#if defined(MARBLE_SYSTEM26)
+    installMotionUI();
+#endif
     restoreNativeIdlePolicy();
     installPhysicalIdlePolicy();
     installAssertionCapture();

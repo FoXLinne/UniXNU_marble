@@ -2,6 +2,7 @@
 #include "NativeAdrenoMemory.h"
 #include "NativeAdrenoPool.h"
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
 #include <kern/cpu_data.h>
 #include <vm/vm_map.h>
 #include <mach/vm_param.h>
@@ -34,7 +35,7 @@ bool NativeAdrenoPagesUncached(const NativeAdrenoPhysicalSpan *spans,size_t coun
             /* Outside the kernel's DRAM (device memory such as the firmware framebuffer): never cached. */
             if(!kernelPage(page))continue;
             /* Write-combined, device, posted and real-time attributes all carry VM_MEM_NOT_CACHEABLE; write-through does not. */
-            if(!(pmap_cache_attributes((ppnum_t)(page>>12))&VM_MEM_NOT_CACHEABLE))return false;
+            if(!(pmap_cache_attributes((ppnum_t)(page>>PAGE_SHIFT))&VM_MEM_NOT_CACHEABLE))return false;
         }
     return true;
 }
@@ -60,9 +61,16 @@ IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out)
     out->kernel_page_bytes=page_size;
     out->kernel_map_page_bytes=vm_map_page_size(kernel_map);
     enable_preemption();
-    bool native=PAGE_SIZE==4096 && out->kernel_page_bytes==4096 && out->kernel_map_page_bytes==4096 &&
-        ((out->tcr>>14)&3)==0 && ((out->tcr>>30)&3)==2 &&
-        (out->sctlr&1) && (out->ttbr1&UINT64_C(0x0000fffffffff000));
+    // The legacy function name refers to Adreno's 4 KiB translations.
+    // XNU can map each physical page as one or four such translations.
+    const bool format=(PAGE_SIZE==16384 && ((out->tcr>>14)&3)==2 && ((out->tcr>>30)&3)==1) ||
+                      (PAGE_SIZE==4096 && ((out->tcr>>14)&3)==0 && ((out->tcr>>30)&3)==2);
+    const bool native=format && out->kernel_page_bytes==PAGE_SIZE && out->kernel_map_page_bytes==PAGE_SIZE &&
+        (out->sctlr&1) && (out->ttbr1&UINT64_C(0x0000ffffffffffff)&~uint64_t(PAGE_MASK));
+    static bool noted;
+    if(!__atomic_exchange_n(&noted,true,__ATOMIC_RELAXED))
+        IOLog("MarbleGPU: cpu=%llu map=%llu TG0=%u TG1=%u smmu=4096 valid=%u\n",
+              out->kernel_page_bytes,out->kernel_map_page_bytes,unsigned((out->tcr>>14)&3),unsigned((out->tcr>>30)&3),unsigned(native));
     return native?kIOReturnSuccess:kIOReturnUnsupported;
 }
 static IOReturn maintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheOperation op)
@@ -145,13 +153,13 @@ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,siz
     uint64_t pages=0;
     for(size_t i=0;i<count;++i) {
         const NativeAdrenoPhysicalSpan &span=spans[i];
-        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
+        if(!span.bytes || ((span.physical&PAGE_MASK) || (span.bytes&4095)) || span.physical>UINT64_MAX-span.bytes ||
             !kernelPage(span.physical) || !kernelPage(span.physical+span.bytes-4096))return kIOReturnBadArgument;
-        pages+=span.bytes/4096;
+        pages+=(span.bytes+PAGE_MASK)/PAGE_SIZE;
     }
     for(size_t i=0;i<count;++i)
-        for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096)
-            pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)>>12),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
+        for(uint64_t offset=0;offset<spans[i].bytes;offset+=PAGE_SIZE)
+            pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)>>PAGE_SHIFT),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
     if(write_combined)__atomic_fetch_add(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
     else __atomic_fetch_sub(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
     return kIOReturnSuccess;
@@ -162,10 +170,10 @@ IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *spans
     const uint64_t began=mach_absolute_time();
     for(size_t i=0;i<count;++i) {
         const NativeAdrenoPhysicalSpan &span=spans[i];
-        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
+        if(!span.bytes || ((span.physical&PAGE_MASK) || (span.bytes&4095)) || span.physical>UINT64_MAX-span.bytes ||
             !kernelPage(span.physical) || !kernelPage(span.physical+span.bytes-4096))return kIOReturnBadArgument;
-        for(uint64_t offset=0;offset<span.bytes;offset+=4096) {
-            const ppnum_t pn=(ppnum_t)((span.physical+offset)>>12);
+        for(uint64_t offset=0;offset<span.bytes;offset+=PAGE_SIZE) {
+            const ppnum_t pn=(ppnum_t)((span.physical+offset)>>PAGE_SHIFT);
             /* From the default attribute the pmap also cleans and invalidates the page (pmap_sync_wimg), so lines a cacheable view
              * dirtied reach DRAM before the GPU reads it. */
             if((pmap_cache_attributes(pn)&VM_WIMG_MASK)!=VM_WIMG_WCOMB) {pmap_set_cache_attributes(pn,VM_WIMG_WCOMB);++*reset;}
