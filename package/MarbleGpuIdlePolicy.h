@@ -50,9 +50,8 @@ public:
         return status;
     }
 
-    // Track GPU busy duty cycle across 64 ms windows and pick eco (324 MHz),
-    // mid (439 MHz), or peak (580 MHz) without timers; instant boost when
-    // pending >= 2 or busy >= 55%.
+    // Boost to 580 MHz on leaving idle, with two pending jobs, or at 30% busy.
+    // Under light load, step down after four qualifying 64 ms windows.
     template<class Vote> int updateActive(uint64_t nowUs, bool panelOn, bool idle, uint64_t pending, Vote vote) {
         if (idle || !panelOn) {
             busyStartUs_ = 0;
@@ -75,7 +74,7 @@ public:
             quietWindows_ = 0;
             windowStartUs_ = nowUs;
             busyUs_ = 0;
-            return setTarget(5, 9, vote);
+            return setTarget(7, 11, vote);
         }
         if (!windowStartUs_) {
             windowStartUs_ = nowUs;
@@ -91,7 +90,7 @@ public:
         busyUs_ = 0;
         windowStartUs_ = nowUs;
         const unsigned pct = busy >= span ? 100u : unsigned(busy * 100ULL / span);
-        if (pct >= 40) {
+        if (pct >= 30) {
             quietWindows_ = 0;
             return setTarget(7, 11, vote);
         }
@@ -101,18 +100,18 @@ public:
                 return setTarget(5, 9, vote);
             }
             if (level_ == 7) {
-                if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(5, 9, vote); }
+                if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(5, 9, vote); }
             } else {
                 quietWindows_ = 0;
             }
             return 0;
         }
         if (level_ == 7) {
-            if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(5, 9, vote); }
+            if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(5, 9, vote); }
         } else if (level_ == 5) {
-            if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(3, 6, vote); }
+            if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(3, 6, vote); }
         } else if (level_ == 3 && pct < 5) {
-            if (++quietWindows_ >= 2) { quietWindows_ = 0; return setTarget(1, 1, vote); }
+            if (++quietWindows_ >= 4) { quietWindows_ = 0; return setTarget(1, 1, vote); }
         } else {
             quietWindows_ = 0;
         }

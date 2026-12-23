@@ -422,9 +422,9 @@ uint64_t runtimeMicros() {
 // requests its high vote before dispatch touches the command processor.
 extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pending) {
     if (!native_marble_gmu_ready() || !device) return kIOReturnNotReady;
-    // Treat an unpublished backlight as lit. Only a confirmed physical
-    // blank or an on-screen quiet gap (>=150 ms with zero pending jobs) may
-    // lower the vote; every submission restores 580 MHz + DDR BW 11 inline.
+    // Treat an unpublished backlight as lit. With active scaling enabled,
+    // 80 ms without outstanding work qualifies a lit screen for idle.
+    // The policy also adjusts the active level from measured GPU load.
     const bool panelOn = __atomic_load_n(&marble_backlight_stats[0], __ATOMIC_ACQUIRE) != 3 ||
         __atomic_load_n(&marble_backlight_stats[7], __ATOMIC_ACQUIRE) != 0;
     const uint64_t nowUs = runtimeMicros();
