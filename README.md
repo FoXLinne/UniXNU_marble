@@ -1,40 +1,33 @@
 # UniXNU marble
 
-Redmi Note 12 Turbo / POCO F5，SM7475、Adreno 725，iOS 18.7.11（22H384）。
+Redmi Note 12 Turbo / POCO F5 的 iOS 移植，使用高通 SM7475 和 Adreno 725。默认分支 `os27` 维护 **iOS 27.3.1（24C101）**。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal/tree/os27) 使用同名分支。
 
-主线以 **apple-usb-v1** 为基准。八核 XNU 接管 Apple USB，显示刷新率 120 Hz，图形栈采用 NativeMetal。原包真机记录中 SpringBoard 与 backboardd 均已运行。各功能验证范围见[功能进度](docs/IOS18-PORT.md)。
+| 系统 | 维护状态 | 设备仓 | NativeMetal |
+| --- | --- | --- | --- |
+| iOS 27.3.1 · 24C101 | 当前主线 | [os27](https://github.com/FoXLinne/UniXNU_marble/tree/os27) | [os27](https://github.com/FoXLinne/NativeMetal/tree/os27) |
+| iOS 18.7.11 · 22H384 | 已归档，停止维护 | [os18](https://github.com/FoXLinne/UniXNU_marble/tree/os18) | [os18](https://github.com/FoXLinne/NativeMetal/tree/os18) |
 
-## UFS 与 Data 容量
+## 当前进度
 
-真机验证版本 `data240-usb-v1` 沿用 `apple-usb-rebuild-v1` 的八核内核和运行插件。在约 256 GiB 的 `unixnu` 分区内，APFS Data 容器从 64 GiB 扩至 **240 GiB**，原卷 UUID 保持一致。系统镜像和更新空间约占 16 GiB。启动后 iOS 报告总容量 240 GiB，当时用户可用约 218.2 GiB。
-
-构建脚本根据本机 `inputs/board.json` 选择 [64 GiB 配置](profiles/marble-storage-22H384.json)或 [240 GiB 配置](profiles/marble-storage-22H384-240g.json)。容量决定 Data 的起始位置。**修改配置不会扩展 APFS 容器**，已有设备须按[卷迁移说明](docs/WORKSPACE.md#data-卷与临时启动包)完成迁移后再使用新配置。仓库提供打包配置和验证记录，真机迁移使用的临时维护镜像及设备数据留在仓库之外。
-
-## 复用修改
-
-| 目标 | 入口 |
-| --- | --- |
-| 移植单个驱动 | [组件补丁和上游版本](patches/README.md)，附应用、校验与更新方法 |
-| 重建 XNU | [22 个补丁的应用顺序](patches/xnu/series)，目标为 XNU 11417.140.69 |
-| 查找板级改动 | [package](package)、[HAL](hal)、[驱动源码](ios18/sources) |
-| 复用图形修复 | [NativeMetal 配套分支](https://github.com/FoXLinne/NativeMetal/tree/port/marble-a725-ios18)、[Mesa 编译器补丁](patches/mesa/native-metal-ios18.patch) |
-| 核对原包与重建结果 | [版本与文件摘要](profiles/apple-usb-v1.json)、[构建核对记录](docs/BRINGUP.md) |
-
-设备仓中的组件源码包含对应修改，构建脚本从这里取用。独立补丁供其他设备在指定的上游提交上应用。板级依赖、固件与启动参数请按目标设备调整。
+八核 XNU 接管 Apple USB，NativeMetal 负责图形渲染，DPU 将画面输出到 1080 × 2400 的 120 Hz 面板。[iOS 27 移植记录](docs/IOS27-PORT.md)按系统版本列出蜂窝数据、休眠唤醒、USB 恢复和界面适配的实机结果，另保留 iOS 27.2（24B119）的构建记录。
 
 ## 工作区
 
-在工作区根目录检出两个仓库。浅克隆可以节省下载量。
+在工作区根目录执行以下命令。设备仓的构建脚本从 `work/upstream/NativeMetal` 读取驱动源码。
 
 ```sh
-git clone --depth 1 -b port/ios18.7.11-marble https://github.com/FoXLinne/UniXNU_marble.git work/UniXNU-marble
-git clone --depth 1 -b port/marble-a725-ios18 https://github.com/FoXLinne/NativeMetal.git work/upstream/NativeMetal
+git clone --depth 1 --branch os27 https://github.com/FoXLinne/UniXNU_marble.git work/UniXNU-marble
+git clone --depth 1 --branch os27 https://github.com/FoXLinne/NativeMetal.git work/upstream/NativeMetal
 cd work/UniXNU-marble
-python3 scripts/test_marble_sources.py
 ```
 
-完整打包需要本机的系统镜像、固件、编译工具和设备输入。按[构建说明](docs/BUILDING.md)准备后执行 `./marble build NAME`，使用 `./marble verify NAME` 离线核验。[日常操作](docs/WORKSPACE.md)介绍临时启动和回退，[调试说明](docs/DEBUG.md)介绍 USB 与无线日志。
+构建需要本地系统镜像、固件、工具链和设备输入。已有完整工作区可用 `./marble os27` 查看当前镜像。构建与临时启动见 [iOS 27 操作说明](docs/IOS27-PORT.md)，24C101 的电源与界面版本使用 [build_ios27_power.py](scripts/build_ios27_power.py)。
 
-## 历史版本
+当前设备使用 240 GiB APFS Data 容器。打包前请核对实际卷容量、起始位置和 UUID。存储配置决定镜像布局，扩容步骤见 [Data 卷与临时启动包](docs/WORKSPACE.md#data-卷与临时启动包)。
 
-[iOS 17、旧版 Metal 转译器和原始集成补丁](https://github.com/FoXLinne/UniXNU_marble/tree/1bcdfd353009e5227afec3c2296e8c4453a05784)保存在 Git 历史中。[早期实验记录](records/README.md)按问题索引。iOS 27 在[独立分支](https://github.com/FoXLinne/UniXNU_marble/tree/port/ios27.2-marble)维护。
+## 源码与资料
+
+- [板级驱动](package)、[硬件抽象层](hal)、[共用驱动源码](ios18/sources)和[组件补丁](patches/README.md)
+- [系统版本与设备配置](profiles/os)、[屏幕适配](docs/DISPLAY-ADAPTATION.md)和 [USB 调试](docs/DEBUG.md)
+- [24B119 蜂窝网络与通话](docs/CELLULAR.md)、[m16t Wi-Fi 固件](docs/MARBLE-WIFI-M16T-FIRMWARE.md)和[本机 IPA 安装器](apps/Installer/README.md)
+- [iOS 18 归档说明](https://github.com/FoXLinne/UniXNU_marble/tree/os18)、[iOS 17 源码快照](https://github.com/FoXLinne/UniXNU_marble/tree/1bcdfd353009e5227afec3c2296e8c4453a05784)和[早期实验记录](records/README.md)
