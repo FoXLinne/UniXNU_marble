@@ -12,6 +12,10 @@
 #include "AdrenoHfiVotes.h"
 #include "MarbleGpu.h"
 #include "MarbleGpuIdlePolicy.h"
+#include "MarbleGpuDcvsPolicy.h"
+#include "MarbleGpuThermal.h"
+extern "C" uint64_t marbleLastTouch;
+extern "C" { uint64_t marbleGpuDisplayWaitAbs; }
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 
@@ -410,6 +414,86 @@ Gmu *device;
 bool ready;
 bool activeIdleEnabled = true;
 uint64_t lastActiveSubmitUs;
+// The submission lock serializes reads of the Gen7 GMU XO busy counter.
+struct GpuDcvs {
+    uint64_t lastTicks, lastUs, lastWork, wakeUntil, runNs;
+    uint64_t busy[3], span[3], work[3], kept[16];
+    unsigned pos, keep, activeMask, hold;
+    bool submitted;
+    ShengGpuDcvsState state;
+    Registers tm, srot;
+    int32_t gpuMc = SHENG_GPU_THERMAL_NONE;
+    void sampleTemperature() {
+        if (!tm.words || !srot.words) return;
+        const int32_t mc = MarbleGpuThermal::hottest(srot.read(4),
+            [this](unsigned offset) { return tm.read(offset); });
+        if (mc != SHENG_GPU_THERMAL_NONE) gpuMc = mc;
+    }
+    unsigned limited(unsigned want) const {
+        if (state.cooling) return 1;
+        return state.warm_cap && want > state.warm_cap ? state.warm_cap : want;
+    }
+    uint64_t ticks() const {
+        const uint32_t hi=device->read(0x1f845);
+        uint32_t lo=device->read(0x1f844);
+        const uint32_t hi2=device->read(0x1f845);
+        if (hi!=hi2) lo=device->read(0x1f844);
+        return (uint64_t(hi2)<<32)|lo;
+    }
+    unsigned decide(uint64_t now, unsigned cur, bool submit, bool panel, uint64_t pending) {
+        submitted |= submit;
+        const uint64_t at=mach_absolute_time();
+        auto age=[at](const uint64_t *p)->uint64_t {
+            const uint64_t then=__atomic_load_n(p,__ATOMIC_ACQUIRE);
+            if (!then || then>at) return UINT64_MAX;
+            uint64_t ns=0;absolutetime_to_nanoseconds(at-then,&ns);return ns;
+        };
+        const uint64_t waitAge=age(&marbleGpuDisplayWaitAbs);
+        const bool touch=age(&marbleLastTouch)<150000000ull;
+        if (submit && (!lastWork || now-lastWork>=80000)) wakeUntil=now+50000;
+        if (submit || pending) lastWork=now;
+        const bool active=submit || pending;
+        const bool boost=active && (touch || now<wakeUntil || waitAge<=250000000ull || pending>=2);
+        if (!panel && !active) {lastUs=0;return 1;}
+        if (!lastUs || now<=lastUs || now-lastUs>1000000ull) {
+            lastUs=now;lastTicks=ticks();runNs=0;activeMask=0;
+            for(unsigned i=0;i<3;++i)busy[i]=span[i]=work[i]=0;
+            for(unsigned i=0;i<16;++i)kept[i]=0;
+            sampleTemperature();
+            ShengGpuDcvsInput initial{};
+            initial.cur = active ? unsigned(SHENG_GPU_TOP) : cur;
+            initial.sum_ns = 1;
+            initial.gpu_mc = gpuMc;
+            const auto cfg = sheng_gpu_dcvs_make_config(1,1,80,true,95,5);
+            return sheng_gpu_dcvs_decide(&cfg,&initial,&state).want;
+        }
+        if (now-lastUs<16000) return limited(boost?unsigned(SHENG_GPU_TOP):cur);
+        sampleTemperature();
+        const uint64_t t=ticks(),ns=(now-lastUs)*1000ull;
+        uint64_t busyNs=t>=lastTicks && t-lastTicks<=19200000ull?(t-lastTicks)*625/12:ns;
+        if (busyNs>ns) busyNs=ns;
+        lastTicks=t;lastUs=now;
+        const bool busyNow=busyNs*100>=ns || pending || submitted;
+        const bool busyActive=busyNs*100>=ns*3 || pending || submitted;
+        submitted=false;
+        busy[pos]=busyNs;span[pos]=ns;work[pos]=busyNs*sheng_gpu_mhz[cur];pos=(pos+1)%3;
+        activeMask=((activeMask<<1)|unsigned(busyNow))&7u;
+        const uint64_t sumNs=span[0]+span[1]+span[2],sumBusy=busy[0]+busy[1]+busy[2];
+        const uint64_t need=(work[0]+work[1]+work[2])*2/sumNs;
+        kept[keep]=need;keep=(keep+1)%16;
+        uint64_t peak=0;for(auto v:kept)if(v>peak)peak=v;
+        runNs=busyNs*100>=ns*95?runNs+ns:0;
+        const auto base=sheng_gpu_dcvs_make_config(1,1,80,true,95,5);
+        auto cfg=sheng_gpu_dcvs_effective_config(&base,SHENG_GPU_PM_AUTO,false,0);
+        const ShengGpuDcvsInput in={cur,hold,activeMask,busyNow,busyActive,sumBusy,sumNs,
+            need,peak,runNs,(now-lastWork)*1000ull,waitAge,touch,now<wakeUntil,gpuMc};
+        const auto decision=sheng_gpu_dcvs_decide(&cfg,&in,&state);
+        const unsigned want=limited(boost?unsigned(SHENG_GPU_TOP):decision.want);
+        if(want!=cur){hold=want>cur;state.down=0;}
+        return want;
+    }
+};
+GpuDcvs dcvs{};
 MarbleGpuIdlePolicy idlePolicy;
 uint64_t runtimeMicros() {
     clock_sec_t seconds=0;clock_usec_t micros=0;
@@ -417,6 +501,8 @@ uint64_t runtimeMicros() {
     return uint64_t(seconds)*1000000+micros;
 }
 }
+extern "C" volatile uint64_t marble_gpu_boost_active = 0;
+extern "C" volatile uint64_t marble_gpu_last_submit_us = 0;
 // Invoked under NativeAdrenoPublish's submission lock on a thread. The
 // periodic completion pass supplies the live outstanding-job count; a submit
 // requests its high vote before dispatch touches the command processor.
@@ -428,10 +514,10 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
     const bool panelOn = __atomic_load_n(&marble_backlight_stats[0], __ATOMIC_ACQUIRE) != 3 ||
         __atomic_load_n(&marble_backlight_stats[7], __ATOMIC_ACQUIRE) != 0;
     const uint64_t nowUs = runtimeMicros();
-    if (!mayIdle || pending) lastActiveSubmitUs = nowUs;
-    const bool screenIdle = activeIdleEnabled && panelOn && !pending &&
-        lastActiveSubmitUs != 0 && nowUs >= lastActiveSubmitUs &&
-        (nowUs - lastActiveSubmitUs) >= 80000ULL;
+    if (!mayIdle) __atomic_store_n(&marble_gpu_last_submit_us,nowUs,__ATOMIC_RELEASE);
+    if (!mayIdle || pending) lastActiveSubmitUs=nowUs;
+    const bool screenIdle=activeIdleEnabled && panelOn && !pending && lastActiveSubmitUs &&
+        nowUs>=lastActiveSubmitUs && nowUs-lastActiveSubmitUs>=80000ull;
     marble_gpu_idle_power[0]=1;marble_gpu_idle_power[9]=panelOn;
     marble_gpu_idle_power[10]=pending;
     const bool idle=mayIdle && !pending && (!panelOn || screenIdle);
@@ -454,9 +540,13 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
         }
         return result;
     };
-    const int status=activeIdleEnabled
-        ? idlePolicy.updateActive(nowUs, panelOn, idle, pending, applyVote)
-        : idlePolicy.change(idle, applyVote);
+    // HFI indices from marble_live.dts qcom,gpu-pwrlevels, in ascending OPP order.
+    static constexpr unsigned bw[]={0,2,2,2,3,6,6,11};
+    const unsigned want=activeIdleEnabled ?
+        dcvs.decide(nowUs,idlePolicy.currentLevel(),!mayIdle,panelOn,pending) :
+        (idle?1u:7u);
+    __atomic_store_n(&marble_gpu_boost_active,want==7?1ULL:0ULL,__ATOMIC_RELEASE);
+    const int status=idlePolicy.setTarget(want,bw[want],applyVote);
     marble_gpu_idle_power[1]=idlePolicy.lowConfirmed();
     marble_gpu_idle_power[13]=idlePolicy.needsRestore();
     marble_gpu_idle_power[14]=idlePolicy.idleDisabled();
@@ -493,6 +583,13 @@ extern "C" int native_marble_gmu_load(void) {
     lastActiveSubmitUs = 0;
     device = new Gmu;
     int status = device ? device->start() : -12;
+    if (!status && activeIdleEnabled) {
+        dcvs.tm.map(MarbleGpuThermal::tm, 0x1000);
+        dcvs.srot.map(MarbleGpuThermal::srot, 0x1000);
+        device->write(0x23b0e,0xff000000u);
+        device->write(0x1f841,(device->read(0x1f841)&~0xffu)|(1u<<5));
+        device->write(0x1f840,1u);
+    }
     __atomic_store_n(&ready, status == 0, __ATOMIC_RELEASE);
     native_gpu_dcvs[0] = status == 0;
     return status;
