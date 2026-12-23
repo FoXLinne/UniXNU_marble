@@ -172,9 +172,73 @@ static void installCornerPocket(void)
 // 24C101 also derives corners from SBHDisplayCornerMetricsForScreenType.
 // Its four CGFloat results are used independently of the product ADT.
 typedef struct { double a, b, c, d; } MarbleCorners;
-static IMP screenRadius, unscaledRadius;
+typedef struct { double width, height; } MarbleSize;
+typedef struct { double x, y, width, height; } MarbleRect;
+typedef struct { double top, leading, bottom, trailing; } MarbleInsets;
+static IMP screenRadius, unscaledRadius, screenExclusionArea, displayInfoExclusionArea;
+static IMP statusBarExtraInsets[3];
 static SEL isEmbedded;
 static unsigned installedRadii;
+
+// marble 1080x2400 panel metrics mapped onto the 393x852 @ 3x logical canvas:
+//   - physical punch-hole spans y ~ 8.5..25.5 pt (center ~ 17.0 pt)
+//   - outer panel radius = 70 px -> 25.5 pt
+//   - edge inset 4.0 pt encloses the hole cleanly with 21.5 pt concentric corners
+//   - 284x110 px (94.67x36.67 pt) matches 24C101's short Dynamic Island and
+//     selects STUIStatusBarVisualProvider_DynamicSplitMediumSmallIsland
+//   - rounded_corner_content_padding = 47 px -> 17.10 pt (17.0 pt)
+#define MARBLE_APERTURE_EDGE_INSET 4.0
+#define MARBLE_APERTURE_HEIGHT (110.0 / 3.0)
+#define MARBLE_APERTURE_IDLE_WIDTH (284.0 / 3.0)
+#define MARBLE_STATUS_BAR_HEIGHT (MARBLE_APERTURE_HEIGHT + MARBLE_APERTURE_EDGE_INSET * 2.0)
+#define MARBLE_STATUS_BAR_EDGE_PADDING 17.0
+
+static bool structReturnMatches(Method method, const char *expected)
+{
+    if (!signature(method, '{', 0, "")) return false;
+    char *type = method_copyReturnType(method);
+    const char *fields = type ? strchr(type, '=') : NULL;
+    bool matches = fields && !strcmp(fields, expected);
+    free(type);
+    return matches;
+}
+
+static bool statusBarIsPortrait(id provider)
+{
+    SEL statusBarSel = sel_registerName("statusBar");
+    if (!class_getInstanceMethod(object_getClass(provider), statusBarSel)) return true;
+    id statusBar = ((id (*)(id, SEL))objc_msgSend)(provider, statusBarSel);
+    if (!statusBar) return true;
+    Class cls = object_getClass(statusBar);
+    Method orientMethod = class_getInstanceMethod(cls, sel_registerName("orientation"));
+    if (signature(orientMethod, 'q', 0, "")) {
+        long orient = ((long (*)(id, SEL))objc_msgSend)(statusBar, sel_registerName("orientation"));
+        if (orient != 0) return orient == 1 || orient == 2;
+    }
+    Method boundsMethod = class_getInstanceMethod(cls, sel_registerName("bounds"));
+    if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
+        MarbleRect bounds = ((MarbleRect (*)(id, SEL))objc_msgSend)(statusBar, sel_registerName("bounds"));
+        if (bounds.width > 0.0) return bounds.width <= 500.0;
+    }
+    return true;
+}
+
+static id makeMarbleExclusionShape(double width)
+{
+    Class shapeClass = objc_lookUpClass("UISDisplaySingleRectShape");
+    Method initRect = shapeClass ? class_getInstanceMethod(shapeClass, sel_registerName("initWithRect:")) : NULL;
+    if (!shapeClass || !initRect) return nil;
+    if (width <= 0.0) width = 393.0;
+    MarbleRect hole = {
+        (width - MARBLE_APERTURE_IDLE_WIDTH) * 0.5,
+        MARBLE_APERTURE_EDGE_INSET,
+        MARBLE_APERTURE_IDLE_WIDTH,
+        MARBLE_APERTURE_HEIGHT
+    };
+    id obj = ((id (*)(id, SEL))objc_msgSend)((id)shapeClass, sel_registerName("alloc"));
+    obj = ((id (*)(id, SEL, MarbleRect))objc_msgSend)(obj, sel_registerName("initWithRect:"), hole);
+    return obj ? [obj autorelease] : nil;
+}
 
 static double deviceRadius(id screen, SEL selector)
 {
@@ -182,6 +246,48 @@ static double deviceRadius(id screen, SEL selector)
         return MARBLE_DISPLAY_RADIUS;
     IMP original = selector == sel_registerName("_displayCornerRadius") ? screenRadius : unscaledRadius;
     return ((double (*)(id, SEL))original)(screen, selector);
+}
+
+static id deviceExclusionArea(id screen, SEL selector)
+{
+    if (((BOOL (*)(id, SEL))objc_msgSend)(screen, isEmbedded)) {
+        double width = 393.0;
+        Method refBounds = class_getInstanceMethod(object_getClass(screen), sel_registerName("_referenceBounds"));
+        if (!structReturnMatches(refBounds, "={CGPoint=dd}{CGSize=dd}}"))
+            refBounds = class_getInstanceMethod(object_getClass(screen), sel_registerName("bounds"));
+        if (structReturnMatches(refBounds, "={CGPoint=dd}{CGSize=dd}}")) {
+            MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(screen, method_getName(refBounds));
+            double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
+            if (shortSide > 0.0) width = shortSide;
+        }
+        id shape = makeMarbleExclusionShape(width);
+        if (shape) return shape;
+    }
+    return ((id (*)(id, SEL))screenExclusionArea)(screen, selector);
+}
+
+static id displayInfoExclusion(id provider, SEL selector)
+{
+    SEL configSel = sel_registerName("displayConfiguration");
+    if (class_getInstanceMethod(object_getClass(provider), configSel)) {
+        id config = ((id (*)(id, SEL))objc_msgSend)(provider, configSel);
+        if (config) {
+            SEL mainSel = sel_registerName("isMainDisplay");
+            Method isMain = class_getInstanceMethod(object_getClass(config), mainSel);
+            if (signature(isMain, 'B', 0, "") && ((BOOL (*)(id, SEL))objc_msgSend)(config, mainSel)) {
+                double width = 393.0;
+                Method boundsMethod = class_getInstanceMethod(object_getClass(config), sel_registerName("bounds"));
+                if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
+                    MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(config, sel_registerName("bounds"));
+                    double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
+                    if (shortSide > 0.0) width = shortSide;
+                }
+                id shape = makeMarbleExclusionShape(width);
+                if (shape) return shape;
+            }
+        }
+    }
+    return ((id (*)(id, SEL))displayInfoExclusionArea)(provider, selector);
 }
 
 static MarbleCorners displayCorners(id object, SEL selector)
@@ -192,29 +298,115 @@ static MarbleCorners displayCorners(id object, SEL selector)
     return (MarbleCorners){radius, radius, radius, radius};
 }
 
-// 24C101 introduced a full-width masked backdrop behind live activities.
-// On marble its falloff renders as a solid rectangle. Leave the system's
-// element sizing, clipping, sensor cover and touch targets untouched.
-static void omitApertureBackdrop(id object, SEL selector)
+// Keep SBSystemApertureViewController._configureVariableBlur intact so
+// variableBlurView exists and blurFrame animations settle immediately.
+// Disable the full-width backdrop through SBSystemApertureSettings instead.
+static BOOL disableApertureBackgroundBlur(id object, SEL selector)
 {
     (void)object;
     (void)selector;
+    return NO;
 }
 
-static void installApertureBackdropPolicy(void)
+static MarbleSize marbleSensorRegionSize(id object, SEL selector)
 {
-    if (!objc_lookUpClass("SBSystemApertureBackgroundBlurView")) return;
-    Class controller = objc_lookUpClass("SBSystemApertureViewController");
-    if (!controller) return;
-    Method configure = class_getInstanceMethod(controller, sel_registerName("_configureVariableBlur"));
-    if (!signature(configure, 'v', 0, "")) return;
-    method_setImplementation(configure, (IMP)omitApertureBackdrop);
-    installedRadii |= 8;
+    (void)object;
+    (void)selector;
+    return (MarbleSize){MARBLE_APERTURE_IDLE_WIDTH, MARBLE_APERTURE_HEIGHT};
+}
+
+static double marbleMinimumScreenEdgeInset(id object, SEL selector)
+{
+    (void)object;
+    (void)selector;
+    return MARBLE_APERTURE_EDGE_INSET;
+}
+
+static double marbleStatusBarHeight(id object, SEL selector)
+{
+    (void)object;
+    (void)selector;
+    return MARBLE_STATUS_BAR_HEIGHT;
+}
+
+// STUIStatusBarVisualProvider_DynamicSplit.setupInContainerView: calls
+// edgeInsets directly (bypassing objc_msgSend), while edgeInsets itself
+// queries additionalEdgeInsetAdjustments via objc_msgSend. With 25.5 pt
+// corner radius, topDelta = floor((25.5 - 55) * 3 / 10) / 3 = -3.0 pt,
+// so adding {3, 3, 0, 2} yields exact {0, 17, 0, 17} pt insets.
+static MarbleInsets marbleStatusBarExtraInsetsFor(id object, SEL selector, unsigned slot)
+{
+    if (!statusBarIsPortrait(object) && statusBarExtraInsets[slot])
+        return ((MarbleInsets (*)(id, SEL))statusBarExtraInsets[slot])(object, selector);
+    double topDelta = __builtin_floor((MARBLE_DISPLAY_RADIUS - 55.0) * 3.0 / 10.0) / 3.0;
+    return (MarbleInsets){
+        -topDelta,
+        MARBLE_STATUS_BAR_EDGE_PADDING - (17.0 + topDelta),
+        0.0,
+        MARBLE_STATUS_BAR_EDGE_PADDING - (18.0 + topDelta)
+    };
+}
+
+static MarbleInsets marbleStatusBarExtraBase(id o, SEL s) { return marbleStatusBarExtraInsetsFor(o, s, 0); }
+static MarbleInsets marbleStatusBarExtraSmall(id o, SEL s) { return marbleStatusBarExtraInsetsFor(o, s, 1); }
+static MarbleInsets marbleStatusBarExtraMediumSmall(id o, SEL s) { return marbleStatusBarExtraInsetsFor(o, s, 2); }
+
+static void installAperturePolicy(void)
+{
+    if (!(installedRadii & 8)) {
+        Class settings = objc_lookUpClass("SBSystemApertureSettings");
+        Method blur = settings ? class_getInstanceMethod(settings, sel_registerName("backgroundBlurEnabled")) : NULL;
+        if (signature(blur, 'B', 0, "")) {
+            method_setImplementation(blur, (IMP)disableApertureBackgroundBlur);
+            installedRadii |= 8;
+        }
+    }
+    if (!(installedRadii & 16)) {
+        Class metrics = objc_lookUpClass("SBUISystemApertureLayoutMetrics");
+        Method size = metrics ? class_getInstanceMethod(metrics, sel_registerName("sensorRegionSize")) : NULL;
+        Method inset = metrics ? class_getInstanceMethod(metrics, sel_registerName("_minimumScreenEdgeInset")) : NULL;
+        if (structReturnMatches(size, "=dd}") && signature(inset, 'd', 0, "")) {
+            method_setImplementation(size, (IMP)marbleSensorRegionSize);
+            method_setImplementation(inset, (IMP)marbleMinimumScreenEdgeInset);
+            installedRadii |= 16;
+        }
+    }
+}
+
+static void installStatusBarPolicy(void)
+{
+    if (installedRadii & 32) return;
+    static const char *const names[3] = {
+        "STUIStatusBarVisualProvider_DynamicSplit",
+        "STUIStatusBarVisualProvider_DynamicSplitSmallIsland",
+        "STUIStatusBarVisualProvider_DynamicSplitMediumSmallIsland",
+    };
+    static const IMP hooks[3] = {
+        (IMP)marbleStatusBarExtraBase,
+        (IMP)marbleStatusBarExtraSmall,
+        (IMP)marbleStatusBarExtraMediumSmall,
+    };
+    Class base = objc_lookUpClass(names[0]);
+    if (!base) return;
+    Method height = class_getClassMethod(base, sel_registerName("height"));
+    if (!signature(height, 'd', 0, "")) return;
+    method_setImplementation(height, (IMP)marbleStatusBarHeight);
+    for (unsigned i = 0; i < 3; ++i) {
+        Class cls = objc_lookUpClass(names[i]);
+        if (!cls) continue;
+        Method extra = class_getInstanceMethod(cls, sel_registerName("additionalEdgeInsetAdjustments"));
+        if (!structReturnMatches(extra, "=dddd}")) continue;
+        IMP current = method_getImplementation(extra);
+        if (current != hooks[i])
+            statusBarExtraInsets[i] = current;
+        method_setImplementation(extra, hooks[i]);
+    }
+    installedRadii |= 32;
 }
 
 static void installDisplayRadii(void)
 {
-    if (installedRadii == 15) return;
+    if (installedRadii == 255) return;
     if (!(installedRadii & 1)) {
         Class screen = objc_lookUpClass("UIScreen");
         if (screen) {
@@ -231,8 +423,30 @@ static void installDisplayRadii(void)
             }
         }
     }
-    if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 14; return; }
-    if (!(installedRadii & 8)) installApertureBackdropPolicy();
+    if (!(installedRadii & 64)) {
+        Class screen = objc_lookUpClass("UIScreen");
+        Method excl = screen ? class_getInstanceMethod(screen, sel_registerName("_exclusionArea")) : NULL;
+        if (screen && class_getInstanceMethod(screen, isEmbedded) &&
+            objc_lookUpClass("UISDisplaySingleRectShape") && signature(excl, '@', 0, "")) {
+            if (method_getImplementation(excl) != (IMP)deviceExclusionArea)
+                screenExclusionArea = method_getImplementation(excl);
+            method_setImplementation(excl, (IMP)deviceExclusionArea);
+            installedRadii |= 64;
+        }
+    }
+    if (!(installedRadii & 128)) {
+        Class info = objc_lookUpClass("_UIDisplayInfoProvider");
+        Method excl = info ? class_getInstanceMethod(info, sel_registerName("exclusionArea")) : NULL;
+        if (info && objc_lookUpClass("UISDisplaySingleRectShape") && signature(excl, '@', 0, "")) {
+            if (method_getImplementation(excl) != (IMP)displayInfoExclusion)
+                displayInfoExclusionArea = method_getImplementation(excl);
+            method_setImplementation(excl, (IMP)displayInfoExclusion);
+            installedRadii |= 128;
+        }
+    }
+    installStatusBarPolicy();
+    if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 30; return; }
+    installAperturePolicy();
     static const char *const targets[][2] = {
         {"SBFluidSwitcherViewController", "displayCornerRadii"},
         {"SBDeviceApplicationSceneViewController", "_displayCornerRadii"},
@@ -243,12 +457,7 @@ static void installDisplayRadii(void)
         Class cls = objc_lookUpClass(targets[i][0]);
         if (!cls) continue;
         Method method = class_getInstanceMethod(cls, sel_registerName(targets[i][1]));
-        if (!signature(method, '{', 0, "")) continue;
-        char *type = method_copyReturnType(method);
-        const char *fields = type ? strchr(type, '=') : NULL;
-        bool matches = fields && !strcmp(fields, "=dddd}");
-        free(type);
-        if (!matches) continue;
+        if (!structReturnMatches(method, "=dddd}")) continue;
         method_setImplementation(method, (IMP)displayCorners);
         installedRadii |= bit;
     }

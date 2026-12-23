@@ -24,7 +24,11 @@
 
 ### 24C101 通知中心、搜索与电源管理
 
-系统圆角取自 `profiles/marble-display.toml` 的 `corner_radius_points`。打包时写入设备树 `product/display-corner-radius`，[marble Android 设备配置](https://raw.githubusercontent.com/Evolution-X-Devices/device_xiaomi_marble/cnb/overlay/Frameworks/res/values/dimens.xml) 的上下软件圆角均为 70 px。按面板宽 1080 px 和画布宽 393 pt 换算为 25.47 pt，取 25.5 pt。缩放为 3 倍，画布为 1179×2556。24C101 的应用启动与切换器另从 SBHDisplayCornerMetricsForScreenType 取值。MarblePhoneUI 为内屏 UIScreen、SBDeviceApplicationSceneViewController 与 SBFluidSwitcherViewController 使用同一配置。24C101 新增 SBSystemApertureBackgroundBlurView。展开秒表时，系统记录的活动高度为 84 pt，实机出现全宽、底边平直的黑色背景。MarblePhoneUI 在该类存在时跳过灵动岛专用的渐变模糊层，保留原有布局。
+系统圆角取自 `profiles/marble-display.toml` 的 `corner_radius_points`。打包时写入设备树 `product/display-corner-radius`，[marble Android 设备配置](https://raw.githubusercontent.com/Evolution-X-Devices/device_xiaomi_marble/cnb/overlay/Frameworks/res/values/dimens.xml) 的上下软件圆角均为 70 px。按面板宽 1080 px 和画布宽 393 pt 换算为 25.47 pt，取 25.5 pt。缩放为 3 倍，画布为 1179×2556。24C101 的应用启动与切换器另从 SBHDisplayCornerMetricsForScreenType 取值。MarblePhoneUI 为内屏 UIScreen、SBDeviceApplicationSceneViewController 与 SBFluidSwitcherViewController 使用同一配置。
+
+内屏的灵动岛收起时宽 94.67 pt、高 36.67 pt，距顶边 4 pt。UIKit 和 SpringBoard 按屏幕短边居中预留这块区域。分区状态栏高度为 44.67 pt，竖屏左右各留 17 pt，横屏沿用系统边距。
+
+24C101 展开秒表时曾出现全宽黑色背景，系统记录的活动高度为 84 pt。MarblePhoneUI 通过 `SBSystemApertureSettings.backgroundBlurEnabled` 关闭全宽背景模糊，保留 `_configureVariableBlur` 创建视图和处理动画的流程。
 
 - SpringBoard 启动环境开启 `SpringBoard/CornerPocket` 与 `IntelligenceFlow/Campo`。本版 SBCoverSheetGrabberManager 检查 SBAssistantIslandWorkspace。N104 缺少 Siri AI.app，全局开启工作区会使搜索手势失效。MarblePhoneUI 在通知中心设置锁屏环境期间选择 Campo，并启用对应抓手。桌面走本机 Spotlight。真机确认时钟展开动画与搜索输入同时可用。
 - 真机启动清单移除 photoanalysisd、mediaanalysisd 和 mediaanalysisd.service，保留 assetsd、cloudphotod 和照片文件。图库场景、人脸和媒体语义分析停用。
