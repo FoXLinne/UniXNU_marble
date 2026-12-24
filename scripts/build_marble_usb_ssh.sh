@@ -24,7 +24,8 @@ mkdir "$1"
 build=$(cd "$1" && pwd)
 tar -xjf "$dropbear_archive" -C "$build"
 tar -xzf "$dash_archive" -C "$build"
-export CC="xcrun --sdk iphoneos clang -target arm64e-apple-ios18.0"
+target=$(cd "$(dirname "$0")" && python3 -c 'from target import IOS_TARGET; print(IOS_TARGET)')
+export CC="xcrun --sdk iphoneos clang -target $target"
 jobs=$(sysctl -n hw.ncpu)
 
 (
@@ -39,7 +40,7 @@ jobs=$(sysctl -n hw.ncpu)
 
 (
     cd "$build/dash-0.5.12"
-    # The current SDK declares strchrnul, which is absent from iOS 18 libc.
+    # The current SDK declares strchrnul, which is absent from the target libc.
     ac_cv_func_strchrnul=no CC_FOR_BUILD="xcrun clang" ./configure \
         --host=aarch64-apple-darwin --build=arm64-apple-darwin
     make -j "$jobs"

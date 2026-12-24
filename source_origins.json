@@ -3,7 +3,7 @@
   "sources": [
     {
       "name": "Adreno740",
-      "local": "ios18/sources/Adreno740",
+      "local": "shared/sources/Adreno740",
       "upstream_commit": "08a32b56e1b9e9d0e9d2ee0644d1c5825e8215fe",
       "upstream_url": "https://github.com/UniXNU/Adreno740.git",
       "upstream_branch": "main",
@@ -11,7 +11,7 @@
     },
     {
       "name": "AdrenoMetal",
-      "local": "ios18/sources/AdrenoMetal",
+      "local": "shared/sources/AdrenoMetal",
       "upstream_commit": "da7aedd827dfdb581eac041615c45cc1cd5e71db",
       "upstream_url": "https://github.com/UniXNU/AdrenoMetal.git",
       "upstream_branch": "main",
@@ -25,14 +25,14 @@
     },
     {
       "name": "ArmSmmu4K",
-      "local": "ios18/sources/ArmSmmu4K",
+      "local": "shared/sources/ArmSmmu4K",
       "upstream_commit": "83969cd874503e65997ff7639f7dcf3d0a92cd17",
       "upstream_url": "https://github.com/UniXNU/ArmSmmu4K.git",
       "upstream_branch": "main"
     },
     {
       "name": "GopFramebuffer",
-      "local": "ios18/sources/GopFramebuffer",
+      "local": "shared/sources/GopFramebuffer",
       "upstream_commit": "e47c1b8de169cd2bd0b885c7d85e433010e3cdf2",
       "upstream_url": "https://github.com/UniXNU/GopFramebuffer.git",
       "upstream_branch": "main",
@@ -40,21 +40,21 @@
     },
     {
       "name": "XnuPrelink",
-      "local": "ios18/sources/XnuPrelink",
+      "local": "shared/sources/XnuPrelink",
       "upstream_commit": "8f4f3866545727e2dc3d2c8cb60f8a87a9539c12",
       "upstream_url": "https://github.com/UniXNU/XnuPrelink.git",
       "upstream_branch": "main"
     },
     {
       "name": "RamBlock",
-      "local": "ios18/sources/RamBlock",
+      "local": "shared/sources/RamBlock",
       "upstream_commit": "737f6dae119ef11990e77dc06bcead945098865e",
       "upstream_url": "https://github.com/UniXNU/NativeRamBlock.git",
       "upstream_branch": "main"
     },
     {
       "name": "SoftwareAES",
-      "local": "ios18/sources/SoftwareAES",
+      "local": "shared/sources/SoftwareAES",
       "upstream_commit": "4a45326da5c2cd6fe6813d79ee43db20805628af",
       "upstream_url": "https://github.com/UniXNU/SoftwareAES.git",
       "upstream_branch": "main",
@@ -62,28 +62,28 @@
     },
     {
       "name": "AppleKeyStoreState",
-      "local": "ios18/sources/AppleKeyStoreState",
+      "local": "shared/sources/AppleKeyStoreState",
       "upstream_commit": "6ff4f11d8fdf853351f8d98e1bbe1373fb8da2e6",
       "upstream_url": "https://github.com/UniXNU/AppleKeyStoreState.git",
       "upstream_branch": "main"
     },
     {
       "name": "AdrenoPM4",
-      "local": "ios18/sources/AdrenoPM4",
+      "local": "shared/sources/AdrenoPM4",
       "upstream_commit": "282606b528b2595bc4274ea7490b62b323f35a5f",
       "upstream_url": "https://github.com/UniXNU/AdrenoPM4.git",
       "upstream_branch": "main"
     },
     {
       "name": "AdrenoFirmware",
-      "local": "ios18/sources/AdrenoFirmware",
+      "local": "shared/sources/AdrenoFirmware",
       "upstream_commit": "20ad3d7aca14bd46aecab6335c780f5413fa054b",
       "upstream_url": "https://github.com/UniXNU/AdrenoFirmware.git",
       "upstream_branch": "main"
     },
     {
-      "name": "ios18-build",
-      "local": "ios18/source",
+      "name": "shared-build",
+      "local": "shared/source",
       "upstream_commit": "95ad78129203442c3c14c02336303adbddf8d0a3",
       "upstream_url": "https://github.com/UniXNU/UniXNU.git",
       "upstream_branch": "main",
@@ -121,7 +121,7 @@
     },
     {
       "name": "ArmCpu",
-      "local": "ios18/sources/ArmCpu",
+      "local": "shared/sources/ArmCpu",
       "upstream_commit": "16040839b17e55e01ab1ec0c2b0f73f431fd472b",
       "upstream_url": "https://github.com/UniXNU/ArmCpu.git",
       "upstream_branch": "main",
@@ -129,7 +129,7 @@
     },
     {
       "name": "ArmDTPlatform",
-      "local": "ios18/sources/ArmDTPlatform",
+      "local": "shared/sources/ArmDTPlatform",
       "upstream_commit": "417ff95d6a6e8607ddea9309ec45c3bfd4a67c60",
       "upstream_url": "https://github.com/UniXNU/ArmDTPlatform.git",
       "upstream_branch": "main",
@@ -137,7 +137,7 @@
     },
     {
       "name": "DarwinBoot",
-      "local": "ios18/sources/DarwinBoot",
+      "local": "shared/sources/DarwinBoot",
       "upstream_commit": "3c75734014cdab0acd9541e88057b7606ee7ae08",
       "upstream_url": "https://github.com/UniXNU/DarwinBoot.git",
       "upstream_branch": "main",
@@ -145,21 +145,21 @@
     },
     {
       "name": "QcomGeniSpi",
-      "local": "ios18/sources/QcomGeniSpi",
+      "local": "shared/sources/QcomGeniSpi",
       "upstream_commit": "eac47baefe6a5d2368a70351e6ad1b6361bedbe2",
       "upstream_url": "https://github.com/UniXNU/QcomGeniSpi.git",
       "upstream_branch": "main"
     },
     {
       "name": "ShengUfs",
-      "local": "ios18/sources/ShengUfs",
+      "local": "shared/sources/ShengUfs",
       "upstream_commit": "57f031c99d7f69ffa611626bebaeab0731e93254",
       "upstream_url": "https://github.com/UniXNU/ShengUfs.git",
       "upstream_branch": "main"
     },
     {
       "name": "Ath12kWifi",
-      "local": "ios18/sources/Ath12kWifi",
+      "local": "shared/sources/Ath12kWifi",
       "upstream_url": "https://github.com/UniXNU/Ath12kWifi.git",
       "upstream_commit": "52fcbe46279857111af7d2a6470a47ffcab7a97d",
       "upstream_branch": "main",
@@ -168,7 +168,7 @@
     },
     {
       "name": "QcaBluetooth",
-      "local": "ios18/sources/QcaBluetooth",
+      "local": "shared/sources/QcaBluetooth",
       "upstream_url": "https://github.com/UniXNU/QcaBluetooth.git",
       "upstream_commit": "fa528145aee3073c47533d74ea260eb2818b6b63",
       "upstream_branch": "main",

@@ -126,7 +126,7 @@ struct assoc_request18 {                                                        
   assoc_parameters network; uint8_t rest[0x384 - 0x8c];
 };
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
-#include "ios27-runtime/WifiAssociation.h"
+#include "runtime/WifiAssociation.h"
 static_assert(sizeof(scan_result) == 2280 && __builtin_offsetof(scan_result, timestamp_ns) == 0x8d0);
 static_assert(__builtin_offsetof(scan_result, ssid_length) == 0x60 && __builtin_offsetof(scan_result, age_ms) == 0x84 &&
               __builtin_offsetof(scan_result, elements) == 0x8c, "scan result layout");

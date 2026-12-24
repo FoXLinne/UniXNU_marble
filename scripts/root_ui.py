@@ -9,7 +9,7 @@ import time
 import zlib
 
 from root_control import RootUsb
-from capture_ios18_resident import RetainedKernel, kernel_symbols, png_chunk
+from capture_resident import RetainedKernel, kernel_symbols, png_chunk
 
 
 def memory_for(channel, symbols):
@@ -122,7 +122,7 @@ def main():
                 parser.error('screen requires --kernel and --output')
             prelink_tools = args.prelink_tools
             if prelink_tools is None:
-                bundled = Path(__file__).resolve().parents[3] / 'outputs/UniXNU_marble/ios18_arm64e/XnuPrelink'
+                bundled = Path(__file__).resolve().parents[1] / 'shared/sources/XnuPrelink'
                 if bundled.is_dir():
                     prelink_tools = bundled
             print(json.dumps(ui.screenshot(args.kernel.resolve(), args.output.resolve(), prelink_tools)))

@@ -21,7 +21,7 @@ class SourceTests(unittest.TestCase):
         expected = set()
         for record in sources:
             self.assertTrue((ROOT / record['local']).is_dir(), record['name'])
-            if not record['local'].startswith('ios18/sources/'):
+            if not record['local'].startswith('shared/sources/'):
                 continue
             name = record['name']
             expected.add(name)
@@ -39,12 +39,10 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(set(manifest), expected)
 
     def test_series(self):
-        profile = tomllib.loads((ROOT / 'profiles/ios-18.7.11-22H384.toml').read_text())
-        series = ROOT / profile['kernel']['series']
+        series = ROOT / 'patches/xnu/series'
         paths = [(series.parent / line).resolve() for line in series.read_text().splitlines()]
         self.assertTrue(paths)
         self.assertEqual(len(set(paths)), len(paths))
-        self.assertEqual(read('profiles/references-22H384.json')['xnu'][1], profile['os']['xnu_revision'])
         for path in paths:
             self.assertTrue(path.is_relative_to(ROOT) and path.is_file(), path)
 

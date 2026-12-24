@@ -9,7 +9,7 @@ namespace marble_voice {
 constexpr unsigned kEndpointFirst=22, kEndpointLast=26;
 // lpass_cdc_tx_macro_get_channel_map returns the active decimator mask.
 constexpr unsigned kDualMask=(1u<<1)|(1u<<3);
-// Same CB_FSR bits as ios18/sources/ArmSmmu4K/ArmSmmu4KProgram.c.
+// Same CB_FSR bits as shared/sources/ArmSmmu4K/ArmSmmu4KProgram.c.
 constexpr uint32_t dmaFaults(uint32_t fsr) { return fsr&0xc00001feu; }
 // Forte handset ACDB tag 0xc0000040, key 0xe0000000 = slot mask 7.
 // The splitter feeds mux input port 2. Preserve the third slot supplied

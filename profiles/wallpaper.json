@@ -1,0 +1,6 @@
+{
+  "product": "iPhone16,1",
+  "compatible_device_fallback": "iPhone15,2",
+  "target_type": "D83",
+  "event_timing_source_product": "N104"
+}

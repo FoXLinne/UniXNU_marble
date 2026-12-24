@@ -42,8 +42,8 @@ def copy_sources(source, destination, excluded=()):
     return destination
 
 
-def stage_ios18(name, destination):
-    source = DEVICE / 'ios18/sources' / name
+def stage_shared(name, destination):
+    source = DEVICE / 'shared/sources' / name
     destination = Path(destination)
     inventory = destination.parent / ('.' + destination.name + '.source-files.json')
     current = {str(path.relative_to(source)) for path in source.rglob('*')
@@ -59,18 +59,18 @@ def stage_ios18(name, destination):
     return result
 
 
-def stage_ios18_build(destination):
-    return copy_sources(DEVICE / 'ios18/source', destination, ('drivers', 'kits'))
+def stage_shared_build(destination):
+    return copy_sources(DEVICE / 'shared/source', destination, ('drivers', 'kits'))
 
 
 def build_source_revision():
     origins = json.loads((DEVICE / 'source_origins.json').read_text())
     return next(row['upstream_commit'] for row in origins['sources']
-                if row['name'] == 'ios18-build')
+                if row['name'] == 'shared-build')
 
 
-def stage_ios18_stack(destination):
-    destination = stage_ios18_build(destination)
+def stage_shared_stack(destination):
+    destination = stage_shared_build(destination)
     drivers = {'ArmCpu': 'ArmCpu', 'ArmDTPlatform': 'ArmDTPlatform',
                'DarwinBoot': 'DarwinBoot', 'QcomGeniSpi': 'NativeGeniSpi',
                'ShengUfs': 'NativeUfs', 'Adreno740': 'Adreno740',
@@ -78,14 +78,14 @@ def stage_ios18_stack(destination):
                'RamBlock': 'RamBlock', 'SoftwareAES': 'SoftwareAES',
                'AppleKeyStoreState': 'AppleKeyStoreState'}
     for name, target in drivers.items():
-        stage_ios18(name, destination / 'drivers' / target)
+        stage_shared(name, destination / 'drivers' / target)
     for name in ('ArmSmmu4K', 'AdrenoPM4', 'AdrenoFirmware', 'XnuPrelink'):
-        stage_ios18(name, destination / 'kits' / name)
+        stage_shared(name, destination / 'kits' / name)
     references = destination / 'refer'
     references.mkdir(exist_ok=True)
-    pins = json.loads((DEVICE / 'profiles/references-22H384.json').read_text())
+    pins = json.loads((DEVICE / 'profiles/references.json').read_text())
     for name, (url, revision) in pins.items():
-        # prepare() supplies the 22H384 kernel checkout separately.
+        # prepare() supplies the kernel checkout separately.
         if name == 'xnu':
             continue
         source = DEVICE.parent / 'UniXNU/refer' / name

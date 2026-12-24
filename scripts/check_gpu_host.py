@@ -34,7 +34,7 @@ def main():
         path = include / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('#include "XnuMemoryFixture.h"\n')
-    # The iOS 18 client queries task policy. The host tests expose the GPU role instead.
+    # The board client queries task policy. The host tests expose the GPU role instead.
     (include / 'mach').mkdir(exist_ok=True)
     (include / 'mach/task_policy.h').write_text(
         '#pragma once\nenum { TASK_FOREGROUND_APPLICATION = 1, TASK_BACKGROUND_APPLICATION = 2 };\n')

@@ -142,7 +142,7 @@ int main(void) {
         TestInsets landExtra = [provider additionalEdgeInsetAdjustments];
         assert(fabs(landExtra.top + 0.3333) < 1e-6 && landExtra.leading == 0 && landExtra.bottom == 0 && fabs(landExtra.trailing - 0.3333) < 1e-6);
         puts("PASS: preserve variable blur view and disable backdrop via settings");
-        puts("PASS: 24C101 short island (284x110 px), displayInfo exclusionArea, and MediumSmallIsland insets");
+        puts("PASS: short island (284x110 px), displayInfo exclusionArea, and MediumSmallIsland insets");
         puts("PASS: embedded display, external display, switcher and launch radii");
     }
 }

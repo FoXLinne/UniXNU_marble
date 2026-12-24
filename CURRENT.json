@@ -1,8 +1,0 @@
-{
-  "device": "marble",
-  "system": "iOS 18.7.11 / 22H384",
-  "current": "outputs/UniXNU_marble/ios18-port/native-metal/current",
-  "image": "marble_temporary_boot.img",
-  "kernel": "kernel.macho",
-  "notes": "docs/IOS18-PORT.md"
-}

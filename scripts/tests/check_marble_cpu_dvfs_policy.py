@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 
 repo = Path(__file__).resolve().parents[2]
-out = repo.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/host-tests/cpu-dvfs-policy'
+out = repo.parents[1] / 'outputs/UniXNU_marble/build/host-tests/cpu-dvfs-policy'
 out.mkdir(parents=True, exist_ok=True)
 
 source = r'''#include "MarbleCpuIdlePolicy.h"

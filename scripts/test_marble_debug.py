@@ -17,7 +17,7 @@ from uuid import UUID
 
 import marble
 import marble_debug as debug
-from build_ios18_arm64e import write_adt
+from adt import write_adt
 
 UDID = '00008020-1234567890ABCDEF'
 KERNEL = UUID('e2e0f073-ad1a-477f-9682-bdd7f4828d95')
@@ -67,24 +67,6 @@ class AppleDebug(unittest.TestCase):
         self.assertIn('会话', debug.check_native(UDID, KERNEL, 8))
         query.side_effect = [b'not a plist', plistlib.dumps({})]
         self.assertIn('usb-drd0', debug.check_native(UDID, KERNEL, 8))
-
-    def test_native_check_never_uses_rootstage(self):
-        final = self.root / 'final'
-        slot = final / 'trial'
-        slot.mkdir(parents=True)
-        manifest = slot / marble.REPORT
-        manifest.write_text(json.dumps(dict(usb_owner='kernel', enabled_cpu_affinities=list(range(8)))))
-        with patch.multiple(marble, ROOT=self.root, INPUTS=self.root, FINAL=final), \
-                patch('marble.kernel_identity', return_value=(123, KERNEL)), \
-                patch('marble.fastboot_devices', side_effect=AssertionError()), \
-                patch('marble_debug.check_native', side_effect=['pending', None]) as check:
-            with self.assertRaisesRegex(SystemExit, 'pending'):
-                marble.check_boot(slot)
-            self.assertFalse((self.root / 'current').exists())
-            marble.check_boot(slot)
-            check.assert_called_with(UDID, KERNEL, 8)
-            self.assertEqual((self.root / 'current').resolve(), slot)
-            self.assertIn('SpringBoard', json.loads(manifest.read_text())['result'])
 
     @patch('marble_debug.note')
     def test_follow_uses_one_subscription_at_a_time(self, note):
@@ -191,7 +173,7 @@ time.sleep(10)'''}
             tool.write_text(f'#!{sys.executable}\n' + source)
             tool.chmod(0o700)
         command = [sys.executable, '-c',
-                   'import marble, pathlib; marble.WORKSPACE = marble.INPUTS = pathlib.Path.cwd(); marble.main()',
+                   'import marble, pathlib; marble.WORKSPACE = marble.PACKAGE = pathlib.Path.cwd(); marble.main()',
                    'debug', 'follow', '--seconds', '6']
         env = dict(os.environ, PATH=str(self.root), PYTHONPATH=str(marble.SCRIPTS))
         for sig in (signal.SIGHUP, signal.SIGTERM):

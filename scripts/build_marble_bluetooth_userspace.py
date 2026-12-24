@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build the 22H384 BlueTool adapter and update the candidate's launchd cache."""
+"""Offline BlueTool development for the archived controller ABI."""
 import argparse
+from target import STORAGE
 import hashlib
 import importlib.util
 import json
@@ -299,7 +300,7 @@ def patch_daemon(source, target, entitlement_path, experimental_advertising=Fals
                  coherent_advertising=False, advertising_instances=1):
     image = bytearray(source.read_bytes())
     if hashlib.sha256(image).hexdigest() != DAEMON_SHA256:
-        raise ValueError('Unrecognized 22H384 bluetoothd')
+        raise ValueError('Unrecognized archived bluetoothd')
     patches = (*DAEMON_PATCHES, *optional_command_patches(image),
                *extended_scan_patches(image, experimental_advertising or coherent_advertising,
                                       coherent_advertising, advertising_instances))
@@ -336,14 +337,14 @@ def main():
         parser.error('--advertising-instances requires --coherent-advertising')
     out = args.output.resolve()
     version = plistlib.loads((args.os_root / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())
-    if version['ProductBuildVersion'] != '22H384':
-        raise ValueError('BlueTool requires the original 22H384 system')
+    if version['ProductBuildVersion'] != json.loads(STORAGE.read_text())['build']:
+        raise ValueError('BlueTool requires the original archived system')
     source = args.os_root / 'usr/sbin/BlueTool'
     (out / 'bin').mkdir(parents=True, exist_ok=True)
     (out / 'xpc').mkdir(exist_ok=True)
     binary = out / 'bin/unixnu-BlueTool'
-    compiler_input = DEVICE / 'ios18/sources/QcaBluetooth/userland/BlueTool.c'
-    subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64e-apple-ios18.0',
+    compiler_input = DEVICE / 'shared/sources/QcaBluetooth/userland/BlueTool.c'
+    subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', f"arm64e-apple-ios{version['ProductVersion']}",
                     '-fblocks', '-Os', '-Wall', '-Wextra', '-Werror', compiler_input, '-o', binary], check=True)
     entitlements = out / 'BlueTool.entitlements.plist'
     original_entitlements = plistlib.loads(subprocess.check_output(
@@ -390,13 +391,13 @@ def main():
     subprocess.run(['plutil', '-convert', 'binary1', destination], check=True)
     if plistlib.loads(destination.read_bytes()) != cache:
         raise ValueError('Launchd cache serialization changed its contents')
-    spec = importlib.util.spec_from_file_location('boot_runtime', DEVICE / 'ios18/source/scripts/build-boot-runtime.py')
+    spec = importlib.util.spec_from_file_location('boot_runtime', DEVICE / 'shared/source/scripts/build-boot-runtime.py')
     runtime = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runtime)
     cache_signature = runtime.sign_launchd_cache(destination)
     paths = ('bin/unixnu-BlueTool', 'bin/bluetoothd', 'xpc/launchd.plist', 'xpc/launchd.plist.sig')
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    report = dict(build='22H384', target='ios18', baseline_addon=digest(args.baseline_addon),
+    report = dict(build=version['ProductBuildVersion'], target='marble', baseline_addon=digest(args.baseline_addon),
                   files={name: digest(out / name) for name in paths},
                   cdhashes=[runtime.verified_cdhash(binary), runtime.verified_cdhash(daemon), cache_signature['cdhash']],
                   directories={'bin': 'bin', 'xpc': 'xpc'}, jobs=len(jobs), updated_job=key,

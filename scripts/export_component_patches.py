@@ -70,7 +70,7 @@ def main():
     parser.add_argument('--write', action='store_true', help='update the patches after verification')
     args = parser.parse_args()
     sources = json.loads(git(ROOT, 'show', ':source_origins.json'))['sources']
-    selected = [s for s in sources if s['local'].startswith('ios18/sources/')]
+    selected = [s for s in sources if s['local'].startswith('shared/sources/')]
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(export, sorted(selected, key=lambda s: s['name'])))
     manifest = {name: record for name, _, record in results}

@@ -10,7 +10,7 @@ import usb.core
 import usb.util
 
 from root_control import RootUsb
-from capture_ios18_resident import capture
+from capture_resident import capture
 
 
 def verify(kernel, output, timeout=180, hold=90, settle=45):

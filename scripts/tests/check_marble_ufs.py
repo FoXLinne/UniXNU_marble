@@ -5,9 +5,9 @@ import subprocess
 import tomllib
 
 repo = Path(__file__).resolve().parents[2]
-out = repo.parents[1] / 'outputs/UniXNU_marble/ios18-port/power-v62-ios18/host-tests/marble-ufs'
+out = repo.parents[1] / 'outputs/UniXNU_marble/build/host-tests/marble-ufs'
 out.mkdir(parents=True, exist_ok=True)
-ufs_tests = repo / 'ios18/sources/ShengUfs/tests'
+ufs_tests = repo / 'shared/sources/ShengUfs/tests'
 
 for name in ('CompletionWait.cpp', 'RootCommands.cpp', 'SmmuTakeover.cpp', 'TransferPoll.cpp', 'RootWindowRead.cpp'):
     exe = out / name.replace('.cpp', '')
@@ -340,8 +340,7 @@ assert start_fn.index('publishData(dataBytes, provider);') < start_fn.index('for
     'Data must publish before root disks so MobileGestalt NANDSize reads disk0 as 64 GiB Data'
 for required in ('marble_ufs_stats_text', 'marble_storage_stats_text'):
     assert required in rt_src, f'missing in MarbleRuntime18.cpp: {required}'
-profile = tomllib.loads((repo / 'profiles/ios-18.7.11-22H384.toml').read_text())
-series = repo / profile['kernel']['series']
+series = repo / 'patches/xnu/series'
 patches = [(series.parent / line).resolve() for line in series.read_text().splitlines()]
 assert repo / 'patches/xnu-11417/marble-storage-capacity.patch' in patches, 'missing capacity patch in XNU series'
 assert (repo / 'patches/xnu-11417/marble-storage-capacity.patch').is_file(), 'missing XNU capacity patch'

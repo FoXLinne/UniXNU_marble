@@ -5,6 +5,9 @@ import tempfile
 import shutil
 import signer
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from target import DEPLOYMENT_TARGET
 
 here = Path(__file__).resolve().parent
 out = here.parents[3]/'outputs/UniXNU_marble/Installer'
@@ -38,7 +41,7 @@ with tempfile.TemporaryDirectory(dir=out) as folder:
     sdk = subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
     lib = signer.build(out)
     shutil.copytree(lib/'licenses',app/'Licenses')
-    run('xcrun','clang','-isysroot',sdk,'-target','arm64-apple-ios18.0','-fobjc-arc','-Os',
+    run('xcrun','clang','-isysroot',sdk,'-target','arm64-apple-ios' + DEPLOYMENT_TARGET,'-fobjc-arc','-Os',
         '-Wall','-Werror','-framework','UIKit','-framework','UniformTypeIdentifiers','-framework','Foundation',
         'main.m','Package.m','Repack.m',lib/'ldid-library.o',lib/'libcrypto.a',lib/'libplist.a',
         '-lc++','-larchive','-Wl,-dead_strip','-o',app/'Installer')

@@ -2,9 +2,12 @@
 import importlib.util
 import shutil
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from target import DEPLOYMENT_TARGET
 
 def build(out, host=False):
-    src = Path(__file__).resolve().parents[2]/'ios18/source/scripts/appsync'
+    src = Path(__file__).resolve().parents[2]/'shared/source/scripts/appsync'
     work = out/'signer'
     wrapper = work/'scripts/appsync'
     wrapper.mkdir(parents=True,exist_ok=True)
@@ -30,7 +33,7 @@ def build(out, host=False):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     record = module.build(work/('host.dylib' if host else 'device.dylib'),host=host,
-                          target='arm64-apple-macos12.0' if host else 'arm64-apple-ios18.0')
+                          target='arm64-apple-macos12.0' if host else 'arm64-apple-ios' + DEPLOYMENT_TARGET)
     return Path(record['cache'])
 
 if __name__ == '__main__':

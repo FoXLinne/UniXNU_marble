@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Build and sign the iOS 18 Wi-Fi authentication service and launchd cache."""
+"""Build and sign the Wi-Fi authentication service and launchd cache."""
 import argparse
+from target import SYSTEM, IOS_TARGET
 import hashlib
 import importlib.util
 import json
@@ -40,7 +41,7 @@ job = {'Label': 'org.unixnu.wifi.supplicant', 'ProgramArguments': [
     'Umask': 0o77, 'ProcessType': 'Interactive',
     'StandardOutPath': '/var/log/unixnu-wifi.log', 'StandardErrorPath': '/var/log/unixnu-wifi.log'}
 (out / 'daemons/org.unixnu.wifi.supplicant.plist').write_bytes(plistlib.dumps(job))
-script = DEVICE / 'ios18/source/scripts/build-boot-runtime.py'
+script = DEVICE / 'shared/source/scripts/build-boot-runtime.py'
 spec = importlib.util.spec_from_file_location('wifi_boot_runtime', script)
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
@@ -50,7 +51,7 @@ report.update(runtime.sign_launchd_cache(cache))
 directories = {name: name for name in ('bin', 'etc/wifi', 'daemons', 'xpc')}
 files = {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest()
          for directory in directories.values() for path in sorted((out / directory).rglob('*')) if path.is_file()}
-(out / 'report.json').write_text(json.dumps({'target': 'ios18', 'build': '22H384', 'directories': directories,
+(out / 'report.json').write_text(json.dumps({'target': 'marble', 'build': SYSTEM['build'], 'directories': directories,
     'files': files, 'cdhashes': [cdhash, report['cdhash']], 'launchd_cache': report,
     'supplicant': json.loads((a.component / 'out/wpa-ios/report.json').read_text())}, indent=2) + '\n')
 print(out)

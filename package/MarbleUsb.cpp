@@ -273,7 +273,7 @@ public:
 };
 OSDefineMetaClassAndStructors(QcomDwc3Nub, IOService)
 
-#include "ios27-runtime/UsbXdciLayout.h"
+#include "runtime/UsbXdciLayout.h"
 
 class QcomDwc3Xdci : public AppleUSBXDCI {
     OSDeclareDefaultStructors(QcomDwc3Xdci)
@@ -324,7 +324,7 @@ class QcomDwc3Xdci : public AppleUSBXDCI {
         return retry;
     }
 public:
-#include "ios27-runtime/UsbXdciMethods.inc"
+#include "runtime/UsbXdciMethods.inc"
     bool start(IOService *provider) override {
         uint8_t *self = reinterpret_cast<uint8_t *>(this);
         IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);

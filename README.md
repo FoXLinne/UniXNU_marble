@@ -1,33 +1,79 @@
-# UniXNU marble
+# marble 开发指南
 
-Redmi Note 12 Turbo / POCO F5 的 iOS 移植，使用高通 SM7475 和 Adreno 725。默认分支 `os27` 维护 **iOS 27.3.1（24C101）**。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal/tree/os27) 使用同名分支。
+设备为 Redmi Note 12 Turbo 或 POCO F5，平台 SM7475，GPU Adreno 725。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal) 使用 `os27` 分支。开发版采用 RootStage 常驻 USB，固件占用亲和编号 `0x100` 的核心，XNU 使用七核。
 
-| 系统 | 维护状态 | 设备仓 | NativeMetal |
-| --- | --- | --- | --- |
-| iOS 27.3.1 · 24C101 | 当前主线 | [os27](https://github.com/FoXLinne/UniXNU_marble/tree/os27) | [os27](https://github.com/FoXLinne/NativeMetal/tree/os27) |
-| iOS 18.7.11 · 22H384 | 已归档，停止维护 | [os18](https://github.com/FoXLinne/UniXNU_marble/tree/os18) | [os18](https://github.com/FoXLinne/NativeMetal/tree/os18) |
+## 构建
 
-## 当前进度
-
-八核 XNU 接管 Apple USB，NativeMetal 负责图形渲染，DPU 将画面输出到 1080 × 2400 的 120 Hz 面板。[iOS 27 移植记录](docs/IOS27-PORT.md)按系统版本列出蜂窝数据、休眠唤醒、USB 恢复和界面适配的实机结果，另保留 iOS 27.2（24B119）的构建记录。
-
-## 工作区
-
-在工作区根目录执行以下命令。设备仓的构建脚本从 `work/upstream/NativeMetal` 读取驱动源码。
+在工作区根目录执行以下命令。
 
 ```sh
-git clone --depth 1 --branch os27 https://github.com/FoXLinne/UniXNU_marble.git work/UniXNU-marble
-git clone --depth 1 --branch os27 https://github.com/FoXLinne/NativeMetal.git work/upstream/NativeMetal
-cd work/UniXNU-marble
+./marble build
+./marble
 ```
 
-构建需要本地系统镜像、固件、工具链和设备输入。已有完整工作区可用 `./marble os27` 查看当前镜像。构建与临时启动见 [iOS 27 操作说明](docs/IOS27-PORT.md)，24C101 的电源与界面版本使用 [build_ios27_power.py](scripts/build_ios27_power.py)。
+| 路径 | 用途 |
+| --- | --- |
+| `work/UniXNU-marble` | 设备代码、板级配置、固件及补丁 |
+| `work/upstream/NativeMetal` | Metal、AIR、IR3、PM4 与 XNU 提交代码 |
+| `outputs/UniXNU_marble/inputs` | 本机内核 SDK、系统卷、固件、设备身份和运行资源 |
+| `outputs/UniXNU_marble/build` | 编译中间文件、着色器缓存、打包目录 |
+| `outputs/UniXNU_marble/development/marble.img` | Fastboot 启动与刷写镜像 |
+| `outputs/UniXNU_marble/development/kernel.macho` | 同版内核，供符号解析与故障定位 |
+| `outputs/UniXNU_marble/development/image.json` | 镜像、启动参数、系统卷和硬件信息 |
 
-当前设备使用 240 GiB APFS Data 容器。打包前请核对实际卷容量、起始位置和 UUID。存储配置决定镜像布局，扩容步骤见 [Data 卷与临时启动包](docs/WORKSPACE.md#data-卷与临时启动包)。
+### 本机输入
 
-## 源码与资料
+构建主机使用 macOS、Xcode 与 iPhoneOS SDK、Python 3.11 或以上、Homebrew LLVM、LLD、dtc、mtools、Rust 1.98.0 和 rust-src。USB 工具使用工作区 `tools/marble-build/venv`、libusb 与 Android Platform Tools。构建依赖设备配套输入，克隆两个代码仓后需配置下列本机资源。
 
-- [板级驱动](package)、[硬件抽象层](hal)、[共用驱动源码](ios18/sources)和[组件补丁](patches/README.md)
-- [系统版本与设备配置](profiles/os)、[屏幕适配](docs/DISPLAY-ADAPTATION.md)和 [USB 调试](docs/DEBUG.md)
-- [24B119 蜂窝网络与通话](docs/CELLULAR.md)、[m16t Wi-Fi 固件](docs/MARBLE-WIFI-M16T-FIRMWARE.md)和[本机 IPA 安装器](apps/Installer/README.md)
-- [iOS 18 归档说明](https://github.com/FoXLinne/UniXNU_marble/tree/os18)、[iOS 17 源码快照](https://github.com/FoXLinne/UniXNU_marble/tree/1bcdfd353009e5227afec3c2296e8c4453a05784)和[早期实验记录](records/README.md)
+| inputs 下的路径 | 内容 |
+| --- | --- |
+| `sdk/` | XNU 源码与发布构建树、导出表、内核集合、板级编译记录、传感器注册表 |
+| `kernel/` | XNU 的 `core.a` 与板级初始静态库 |
+| `system/ipsw/` | 系统磁盘、设备树与系统信任缓存 |
+| `system/os`、`system/cryptex` | 指向挂载卷根目录的链接 |
+| `system/libraries.json`、`system/dyld-pins.json` | 系统 Metal 库索引与动态链接缓存数据 |
+| `runtime/` | 配套的 `runtime.gpuaddon`、`owner.trustcache`、`report.json` |
+| `mesa-source`、`mesa-build`、`nm_air_precompile` | Mesa 源码、编译库与主机着色器编译器 |
+| `firmware/` | `uefi/` 内的引导程序、`adsp2.mbn` 和 `slpi2.mbn` |
+| `board.json`、`identity.adt` | 安装数据与本机身份 |
+
+蜂窝组件使用 `work/upstream/QcomBaseband-marble` 与 `work/upstream/unixnu-xigua`。语音校准来自 `cache/marble-voice-local/packs`，界面设备树来自 `cache/device-identity/d37`。设备专属输入、签名材料与调试日志存放在本机。
+
+## 启动与刷写
+
+`./marble bootloader` 通过 RootStage2 协议发送 `reboot-bootloader`，识别匹配的引导加载器 Fastboot 后输出序列号。设备处于引导加载器 Fastboot 时可执行 `./marble boot` 临时启动。
+
+持久启动使用 B 槽。以下命令覆盖 `boot_b` 并激活 B 槽，要求设备已安装配套系统卷与 Data 卷。请在工作区根目录执行，使用引导加载器显示的硬件序列号。
+
+```sh
+./marble bootloader
+serial=$(fastboot devices | awk '$2 == "fastboot" {print $1}')
+fastboot -s "$serial" flash boot_b outputs/UniXNU_marble/development/marble.img &&
+fastboot -s "$serial" set_active b &&
+fastboot -s "$serial" reboot
+```
+
+## 设备配置
+
+[board.toml](board.toml) 定义设备树、启动参数和分区容量。[系统清单](profiles/system.json) 定义运行系统版本及磁盘资源，[内核配置](profiles/os/kernel/profile.toml) 定义内核 ABI、工具链部署目标及预链接输入。[存储配置](profiles/storage.json) 记录已安装 Data 卷的身份与容量。
+
+[构建入口](scripts/build_device.py) 编译板级驱动、音频和基带绑定、IOKit 服务、NativeMetal 及界面库，组装系统服务与壁纸。打包器写入 RootStage、内核、设备树、ADSP、SLPI、运行资源和系统卷映射。内核 SDK 与运行系统分别按各自的配置读取。
+
+| 子系统 | 开发版配置 |
+| --- | --- |
+| 显示与图形 | 1080 × 2400 面板、120 Hz、DPU、BGRA、UBWC、NativeMetal、系统 AIR 预编译缓存 |
+| 音频与触感 | AudioReach、AW88263 扬声器、麦克风、通话链路和触感服务 |
+| 网络 | WCN6855 Wi-Fi、认证服务、基带、IPA、蜂窝数据及语音 |
+| 传感器与电源 | SLPI、传感器注册表、HID、自动亮度、充电和休眠 |
+| 系统界面 | 屏幕几何、灵动岛、横屏合成、壁纸扩展、动态模板与本地化资源 |
+| 蓝牙 | 源码留作开发，启动参数为 `bluetooth=0`，运行包停用蓝牙服务 |
+
+## 维护
+
+系统升级时替换系统清单、对应磁盘与挂载卷、系统库索引、动态链接缓存数据和运行资源。内核 ABI 变化时同步设备 SDK、预链接符号、补丁与音频绑定。共享源码位于 `shared/source` 与 `shared/sources`。板级适配位于 `package`、`hal`、`dts` 和 `patches`。组件来源见 [source_origins.json](source_origins.json)，蜂窝代码来源见 [UPSTREAM.json](package/xigua/UPSTREAM.json)。
+
+开发记录采用 Git 主线。本版配套 [NativeMetal eb6225c](https://github.com/FoXLinne/NativeMetal/commit/eb6225c)，镜像中的 `gpu-build.json` 记录驱动版本。
+
+```sh
+git -C work/UniXNU-marble log --first-parent --oneline
+```

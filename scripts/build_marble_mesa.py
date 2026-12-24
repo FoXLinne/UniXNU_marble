@@ -9,7 +9,7 @@ from marble_native_metal import DEVICE, IOS_TARGET, MESA_BLD, MESA_LIBS, MESA_SR
 
 REV = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 URL = 'https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa'
-PATCH = DEVICE / 'patches/mesa/native-metal-ios18.patch'
+PATCH = DEVICE / 'patches/mesa/native-metal.patch'
 OPTIONS = """buildtype=release gallium-drivers= vulkan-drivers=freedreno freedreno-kmds=kgsl
 platforms=macos glx=disabled egl=disabled gbm=disabled opengl=false gles1=disabled
 gles2=disabled llvm=disabled shared-glapi=disabled xmlconfig=disabled shader-cache=disabled

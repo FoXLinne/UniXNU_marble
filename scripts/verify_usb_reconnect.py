@@ -9,7 +9,7 @@ import sys
 import time
 
 from root_control import RootUsb
-from capture_ios18_resident import RetainedKernel, kernel_symbols
+from capture_resident import RetainedKernel, kernel_symbols
 
 DEVICE = Path(__file__).resolve().parents[1]
 

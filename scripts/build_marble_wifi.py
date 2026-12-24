@@ -5,7 +5,7 @@ import hashlib, json, os, shlex, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-TRIPLE = os.environ.get('UNIXNU_XNU_ARCH', 'arm64e') + '-apple-ios' + os.environ.get('UNIXNU_IOS_VERSION', '18.0')
+from target import IOS_TARGET as TRIPLE
 
 module = Path(sys.argv[1]).resolve()
 out = Path(sys.argv[2]).resolve()

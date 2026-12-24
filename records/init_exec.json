@@ -1,9 +1,0 @@
-{
-  "failure": "init SIGKILL OS_REASON_EXEC / EXEC_EXIT_REASON_BAD_MACHO",
-  "change": "Report load_machfile result, errno and CPU type in init exit reason; log failed Mach-O parse depth and flags",
-  "build": "passed",
-  "root_image": "OS_spaceman.apfs",
-  "launchd_architecture": "arm64",
-  "dyld_architecture": "arm64",
-  "device_result": "init load_machfile result=6 (LOAD_PROTECT) errno=13 cpu=0x100000c subtype=0; returned to RootStage"
-}

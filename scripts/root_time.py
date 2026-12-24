@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 import time
 
-from capture_ios18_resident import kernel_symbols
+from capture_resident import kernel_symbols
 from root_control import RootUsb
 from root_ui import memory_for
 

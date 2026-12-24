@@ -11,12 +11,12 @@
 ../../patches/xnu-11417/metal-cache-times.patch
 ../../patches/xnu-11417/fractional-mhz-microtime.patch
 ../../patches/xnu-11417/release-msgbuf-size.patch
-../../ios18/source/patches/xnu/zzwb-native-sandbox-grant-set-properties.patch
+../../shared/source/patches/xnu/zzwb-native-sandbox-grant-set-properties.patch
 ../../patches/xnu-11417/appsync-user-trust.patch
 ../../patches/xnu-11417/wifi-association-event-cluster.patch
-../../ios18/source/patches/xnu/zzyc-owner-skip-launch-constraints.patch
+../../shared/source/patches/xnu/zzyc-owner-skip-launch-constraints.patch
 ../../patches/xnu-11417/haptics-device-access.patch
 ../../patches/xnu-11417/marble-retained-sleep.patch
 ../../patches/xnu-11417/webkit-gpu-page-size.patch
 ../../patches/xnu-11417/marble-storage-capacity.patch
-../../ios18/source/patches/xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch
+../../shared/source/patches/xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch

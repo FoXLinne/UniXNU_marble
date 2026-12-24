@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 DEVICE = Path(__file__).resolve().parents[2]
-SOURCE = Path(sys.argv[1]) if len(sys.argv) > 1 else DEVICE / 'ios18/sources/QcaBluetooth/src/qbt_transport.c'
+SOURCE = Path(sys.argv[1]) if len(sys.argv) > 1 else DEVICE / 'shared/sources/QcaBluetooth/src/qbt_transport.c'
 text = SOURCE.read_text()
 
 

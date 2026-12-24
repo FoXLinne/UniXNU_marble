@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'package/xigua/UPSTREAM.json'
 PATCHES = ROOT / 'patches/modem'
 # QcomBaseband dd0199c. Both the pinned source and the original local
-# iOS 18 adaptation produce the same private ACIPC/PBL build inputs.
+# board adaptation produce the same private ACIPC/PBL build inputs.
 BRIDGE = {
     'coachz_baseband.cpp': ('f49e81794bbf46ae126cfbf3f5d4cf4992334bbcc61857c483f8d5553ab47486',
                             '1ebe74d24fe291893cddab44d0991236c1762264aa3204c6f4e8f60e64a47649'),
@@ -24,7 +24,7 @@ def qcom_source():
     path = Path(os.environ.get('MARBLE_QCOM_BASEBAND',
                                ROOT.parents[1] / 'work/upstream/QcomBaseband-marble')).resolve()
     if not (path / 'baseband/QcomBaseband.h').is_file():
-        raise ValueError('Set MARBLE_QCOM_BASEBAND to QcomBaseband dd0199c (see docs/CELLULAR.md)')
+        raise ValueError('Set MARBLE_QCOM_BASEBAND to QcomBaseband dd0199c (see README.md)')
     return path
 
 
@@ -44,7 +44,7 @@ def stage_bridge(directory, staging):
         shutil.copyfile(directory / name, file)
         actual = hashlib.sha256(file.read_bytes()).hexdigest()
         if actual == original and original != adapted:
-            apply_patch(staging, 'ios18-acipc.patch', '--include=' + name)
+            apply_patch(staging, 'acipc.patch', '--include=' + name)
         if hashlib.sha256(file.read_bytes()).hexdigest() != adapted:
             raise ValueError(f'Unknown QcomBaseband input: {name}. Expected dd0199c or the marble ACIPC port.')
 
@@ -59,7 +59,7 @@ def stage_xigua(qcom, out):
         origin = qcom if name == 'LICENSE.coachz' else source
         path = origin / record['path']
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256']:
-            raise ValueError(f'Unexpected or missing input {path}. See docs/CELLULAR.md')
+            raise ValueError(f'Unexpected or missing input {path}. See README.md')
         shutil.copyfile(path, vendor / name)
     apply_patch(vendor, 'marble-ims-stop.patch')
     bearer = 'XiguaImsDcmBearer.inc'

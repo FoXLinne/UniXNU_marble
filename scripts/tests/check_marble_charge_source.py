@@ -1,6 +1,6 @@
 from pathlib import Path
 import subprocess
-repo=Path(__file__).resolve().parents[2];out=repo.parents[1]/'outputs/UniXNU_marble/ios18-port/power-v62-ios18/host-tests/charge-source';out.mkdir(parents=True,exist_ok=True)
+repo=Path(__file__).resolve().parents[2];out=repo.parents[1]/'outputs/UniXNU_marble/build/host-tests/charge-source';out.mkdir(parents=True,exist_ok=True)
 s=r'''#include "MarbleBattmgr.h"
 #include "MarbleChargeSourcePolicy.h"
 #include <assert.h>

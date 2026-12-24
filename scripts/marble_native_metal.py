@@ -17,12 +17,10 @@ DEVICE = Path(__file__).resolve().parents[1]
 WORK = DEVICE.parent
 ROOT_WS = WORK.parent
 NM_REPO = WORK / 'upstream/NativeMetal'
-UNIXNU_SOURCE = DEVICE / 'ios18/source'
-OUT_ROOT = ROOT_WS / 'outputs/UniXNU_marble/ios18-port/native-metal'
-MESA_SRC = OUT_ROOT / 'mesa-85fda3b3'
-MESA_BLD = ROOT_WS / 'outputs/UniXNU_marble/ios27_24B119/os27/mesa-native'
-DEPLOYMENT_TARGET = '27.2'
-IOS_TARGET = 'arm64e-apple-ios' + DEPLOYMENT_TARGET
+UNIXNU_SOURCE = DEVICE / 'shared/source'
+from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET
+MESA_SRC = INPUTS / 'mesa-source'
+MESA_BLD = INPUTS / 'mesa-build'
 LLVM_OBJCOPY = Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy')
 
 PM4_SOURCES = (
@@ -78,7 +76,7 @@ def run(cmd, **kwargs):
     return subprocess.run([str(c) for c in cmd], check=True, **kwargs)
 
 
-def build_rust_ffi(out_dir: Path, features=()) -> Path:
+def build_rust_ffi(out_dir: Path) -> Path:
     cargo_target = out_dir / 'cargo-target'
     env = os.environ.copy()
     env['RUSTC_BOOTSTRAP'] = '1'
@@ -97,7 +95,6 @@ def build_rust_ffi(out_dir: Path, features=()) -> Path:
         '--manifest-path', NM_REPO / 'Cargo.toml',
         '--target', 'arm64e-apple-ios',
         '-p', 'native-metal-v2-ffi',
-        *(['--features', ','.join(features)] if features else []),
     ], env=env)
     src_a = cargo_target / 'arm64e-apple-ios/release/libnative_metal_v2_ffi.a'
     if not src_a.is_file():
@@ -111,7 +108,7 @@ def build_rust_ffi(out_dir: Path, features=()) -> Path:
     return pac_a
 
 
-def compile_cpp_objects(out_dir: Path, sdk: str, display=None) -> list[Path]:
+def compile_cpp_objects(out_dir: Path, sdk: str) -> list[Path]:
     obj_dir = out_dir / 'obj'
     obj_dir.mkdir(parents=True, exist_ok=True)
     common = [
@@ -180,11 +177,6 @@ def compile_cpp_objects(out_dir: Path, sdk: str, display=None) -> list[Path]:
         f'-I{air_dir / "include"}',
         f'-I{objc_dir}',
     ]
-    if display:
-        mm_flags.append('-DNM_V2_DISPLAY_HANDOFF')
-        obj = obj_dir / 'Scanout.o'
-        tasks.append((common + ['-fobjc-arc', '-I', out_dir, '-I', DEVICE/'ios18/sources/AdrenoMetal',
-                                '-c', display, '-o', obj], obj))
     tasks.append((common + mm_flags + ['-c', objc_dir / 'NativeAdrenoMetalV2.mm', '-o', mm_obj], mm_obj))
 
     def build_one(item):
@@ -198,25 +190,6 @@ def compile_cpp_objects(out_dir: Path, sdk: str, display=None) -> list[Path]:
         for f in futs:
             objs.append(f.result())
     return objs
-
-
-def unpack_addon(addon_path: Path):
-    blob = addon_path.read_bytes()
-    if blob[:8] != b'NGPUADD2':
-        raise ValueError(f'Expected NGPUADD2: {addon_path}')
-    entries = []
-    at = 24
-    for _ in range(struct.unpack_from('<I', blob, 8)[0]):
-        length, mode, size, packed = struct.unpack_from('<IIQQ', blob, at)
-        at += 24
-        name = blob[at:at + length - 1].decode()
-        at += (length + 7) & ~7
-        data = zlib.decompress(blob[at:at + packed])
-        at += (packed + 7) & ~7
-        if len(data) != size:
-            raise ValueError(f'Invalid size for {name}')
-        entries.append((name, mode, data))
-    return entries
 
 
 def pack_addon(entries, out_path: Path):
@@ -243,14 +216,14 @@ def sign_4k(target: Path, identifier: str) -> str:
     return re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)[1]
 
 
-def build_plugin(out_dir, features=(), display=None):
+def build_plugin(out_dir):
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if not all((MESA_BLD / rel).is_file() for rel in MESA_LIBS) or not MESA_SRC.is_dir():
         raise SystemExit('Run scripts/build_marble_mesa.py with the Mesa Python environment first')
-    pac_ffi = build_rust_ffi(out_dir, features)
-    objs = compile_cpp_objects(out_dir, sdk, display)
+    pac_ffi = build_rust_ffi(out_dir)
+    objs = compile_cpp_objects(out_dir, sdk)
 
     bundle = out_dir / 'NativeAdrenoMetal.bundle'
     if bundle.exists():
@@ -268,7 +241,6 @@ def build_plugin(out_dir, features=(), display=None):
         'xcrun', 'clang++', '-target', IOS_TARGET, '-isysroot', sdk,
         '-bundle', '-O2',
         *objs, pac_ffi, *mesa_libs,
-        *(['-Wl,-U,_NBWaitInFlight', '-Wl,-U,_NBTraceSwap'] if display else []),
         '-Wl,-dead_strip', f'-Wl,-map,{link_map}',
         '-lobjc', '-lc++', '-lz',
         '-framework', 'Foundation', '-framework', 'Metal',

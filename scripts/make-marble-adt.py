@@ -86,7 +86,6 @@ def main():
                         help='The Data disk keeps its writes across boots (marble-data-persist): no ephemeral-storage, so first-boot data migration runs')
     parser.add_argument('--trust-cache', action='store_true', help='Zeroed TrustCache sidecar handoff placeholder')
     parser.add_argument('--root-disks', action='store_true', help='RootStage disk table handoff')
-    parser.add_argument('--gpu-addon', action='store_true', help='Zeroed GpuAddon sidecar handoff placeholder (the loader fills in kernel.macho.gpuaddon)')
     parser.add_argument('--text-fixup', action='append', default=[],
                         help='/chosen/text-fixups entry <file name>,<file offset>,<original>,<replacement> for the kernel\'s signed-text fixups')
     args = parser.parse_args()
@@ -171,7 +170,7 @@ def main():
              [node('memory-map', ([("PackedRAMDisk" if args.packed_data_ramdisk else "RAMDisk", bytes(16))] if (args.data_ramdisk or args.packed_data_ramdisk) else []) +
                                  ([('TrustCache', bytes(16))] if args.trust_cache else []) +
                                  ([('RootDisks', bytes(16))] if args.root_disks else []) +
-                                 ([('GpuAddon', bytes(16))] if args.gpu_addon else [])),
+                                 [('GpuAddon', bytes(16))]),
               # Read by the original AppleImage4 at start-up; present and empty here.
               node('manifest-properties')]),
         node('cpus', children=cpus),

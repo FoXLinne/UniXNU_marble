@@ -138,7 +138,7 @@ def kernel_symbols(kernel):
     """Address -> name for the kernel's symbols, from llvm-nm."""
     raw = Path(kernel).read_bytes()
     if struct.unpack_from('<I', raw, 12)[0] == 12:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ios18/sources/XnuPrelink'))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared/sources/XnuPrelink'))
         from kc_image import Image
         collection = Image(raw)
         member = Image(raw, collection.entries['com.apple.kernel'][1])

@@ -188,7 +188,7 @@ def main():
     merged = []
     if not args.fetch_only:
         for source in origins['sources']:
-            if source['local'].startswith('ios18/') or source['local'].startswith('firmware/'):
+            if source['local'].startswith('shared/') or source['local'].startswith('firmware/'):
                 merged.append(merge_source(source, by_url[normalize(source['upstream_url'])]))
         (DEVICE / 'source_origins.json').write_text(json.dumps(origins, ensure_ascii=False, indent=2) + '\n')
     report['sources'] = merged

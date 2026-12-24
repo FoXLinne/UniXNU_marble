@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Build the marble PAC inspection firmware and temporary boot image."""
-import argparse
+"""Build the board firmware and pack the boot image."""
 import gzip
 import os
 from pathlib import Path
@@ -71,32 +70,3 @@ def pack_boot_image(out, platform, payload, name):
                     '--kernel', kernel, '--ramdisk', firmware / 'Resources/ramdisk',
                     '--header_version', str(spec['boot_image']['header_version']), '-o', output], check=True)
     return output
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--platform', type=Path, default=DEVICE / 'firmware')
-    parser.add_argument('--stack', type=Path, default=DEVICE.parent / 'UniXNU')
-    args = parser.parse_args()
-    out, platform, stack = args.output.resolve(), args.platform.resolve(), args.stack.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    binaries = build_applications(out, platform, stack)
-    volume = out / 'volume.img'
-    with volume.open('wb') as stream:
-        stream.truncate(1024 * 1024)
-    subprocess.run(['mformat', '-i', volume, '-v', 'MARBLEPAC', '::'], check=True)
-    stage = out / 'stage/EFI/UniXNU'
-    stage.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(binaries / 'UniXNU.efi', stage / 'UniXNU.efi')
-    subprocess.run(['mcopy', '-i', volume, '-s', '-Q', stage.parent, '::/'], check=True)
-    blobs = [('loader.efi', (binaries / 'MarbleBootstrap.efi').read_bytes()),
-             ('root.stage', b'1'), ('volume.img', volume.read_bytes())]
-    body = b''.join(struct.pack('<16sII', name.encode(), len(data), 0) + data + bytes(-len(data) % 16)
-                    for name, data in blobs) + bytes(24)
-    payload = struct.pack('<II', 0x50554e58, len(body)) + body
-    print(pack_boot_image(out, platform, payload, 'cpu_probe_boot.img'))
-
-
-if __name__ == '__main__':
-    main()

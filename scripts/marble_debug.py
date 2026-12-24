@@ -12,7 +12,7 @@ import time
 from uuid import UUID
 from xml.parsers.expat import ExpatError
 
-from build_ios18_arm64e import read_adt
+from adt import read_adt
 
 ROUTES = {'usb': 'USB', 'wifi': 'Network'}
 ARCHIVE_REQUEST = 32 * 1024 * 1024

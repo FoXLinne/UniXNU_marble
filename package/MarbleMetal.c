@@ -45,7 +45,7 @@ boolean_t native_marble_haptics_vnode(vfs_context_t context, vnode_t vnode, stru
     return vnode_vtype(vnode) == VCHR &&
         (!strcmp(path, "/dev/marble-haptics") || !strcmp(path, "/dev/marble-speaker"));
 }
-#include "ios27-display/AddonPaths.h"
+#include "display/AddonPaths.h"
 extern volatile int native_bindfs_boot_mount;
 volatile int native_gpu_addon_stage = 0;
 volatile int native_gpu_addon_status = -1;
@@ -362,7 +362,7 @@ static int marble_poster_art(proc_t p, user_addr_t scratch, const char *name,
     return error;
 }
 
-#define WALLPAPER_ROOT "/private/var/ngpu/wp24C101"
+#define WALLPAPER_ROOT "/private/var/ngpu/wp-local"
 #define WALLPAPER_DEFAULT "/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/7565.iOS_17-" \
     MARBLE_WALLPAPER_SIZE "@3x~iphone.wallpaper/"
 static void
@@ -412,7 +412,7 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch, int *local_posters)
 				return;
 			}
 		}
-		if (!strcmp(name, "wp24C101/DefaultWallpapers~iphone.plist")) *local_posters = 1;
+		if (!strcmp(name, "wp-local/DefaultWallpapers~iphone.plist")) *local_posters = 1;
 		at += name_padded + size_padded;
 	}
 	if (at != bytes) {
@@ -465,7 +465,7 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch, int *local_posters)
 		snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
 		int language_directory = size == 0 && mode == 0755 && name_bytes > sizeof(".lproj/") &&
             (!strncmp(name, "posters-local/", sizeof("posters-local/") - 1) ||
-             !strncmp(name, "wp24C101/", sizeof("wp24C101/") - 1)) &&
+             !strncmp(name, "wp-local/", sizeof("wp-local/") - 1)) &&
             !strcmp(name + name_bytes - sizeof(".lproj/"), ".lproj/");
         if (language_directory) {
             int error = native_gpu_addon_parents(p, scratch, path);

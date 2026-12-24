@@ -8,7 +8,7 @@ import time
 
 from root_control import RootUsb
 from root_ui import RootUI, memory_for
-from capture_ios18_resident import kernel_symbols
+from capture_resident import kernel_symbols
 
 
 def sample(channel, memory, symbols):
