@@ -2,6 +2,15 @@
 
 设备为 Redmi Note 12 Turbo 或 POCO F5，平台 SM7475，GPU Adreno 725。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal) 使用 `os27` 分支。开发版采用 RootStage 常驻 USB，固件占用亲和编号 `0x100` 的核心，XNU 使用七核。
 
+设备上游为 [UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)。对照 Xiaomi 13 的 iOS 驱动时使用 `upstream/main`，本地源码位于 `work/upstream/UniXNU-fuxi`。Adreno 740 的图形与显示实现可供对照，marble 使用 SM7475 的硬件配置。上游版本记录见 [upstream_revisions.json](upstream_revisions.json)。
+
+在设备仓配置 Git 远程时执行以下命令。
+
+```sh
+git remote add upstream https://github.com/UniXNU/UniXNU-fuxi.git
+git fetch --no-tags upstream
+```
+
 ## 构建
 
 在工作区根目录执行以下命令。

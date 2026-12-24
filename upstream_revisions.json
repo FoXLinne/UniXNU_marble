@@ -1,15 +1,15 @@
 {
-  "updated_at": "2026-11-20T22:47:02.530538+08:00",
+  "updated_at": "2026-12-25T02:06:02.554592+08:00",
   "repositories": [
     {
-      "url": "https://github.com/UniXNU/UniXNU-sheng.git",
-      "path": "work/upstream/UniXNU-sheng",
+      "url": "https://github.com/UniXNU/UniXNU-fuxi.git",
+      "path": "work/upstream/UniXNU-fuxi",
       "branch": "main",
-      "revision": "c8f92b208068eeaa4cd2b0f592671f04ee70076e",
-      "commit_date": "2026-11-18T16:21:35+08:00",
-      "subject": "fix(touch): include the recorded Novatek validation",
+      "revision": "e328da952718671d83c14af42846dc8077fb3f76",
+      "commit_date": "2026-12-25T01:45:56+08:00",
+      "subject": "chore(drivers): bump FuxiCamera@c52c767 and QcomDsiDcsDisplay@8e6c3ca (#56)",
       "status": "fetched",
-      "fetched_at": "2026-11-20T22:45:58.986287+08:00"
+      "fetched_at": "2026-12-25T02:06:02.554592+08:00"
     },
     {
       "url": "https://github.com/UniXNU/ShengHidInput.git",
