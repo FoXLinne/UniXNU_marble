@@ -33,6 +33,7 @@ void native_marble_usb_vbus(int);
 }
 
 extern "C" MarbleAdspChannel *marble_adsp_channel(const char *, uint32_t, uint32_t, int, const MarbleAdspClient *, void *) __attribute__((weak_import));
+extern "C" void native_marble_touch_report(char *, unsigned) __attribute__((weak_import));
 extern "C" int marble_adsp_send(MarbleAdspChannel *, const void *, uint32_t) __attribute__((weak_import));
 // [0] stage (1 class up, 2 channel registered, 3 channel up, 4 published; negative: the step that failed), [1] percent, [2] mV,
 // [3] mA, [4] temperature (raw), [5] flags (bit 0 present, 1 external, 2 charging, 3 full, 4 notifications enabled), [6] refresh
@@ -226,6 +227,12 @@ OSDefineMetaClassAndStructors(AppleHDQGasGaugeControlUserClient, IOUserClient)
 
 extern "C" uint32_t marble_slpi_stats[128];
 extern "C" char marble_slpi_channels[96];
+extern "C" volatile int32_t native_adsp_stats[16], native_qrtr_stats[16];
+extern "C" volatile int32_t native_slpi_stats[16], native_ssc_stats[16], native_ssc_samples[28];
+extern "C" int32_t native_slpi_survey[2][10];
+extern "C" char native_adsp_text[96], native_qrtr_text[96];
+extern "C" void marble_sensor_hid_stats(unsigned *out) __attribute__((weak_import));
+extern "C" volatile uint32_t marble_motion_panel[12] __attribute__((weak_import));
 class MarbleBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(MarbleBattery)
     IOWorkLoop *loop = nullptr;
@@ -405,10 +412,13 @@ class MarbleBattery : public IOPMPowerSource {
         if (s.full_mah > 0) {number("AppleRawMaxCapacity", s.full_mah); number("NominalChargeCapacity", s.full_mah);}
         if (s.design_mah > 0) number("DesignCapacity", s.design_mah);
         if (s.external_known) {
-            OSDictionary *adapter = OSDictionary::withCapacity(5);
+            OSDictionary *adapter = OSDictionary::withCapacity(6);
             if (adapter) {
                 OSNumber *family = OSNumber::withNumber(s.adapter_family, 32);
                 if (family) {adapter->setObject(kIOPMPSAdapterDetailsFamilyKey, family); family->release();}
+                const unsigned tier = !s.external ? 0u : s.adapter_watts >= 15 ? 3u : s.adapter_watts >= 8 ? 2u : 1u;
+                OSNumber *pt = OSNumber::withNumber((unsigned long long)tier, 32);
+                if (pt) {adapter->setObject("AdapterPowerTier", pt); pt->release();}
                 if (s.external) {
                     OSNumber *w = OSNumber::withNumber((unsigned long long)s.adapter_watts, 32), *mv = OSNumber::withNumber((unsigned long long)s.adapter_mv, 32),
                              *ma = OSNumber::withNumber((unsigned long long)s.adapter_ma, 32);
@@ -420,6 +430,24 @@ class MarbleBattery : public IOPMPowerSource {
                 if (key) setPSProperty(key, adapter);
                 OSSafeReleaseNULL(key);
                 adapter->release();
+            }
+            // powerd's BatteryChargingStateManager requires ChargerData.NotChargingReason
+            // to update the active charging state (otherwise it skips updates and Settings
+            // stays stuck on the last unplugged status).
+            OSDictionary *charger = OSDictionary::withCapacity(4);
+            if (charger) {
+                OSNumber *ncr = OSNumber::withNumber(0ULL, 64);
+                OSNumber *tlc = OSNumber::withNumber(0ULL, 32);
+                OSNumber *cv = OSNumber::withNumber((unsigned long long)(s.charging && s.voltage_mv > 0 ? s.voltage_mv : 0), 32);
+                OSNumber *cc = OSNumber::withNumber((unsigned long long)(s.charging && s.current_ma > 0 ? s.current_ma : 0), 32);
+                if (ncr) {charger->setObject("NotChargingReason", ncr); ncr->release();}
+                if (tlc) {charger->setObject("TimeChargingThermallyLimited", tlc); tlc->release();}
+                if (cv) {charger->setObject("ChargingVoltage", cv); cv->release();}
+                if (cc) {charger->setObject("ChargingCurrent", cc); cc->release();}
+                const OSSymbol *ckey = OSSymbol::withCString("ChargerData");
+                if (ckey) setPSProperty(ckey, charger);
+                OSSafeReleaseNULL(ckey);
+                charger->release();
             }
         }
         native_battery_stats[1] = s.percent; native_battery_stats[2] = s.voltage_mv; native_battery_stats[3] = s.current_ma;
@@ -559,6 +587,37 @@ public:
         auto *self = const_cast<MarbleBattery *>(this);
         self->setProperty("MarbleSLPI",marble_slpi_stats,sizeof(marble_slpi_stats));
         self->setProperty("MarbleSlpiChannels",marble_slpi_channels);
+        int32_t adsp[16], qrtr[16], slpi[16], ssc[16], samples[28];
+        for (unsigned i = 0; i < 16; ++i) {
+            adsp[i] = native_adsp_stats[i];
+            qrtr[i] = native_qrtr_stats[i];
+            slpi[i] = native_slpi_stats[i];
+            ssc[i] = native_ssc_stats[i];
+        }
+        for (unsigned i = 0; i < 28; ++i) samples[i] = native_ssc_samples[i];
+        self->setProperty("NativeAdspStats", adsp, sizeof(adsp));
+        self->setProperty("NativeAdspText", native_adsp_text);
+        self->setProperty("NativeQrtrStats", qrtr, sizeof(qrtr));
+        self->setProperty("NativeQrtrText", native_qrtr_text);
+        self->setProperty("NativeSlpiStats", slpi, sizeof(slpi));
+        self->setProperty("NativeSlpiSurvey", native_slpi_survey, sizeof(native_slpi_survey));
+        self->setProperty("NativeSscStats", ssc, sizeof(ssc));
+        self->setProperty("NativeSscSamples", samples, sizeof(samples));
+        if (marble_sensor_hid_stats) {
+            unsigned hid[32] = {};
+            marble_sensor_hid_stats(hid);
+            self->setProperty("MarbleSensorHid", hid, sizeof(hid));
+        }
+        if (&marble_motion_panel) {
+            uint32_t mp[12];
+            for (unsigned i = 0; i < 12; ++i) mp[i] = marble_motion_panel[i];
+            self->setProperty("MarbleMotionPanel", mp, sizeof(mp));
+        }
+        if (native_marble_touch_report) {
+            char touchText[192] = {};
+            native_marble_touch_report(touchText, sizeof(touchText));
+            self->setProperty("MarbleTouchStatus", touchText);
+        }
         self->setProperty("GasGaugeDeviceReady", gaugeNode != nullptr);
         self->setProperty("GasGaugeSampleCount", gaugeProducer, 32);
         self->setProperty("GasGaugeLoggingClients",

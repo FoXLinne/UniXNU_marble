@@ -39,6 +39,7 @@ extern "C" int native_marble_gmu_read(uint32_t, uint32_t *);
 extern "C" int get_preemption_level(void);
 extern "C" void native_adreno_set_restart(NativeAdrenoRestart, void *);
 extern "C" kmod_info_t g_kernel_kmod_info;
+extern "C" volatile uint64_t marble_gpu_last_submit_us;
 // Interrupt count, observed sources, last source, fence IRQs, preemption IRQs,
 // waiter sleeps, timed-out sleeps and deferred preemption completions.
 extern "C" { volatile uint32_t marble_gpu_irq[8]; }
@@ -145,6 +146,9 @@ class CommandProcessor {
             if (native_marble_gmu_read(0x23b13, &status)) return 1;
             marble_gpu_preempt_writes[3] = status;
             if (!(status & 2)) return 0;
+            // Acknowledge just the dropped write before retrying the switch.
+            if (native_marble_gmu_write(0x23b14, 0x2u)) return 1;
+            barrier(nullptr);
             ++marble_gpu_preempt_writes[1];
             IODelay(10);
         }
@@ -161,9 +165,19 @@ class CommandProcessor {
     }
     static int idle(void *cookie) {
         auto *self = static_cast<CommandProcessor *>(cookie);
+        const uint64_t lastSubmitUs = __atomic_load_n(&marble_gpu_last_submit_us, __ATOMIC_ACQUIRE);
+        if (lastSubmitUs != 0) {
+            clock_sec_t sec = 0; clock_usec_t usec = 0;
+            clock_get_system_microtime(&sec, &usec);
+            const uint64_t nowUs = uint64_t(sec) * 1000000ULL + usec;
+            if (nowUs >= lastSubmitUs && (nowUs - lastSubmitUs) < 1500ULL) {
+                IODelay(10);
+                return 0;
+            }
+        }
         if (self && self->irqAttached && ml_get_interrupts_enabled() &&
             !ml_at_interrupt_context() && get_preemption_level() == 0) {
-            assert_wait_timeout(event_t(&self->interrupts), THREAD_UNINT, 4000, NSEC_PER_USEC);
+            assert_wait_timeout(event_t(&self->interrupts), THREAD_UNINT, 250, NSEC_PER_USEC);
             const wait_result_t result = thread_block(THREAD_CONTINUE_NULL);
             __atomic_fetch_add(&marble_gpu_irq[5], 1U, __ATOMIC_RELAXED);
             if (result == THREAD_TIMED_OUT)

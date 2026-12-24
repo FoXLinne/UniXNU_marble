@@ -67,7 +67,7 @@ def ui_identity_adt(identity, output):
     return tree
 
 
-def kernel_window(kernel, dsp, metadata, arguments, destination):
+def kernel_window(kernel, dsp, metadata, arguments, destination, slpi=None):
     """Use the board's versioned KernelSeed DSP and diagnostic-mailbox contract."""
     data = bytearray(kernel.read_bytes())
     data += bytes(-len(data) % 4096)
@@ -75,11 +75,23 @@ def kernel_window(kernel, dsp, metadata, arguments, destination):
     firmware = zlib.compress(dsp.read_bytes(), 9)
     data += firmware
     data += bytes(-len(data) % 4096)
+    slpi_entry = None
+    if slpi is not None:
+        slpi_bytes = slpi.read_bytes()
+        if len(slpi_bytes) > 0x1900000:
+            raise ValueError('SLPI image exceeds carveout capacity')
+        slpi_offset = len(data)
+        slpi_packed = zlib.compress(slpi_bytes, 9)
+        data += slpi_packed
+        data += bytes(-len(data) % 4096)
+        slpi_entry = (slpi_offset, len(slpi_packed), len(slpi_bytes))
     mailbox = bytearray(1 << 20)
     struct.pack_into('<8sII', mailbox, 0, b'ROOTLOG1', 1, 0)
     struct.pack_into('<Q', mailbox, 56, metadata['logical_bytes'])
     mailbox[64:101] = metadata['volume_uuid'].upper().encode() + b'\0'
     struct.pack_into('<QQQ', mailbox, 104, offset, len(firmware), dsp.stat().st_size)
+    if slpi_entry is not None:
+        struct.pack_into('<8sQQQ', mailbox, 1152, b'SLPI2MBN', *slpi_entry)
     encoded = arguments.encode()
     if len(encoded) >= 1000:
         raise ValueError('Boot arguments exceed the loader command-line capacity')
@@ -122,6 +134,7 @@ def main():
     parser.add_argument('--addon', type=Path, required=True)
     parser.add_argument('--owner-trust-cache', type=Path, required=True)
     parser.add_argument('--dsp', type=Path, required=True)
+    parser.add_argument('--slpi', type=Path, help='Optional joined slpi2.mbn sensor DSP image')
     parser.add_argument('--binaries', type=Path, help='Built MarbleBoot AARCH64 directory')
     parser.add_argument('--unique-chip-id', default=os.environ.get('UNIXNU_UNIQUE_CHIP_ID'))
     parser.add_argument('--identity-from-adt', type=Path, help='Preserved installation ADT supplying the platform seed')
@@ -206,7 +219,8 @@ def main():
     expected_cpus = 7 if shared_board and args.resident_usb else 8
     if f'cpus={expected_cpus}' not in arguments.split():
         raise ValueError('CPU count differs from the selected USB mode')
-    window = kernel_window(kernel, args.dsp.resolve(), metadata, arguments, out / 'KernelSeed.bin')
+    window = kernel_window(kernel, args.dsp.resolve(), metadata, arguments, out / 'KernelSeed.bin',
+                           slpi=args.slpi.resolve() if args.slpi else None)
     source_images = system_profile(args.system_build)
     target = SYSTEM_TARGETS[args.system_build]
     if args.system_build != profile['ipsw']['build']:

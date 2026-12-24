@@ -15,9 +15,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static IMP originalDisplayComposition, originalAddDisplay;
-static unsigned compositionInstalling;
-
 static bool signature(Method method, char result, unsigned count, const char *arguments)
 {
     if (!method || method_getNumberOfArguments(method) != count + 2) return false;
@@ -30,52 +27,6 @@ static bool signature(Method method, char result, unsigned count, const char *ar
         free(type);
     }
     return valid;
-}
-
-static void displayComposition(id self, SEL selector, BOOL enabled)
-{
-    (void)enabled;
-    ((void (*)(id, SEL, BOOL))originalDisplayComposition)(self, selector, NO);
-}
-
-static void addDisplay(id self, SEL selector, id display)
-{
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(display, sel_registerName("setAllowsDisplayCompositing:"), NO);
-    ((void (*)(id, SEL, id))originalAddDisplay)(self, selector, display);
-}
-
-static void configureDisplays(void *context)
-{
-    (void)context;
-    @autoreleasepool {
-        id server = ((id (*)(id, SEL))objc_msgSend)((id)objc_lookUpClass("CAWindowServer"),
-            sel_registerName("serverIfRunning"));
-        NSArray *displays = ((id (*)(id, SEL))objc_msgSend)(server, sel_registerName("displays"));
-        for (id display in displays) {
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(display,
-                sel_registerName("setAllowsDisplayCompositing:"), NO);
-        }
-    }
-}
-
-static void installComposition(void)
-{
-    if (originalDisplayComposition) return;
-    // The virtual framebuffer consumes one surface composed by the render server.
-    Class display = objc_lookUpClass("CAWindowServerDisplay");
-    Class server = objc_lookUpClass("CAWindowServer");
-    Method composition = class_getInstanceMethod(display, sel_registerName("setAllowsDisplayCompositing:"));
-    Method add = class_getInstanceMethod(server, sel_registerName("addDisplay:"));
-    if (!signature(composition, 'v', 1, "B") || !signature(add, 'v', 1, "@") ||
-        !signature(class_getClassMethod(server, sel_registerName("serverIfRunning")), '@', 0, "") ||
-        !signature(class_getInstanceMethod(server, sel_registerName("displays")), '@', 0, "")) return;
-    unsigned expected = 0;
-    if (!__atomic_compare_exchange_n(&compositionInstalling, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    originalDisplayComposition = method_getImplementation(composition);
-    originalAddDisplay = method_getImplementation(add);
-    method_setImplementation(composition, (IMP)displayComposition);
-    method_setImplementation(add, (IMP)addDisplay);
-    dispatch_async_f(dispatch_get_main_queue(), NULL, configureDisplays);
 }
 
 // QuartzCore iOS 27.3.1 (24C101): enable CAEnableFramebufferCompression in
@@ -118,64 +69,16 @@ static void installDisableHardwareSurfaceRotation(const struct mach_header *head
     __atomic_store_n(&hwRotDisabled, true, __ATOMIC_RELEASE);
 }
 
-// 24C101 checks Campo while constructing the cover sheet, including
-// registration of the lock-state observers. Keep that choice local to
-// the setter. A global override sends Spotlight gestures to Siri AI.app,
-// which is absent on the N104 system volume.
-static bool wantsCornerPocket;
-static _Thread_local unsigned coverSheetDepth;
-static IMP originalWorkspaceEnabled, originalLockEnvironment;
-
-static BOOL coverSheetWorkspace(id object, SEL selector)
-{
-    return coverSheetDepth || ((BOOL (*)(id, SEL))originalWorkspaceEnabled)(object, selector);
-}
-
-static BOOL coverSheetGrabber(id object, SEL selector)
-{
-    (void)object;
-    (void)selector;
-    return YES;
-}
-
-static void setLockEnvironment(id object, SEL selector, id environment)
-{
-    ++coverSheetDepth;
-    @try {
-        ((void (*)(id, SEL, id))originalLockEnvironment)(object, selector, environment);
-    } @finally {
-        --coverSheetDepth;
-    }
-}
-
-static void installCornerPocket(void)
-{
-    if (!wantsCornerPocket) return;
-    Class workspace = objc_lookUpClass("SBAssistantIslandWorkspace");
-    Class manager = objc_lookUpClass("SBCoverSheetPresentationManager");
-    Class grabber = objc_lookUpClass("SBCoverSheetGrabberManager");
-    if (!workspace || !manager || !grabber) return;
-    Method enabled = class_getClassMethod(workspace, sel_registerName("isEnabled"));
-    Method setter = class_getInstanceMethod(manager, sel_registerName("setLockScreenEnvironment:"));
-    Method campo = class_getClassMethod(grabber, sel_registerName("_isCampoEnabled"));
-    if (!signature(enabled, 'B', 0, "") || !signature(setter, 'v', 1, "@") ||
-        !signature(campo, 'B', 0, "")) return;
-    wantsCornerPocket = false;
-    originalWorkspaceEnabled = method_getImplementation(enabled);
-    originalLockEnvironment = method_getImplementation(setter);
-    method_setImplementation(enabled, (IMP)coverSheetWorkspace);
-    method_setImplementation(campo, (IMP)coverSheetGrabber);
-    method_setImplementation(setter, (IMP)setLockEnvironment);
-}
-
 #ifdef MARBLE_DISPLAY_RADIUS
 // 24C101 also derives corners from SBHDisplayCornerMetricsForScreenType.
 // Its four CGFloat results are used independently of the product ADT.
 typedef struct { double a, b, c, d; } MarbleCorners;
+typedef struct { double x, y; } MarblePoint;
 typedef struct { double width, height; } MarbleSize;
 typedef struct { double x, y, width, height; } MarbleRect;
 typedef struct { double top, leading, bottom, trailing; } MarbleInsets;
 static IMP screenRadius, unscaledRadius, screenExclusionArea, displayInfoExclusionArea;
+static IMP origSensorRegionSize, origMinimumScreenEdgeInset, origStatusBarHeight, origLayerSetPosition;
 static IMP statusBarExtraInsets[3];
 static SEL isEmbedded;
 static unsigned installedRadii;
@@ -192,6 +95,7 @@ static unsigned installedRadii;
 #define MARBLE_APERTURE_IDLE_WIDTH (284.0 / 3.0)
 #define MARBLE_STATUS_BAR_HEIGHT (MARBLE_APERTURE_HEIGHT + MARBLE_APERTURE_EDGE_INSET * 2.0)
 #define MARBLE_STATUS_BAR_EDGE_PADDING 17.0
+#include "MarbleIdleAperture.inc"
 
 static bool structReturnMatches(Method method, const char *expected)
 {
@@ -201,6 +105,21 @@ static bool structReturnMatches(Method method, const char *expected)
     bool matches = fields && !strcmp(fields, expected);
     free(type);
     return matches;
+}
+
+static bool mainScreenIsZoomed(void)
+{
+    Class screenClass = objc_lookUpClass("UIScreen");
+    if (!screenClass) return false;
+    Method mainSel = class_getClassMethod(screenClass, sel_registerName("mainScreen"));
+    if (!signature(mainSel, '@', 0, "")) return false;
+    id screen = ((id (*)(id, SEL))objc_msgSend)((id)screenClass, sel_registerName("mainScreen"));
+    if (!screen) return false;
+    Method boundsMethod = class_getInstanceMethod(object_getClass(screen), sel_registerName("bounds"));
+    if (!structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) return false;
+    MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
+    double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
+    return shortSide > 0.0 && shortSide < 360.0;
 }
 
 static bool statusBarIsPortrait(id provider)
@@ -221,6 +140,22 @@ static bool statusBarIsPortrait(id provider)
         if (bounds.width > 0.0) return bounds.width <= 500.0;
     }
     return true;
+}
+
+static bool statusBarIsZoomed(id provider)
+{
+    SEL statusBarSel = sel_registerName("statusBar");
+    if (class_getInstanceMethod(object_getClass(provider), statusBarSel)) {
+        id statusBar = ((id (*)(id, SEL))objc_msgSend)(provider, statusBarSel);
+        if (statusBar) {
+            Method boundsMethod = class_getInstanceMethod(object_getClass(statusBar), sel_registerName("bounds"));
+            if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
+                MarbleRect bounds = ((MarbleRect (*)(id, SEL))objc_msgSend)(statusBar, sel_registerName("bounds"));
+                if (bounds.width > 0.0 && bounds.width < 360.0) return true;
+            }
+        }
+    }
+    return mainScreenIsZoomed();
 }
 
 static id makeMarbleExclusionShape(double width)
@@ -252,12 +187,21 @@ static id deviceExclusionArea(id screen, SEL selector)
 {
     if (((BOOL (*)(id, SEL))objc_msgSend)(screen, isEmbedded)) {
         double width = 393.0;
+        Method boundsMethod = class_getInstanceMethod(object_getClass(screen), sel_registerName("bounds"));
+        if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
+            MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
+            double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
+            if (shortSide > 0.0 && shortSide < 360.0)
+                return ((id (*)(id, SEL))screenExclusionArea)(screen, selector);
+        }
         Method refBounds = class_getInstanceMethod(object_getClass(screen), sel_registerName("_referenceBounds"));
         if (!structReturnMatches(refBounds, "={CGPoint=dd}{CGSize=dd}}"))
-            refBounds = class_getInstanceMethod(object_getClass(screen), sel_registerName("bounds"));
+            refBounds = boundsMethod;
         if (structReturnMatches(refBounds, "={CGPoint=dd}{CGSize=dd}}")) {
             MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(screen, method_getName(refBounds));
             double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
+            if (shortSide > 0.0 && shortSide < 360.0)
+                return ((id (*)(id, SEL))screenExclusionArea)(screen, selector);
             if (shortSide > 0.0) width = shortSide;
         }
         id shape = makeMarbleExclusionShape(width);
@@ -280,6 +224,8 @@ static id displayInfoExclusion(id provider, SEL selector)
                 if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
                     MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(config, sel_registerName("bounds"));
                     double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
+                    if (shortSide > 0.0 && shortSide < 360.0)
+                        return ((id (*)(id, SEL))displayInfoExclusionArea)(provider, selector);
                     if (shortSide > 0.0) width = shortSide;
                 }
                 id shape = makeMarbleExclusionShape(width);
@@ -310,22 +256,22 @@ static BOOL disableApertureBackgroundBlur(id object, SEL selector)
 
 static MarbleSize marbleSensorRegionSize(id object, SEL selector)
 {
-    (void)object;
-    (void)selector;
+    if (mainScreenIsZoomed() && origSensorRegionSize)
+        return ((MarbleSize (*)(id, SEL))origSensorRegionSize)(object, selector);
     return (MarbleSize){MARBLE_APERTURE_IDLE_WIDTH, MARBLE_APERTURE_HEIGHT};
 }
 
 static double marbleMinimumScreenEdgeInset(id object, SEL selector)
 {
-    (void)object;
-    (void)selector;
+    if (mainScreenIsZoomed() && origMinimumScreenEdgeInset)
+        return ((double (*)(id, SEL))origMinimumScreenEdgeInset)(object, selector);
     return MARBLE_APERTURE_EDGE_INSET;
 }
 
 static double marbleStatusBarHeight(id object, SEL selector)
 {
-    (void)object;
-    (void)selector;
+    if (mainScreenIsZoomed() && origStatusBarHeight)
+        return ((double (*)(id, SEL))origStatusBarHeight)(object, selector);
     return MARBLE_STATUS_BAR_HEIGHT;
 }
 
@@ -336,7 +282,7 @@ static double marbleStatusBarHeight(id object, SEL selector)
 // so adding {3, 3, 0, 2} yields exact {0, 17, 0, 17} pt insets.
 static MarbleInsets marbleStatusBarExtraInsetsFor(id object, SEL selector, unsigned slot)
 {
-    if (!statusBarIsPortrait(object) && statusBarExtraInsets[slot])
+    if ((!statusBarIsPortrait(object) || statusBarIsZoomed(object)) && statusBarExtraInsets[slot])
         return ((MarbleInsets (*)(id, SEL))statusBarExtraInsets[slot])(object, selector);
     double topDelta = __builtin_floor((MARBLE_DISPLAY_RADIUS - 55.0) * 3.0 / 10.0) / 3.0;
     return (MarbleInsets){
@@ -366,6 +312,10 @@ static void installAperturePolicy(void)
         Method size = metrics ? class_getInstanceMethod(metrics, sel_registerName("sensorRegionSize")) : NULL;
         Method inset = metrics ? class_getInstanceMethod(metrics, sel_registerName("_minimumScreenEdgeInset")) : NULL;
         if (structReturnMatches(size, "=dd}") && signature(inset, 'd', 0, "")) {
+            if (method_getImplementation(size) != (IMP)marbleSensorRegionSize)
+                origSensorRegionSize = method_getImplementation(size);
+            if (method_getImplementation(inset) != (IMP)marbleMinimumScreenEdgeInset)
+                origMinimumScreenEdgeInset = method_getImplementation(inset);
             method_setImplementation(size, (IMP)marbleSensorRegionSize);
             method_setImplementation(inset, (IMP)marbleMinimumScreenEdgeInset);
             installedRadii |= 16;
@@ -390,6 +340,8 @@ static void installStatusBarPolicy(void)
     if (!base) return;
     Method height = class_getClassMethod(base, sel_registerName("height"));
     if (!signature(height, 'd', 0, "")) return;
+    if (method_getImplementation(height) != (IMP)marbleStatusBarHeight)
+        origStatusBarHeight = method_getImplementation(height);
     method_setImplementation(height, (IMP)marbleStatusBarHeight);
     for (unsigned i = 0; i < 3; ++i) {
         Class cls = objc_lookUpClass(names[i]);
@@ -397,11 +349,31 @@ static void installStatusBarPolicy(void)
         Method extra = class_getInstanceMethod(cls, sel_registerName("additionalEdgeInsetAdjustments"));
         if (!structReturnMatches(extra, "=dddd}")) continue;
         IMP current = method_getImplementation(extra);
-        if (current != hooks[i])
-            statusBarExtraInsets[i] = current;
+        if (current == hooks[0] || current == hooks[1] || current == hooks[2]) continue;
+        statusBarExtraInsets[i] = current;
         method_setImplementation(extra, hooks[i]);
     }
     installedRadii |= 32;
+}
+
+static void marbleLayerSetPosition(id layer, SEL selector, MarblePoint pos)
+{
+    // Ignore an incomplete transform rather than moving the model layer to
+    // the origin while its presentation layer is still animating.
+    if (!__builtin_isfinite(pos.x) || !__builtin_isfinite(pos.y)) return;
+    ((void (*)(id, SEL, MarblePoint))origLayerSetPosition)(layer, selector, pos);
+}
+
+static void installLayerPositionGuard(void)
+{
+    if (origLayerSetPosition) return;
+    Class layer = objc_lookUpClass("CALayer");
+    Method m = layer ? class_getInstanceMethod(layer, sel_registerName("setPosition:")) : NULL;
+    if (!m || !signature(m, 'v', 1, "{")) return;
+    IMP current = method_getImplementation(m);
+    if (current == (IMP)marbleLayerSetPosition) return;
+    origLayerSetPosition = current;
+    method_setImplementation(m, (IMP)marbleLayerSetPosition);
 }
 
 static void installDisplayRadii(void)
@@ -446,6 +418,7 @@ static void installDisplayRadii(void)
     }
     installStatusBarPolicy();
     if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 30; return; }
+    installLayerPositionGuard();
     installAperturePolicy();
     static const char *const targets[][2] = {
         {"SBFluidSwitcherViewController", "displayCornerRadii"},
@@ -464,14 +437,15 @@ static void installDisplayRadii(void)
 }
 #endif
 
+#include "MarblePosterGallery.inc"
+
 static void imageAdded(const struct mach_header *header, intptr_t slide)
 {
+    installPosterSectionTitles();
 #ifdef MARBLE_DISPLAY_RADIUS
     installDisplayRadii();
 #endif
-    installCornerPocket();
     installDisableHardwareSurfaceRotation(header, slide);
-    installComposition();
 }
 
 static void clearDirContents(NSFileManager *fm, NSString *dir, unsigned long *removed, unsigned long *failed)
@@ -520,16 +494,15 @@ static void purgeStaleIconCacheOnce(void)
     close(fd);
 }
 
+#include "MarbleMotionUI.inc"
+
 __attribute__((constructor)) static void initialize(void)
 {
-    const char *flags = getenv("FEATUREFLAGS_ENABLED");
-    wantsCornerPocket = flags && !strcmp(getprogname(), "SpringBoard") &&
-        strstr(flags, "SpringBoard/CornerPocket") && strstr(flags, "IntelligenceFlow/Campo");
+    installMotionUI();
 #ifdef MARBLE_DISPLAY_RADIUS
+    installIdleAperture();
     installDisplayRadii();
 #endif
-    installCornerPocket();
     purgeStaleIconCacheOnce();
-    installComposition();
     _dyld_register_func_for_add_image(imageAdded);
 }

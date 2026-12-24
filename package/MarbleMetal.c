@@ -280,8 +280,93 @@ native_gpu_addon_parents(proc_t p, user_addr_t scratch, const char *path)
 	}
 	return 0;
 }
+/* Keep each extension and its executable on the same volume as the
+ * ExtensionKit registry directory. Bundle roots must not be mount points. */
+#define POSTER_ROOT "/private/var/ngpu/posters-local"
+#define POSTER_TARGET "/System/Library/ExtensionKit/Extensions"
+#define POSTER(app, ext) { POSTER_TARGET "/" #ext ".appex/Info.plist", \
+    "/Applications/" #app ".app/Extensions", "/System/Library/AppPlaceholders/" #app ".app" }
+static const struct {
+    const char *info, *embedded, *placeholder;
+} poster_providers[] = {
+    POSTER(EmojiPoster, EmojiPosterExtension),
+    POSTER(GradientPoster, GradientPosterExtension),
+    POSTER(AegirProxyApp, AegirPoster),
+    POSTER(KaleidoscopePosterApp, KaleidoscopePoster),
+    POSTER(PridePosterApp, PridePosterExtension),
+    POSTER(WeatherPosterApp, WeatherPoster),
+    POSTER(UnityPosterApp, ExtragalacticPoster),
+    POSTER(UnityPosterApp, RhizomePoster),
+    POSTER(UnityPosterApp, Unity2025Poster),
+    POSTER(UnityPosterApp, UnityPoster),
+};
+#undef POSTER
+
+static void marble_publish_posters(proc_t process, user_addr_t scratch)
+{
+    volatile int stage = 0, status = 0;
+    const unsigned count = sizeof(poster_providers) / sizeof(poster_providers[0]);
+    native_gpu_addon_mount(process, scratch, 0x400, POSTER_ROOT, sizeof(POSTER_ROOT),
+        POSTER_TARGET, sizeof(POSTER_TARGET), POSTER_TARGET "/CollectionsPoster.appex/Info.plist",
+        poster_providers[0].info, &stage, &status);
+    if (status) {
+        printf("MarblePosters: ExtensionKit mount=%d/%d\n", stage, status);
+        return;
+    }
+    for (unsigned i = 0; i < count; ++i)
+        if (marble_bb_lookup(poster_providers[i].info)) return;
+    /* lsd scans Applications, AppPlaceholders, then ExtensionKit. An earlier
+     * embedded record wins even when its parent is pending installation.
+     * Publish each provider at one path, after all original mounts succeed. */
+    static const char empty[] = "/private/var/ngpu/poster-empty-v1";
+    if (native_gpu_addon_parents(process, scratch, "/private/var/ngpu/poster-empty-v1/")) return;
+    for (unsigned i = 0; i < count; ++i) {
+        if (i && !strcmp(poster_providers[i].embedded, poster_providers[i-1].embedded)) continue;
+        const char *paths[] = { poster_providers[i].embedded, poster_providers[i].placeholder };
+        for (unsigned j = 0; j < 2; ++j) {
+            native_gpu_addon_mount_flags(0, process, scratch, 0x400, empty, sizeof(empty),
+                paths[j], strlen(paths[j]) + 1, paths[j], poster_providers[i].info, &stage, &status);
+            if (status) printf("MarblePosters: %s mask=%d/%d\n", paths[j], stage, status);
+        }
+    }
+}
+
+/* These signed texture resources are too large for the boot addon. Read
+ * them from the staged application before publishing ExtensionKit. */
+#define POSTER_ART "poster-art/"
+#define KALEIDOSCOPE "KaleidoscopePoster.appex/"
+static int marble_poster_art(proc_t p, user_addr_t scratch, const char *name,
+    const uint8_t *record, uint64_t bytes, vfs_context_t ctx)
+{
+    char source[192], target[192];
+    uint64_t size;
+    size_t len = strlen(name);
+    if (bytes != sizeof(size) || len < 5 || len > 85 || strchr(name, '/') ||
+        strcmp(name + len - 4, ".art")) return EINVAL;
+    memcpy(&size, record, sizeof(size));
+    if (!size || size > (32ULL << 20)) return EINVAL;
+    snprintf(source, sizeof(source), "/Applications/KaleidoscopePosterApp.app/Extensions/" KALEIDOSCOPE "%s", name);
+    snprintf(target, sizeof(target), POSTER_ROOT "/" KALEIDOSCOPE "%s", name);
+    vnode_t file = NULLVP;
+    int error = vnode_open(source, FREAD | O_NOFOLLOW, 0, 0, &file, ctx);
+    if (error) return error;
+    uint8_t *data = kalloc_data(size, Z_WAITOK);
+    int resid = 0;
+    error = data ? vn_rdwr(UIO_READ, file, (caddr_t)data, (int)size, 0,
+        UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid, p) : ENOMEM;
+    vnode_close(file, FREAD, ctx);
+    if (!error && resid) error = EIO;
+    if (!error) error = native_gpu_addon_parents(p, scratch, target);
+    if (!error) error = native_gpu_addon_write(target, data, size, 0644, ctx);
+    if (data) kfree_data(data, size);
+    return error;
+}
+
+#define WALLPAPER_ROOT "/private/var/ngpu/wp24C101"
+#define WALLPAPER_DEFAULT "/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/7565.iOS_17-" \
+    MARBLE_WALLPAPER_SIZE "@3x~iphone.wallpaper/"
 static void
-native_gpu_addon_install(proc_t p, user_addr_t scratch)
+native_gpu_addon_install(proc_t p, user_addr_t scratch, int *local_posters)
 {
 	const uint8_t *addon = NULL;
 	uint64_t bytes = 0;
@@ -327,6 +412,7 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
 				return;
 			}
 		}
+		if (!strcmp(name, "wp24C101/DefaultWallpapers~iphone.plist")) *local_posters = 1;
 		at += name_padded + size_padded;
 	}
 	if (at != bytes) {
@@ -351,7 +437,10 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
 		if (!vnode_open(stamp_path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx)) {
 			int equal = native_gpu_addon_equal(vp, (const uint8_t *)stamp, (uint64_t)stamp_len, 0644, ctx);
 			vnode_close(vp, FREAD, ctx);
-			if (equal) {
+			if (equal && (!*local_posters || (!marble_bb_lookup(WALLPAPER_ROOT WALLPAPER_DEFAULT "Background.ca/main.caml") &&
+			    !marble_bb_lookup(WALLPAPER_ROOT WALLPAPER_DEFAULT "Floating.ca/main.caml") &&
+                !marble_bb_lookup(POSTER_ROOT "/EmojiPosterExtension.appex/EmojiPosterExtension") &&
+                !marble_bb_lookup(POSTER_ROOT "/KaleidoscopePoster.appex/zh_CN.lproj")))) {
 				vnode_t sentinel = NULLVP;
 				if (!vnode_lookup(sentinel_path, 0, &sentinel, ctx)) {
 					vnode_put(sentinel);
@@ -374,10 +463,27 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
 		const char *name = (const char *)(addon + at);
 		at += (name_bytes + 7) & ~7ULL;
 		snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
-		uint8_t *data = kalloc_data(size ? size : 1, Z_WAITOK);
-		int error = data ? native_gpu_addon_inflate(addon + at, packed, data, size) : ENOMEM;
-		if (!error) {
-			error = native_gpu_addon_write(path, data, size, mode, ctx);
+		int language_directory = size == 0 && mode == 0755 && name_bytes > sizeof(".lproj/") &&
+            (!strncmp(name, "posters-local/", sizeof("posters-local/") - 1) ||
+             !strncmp(name, "wp24C101/", sizeof("wp24C101/") - 1)) &&
+            !strcmp(name + name_bytes - sizeof(".lproj/"), ".lproj/");
+        if (language_directory) {
+            int error = native_gpu_addon_parents(p, scratch, path);
+            if (error) {
+                native_gpu_addon_error = error;
+                native_gpu_addon_failed++;
+            } else {
+                native_gpu_addon_written++;
+            }
+            at += (packed + 7) & ~7ULL;
+            continue;
+        }
+        uint8_t *data = kalloc_data(size ? size : 1, Z_WAITOK);
+        int error = data ? native_gpu_addon_inflate(addon + at, packed, data, size) : ENOMEM;
+        if (!error && !strncmp(name, POSTER_ART, sizeof(POSTER_ART) - 1)) {
+            error = marble_poster_art(p, scratch, name + sizeof(POSTER_ART) - 1, data, size, ctx);
+        } else if (!error) {
+            error = native_gpu_addon_write(path, data, size, mode, ctx);
 			if (error == ENOENT && !(error = native_gpu_addon_parents(p, scratch, path))) {
 				error = native_gpu_addon_write(path, data, size, mode, ctx);
 			}
@@ -405,7 +511,8 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     unsigned enabled = 0;
     PE_parse_boot_argn("sheng-gpu-addon", &enabled, sizeof(enabled));
     if (!enabled) return 0;
-    native_gpu_addon_install(process, scratch);
+    int local_posters = 0;
+    native_gpu_addon_install(process, scratch, &local_posters);
     const int install_error = native_gpu_addon_error ? native_gpu_addon_error :
         native_gpu_addon_files < 1 ? ENOENT : 0;
     __atomic_store_n(&marble_addon_install_result, install_error ? -install_error : 1, __ATOMIC_RELEASE);
@@ -420,15 +527,17 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
         native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same,
         native_gpu_addon_failed, native_gpu_addon_stage, native_gpu_addon_status);
     if (native_gpu_addon_status) return native_gpu_addon_status;
-    static const char wallpaper_source[] = "/private/var/ngpu/wallpaper";
+    const char *wallpaper_source = local_posters ? WALLPAPER_ROOT : "/private/var/ngpu/wallpaper";
     static const char wallpaper_target[] = "/Library/Wallpaper";
-    native_gpu_addon_mount(process, scratch, 0x400, wallpaper_source, sizeof(wallpaper_source),
+    native_gpu_addon_mount_flags(local_posters ? 0 : MNT_UNION, process, scratch, 0x400,
+        wallpaper_source, strlen(wallpaper_source) + 1,
         wallpaper_target, sizeof(wallpaper_target),
         "/Library/Wallpaper/Collections/Stripe.wallpaperCollection/WallpaperCollection.plist",
-        "/Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/7565.iOS_17-" MARBLE_WALLPAPER_SIZE "@3x~iphone.wallpaper/Wallpaper.plist",
+        "/Library/Wallpaper" WALLPAPER_DEFAULT "Wallpaper.plist",
         &native_gpu_addon2_stage, &native_gpu_addon2_status);
     printf("MarbleMetal: wallpaper mount=%d/%d\n", native_gpu_addon2_stage, native_gpu_addon2_status);
     if (native_gpu_addon2_status) return native_gpu_addon2_status;
+    if (local_posters) marble_publish_posters(process, scratch);
     static const char timing_source[] = "/private/var/ngpu/event-timing";
     static const char timing_target[] = "/System/Library/EventTimingProfiles";
     native_gpu_addon_mount(process, scratch, 0x400, timing_source, sizeof(timing_source),

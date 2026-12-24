@@ -1,5 +1,6 @@
 """Compile the shared graphics stack against the saved 24B119 release SDK."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import shlex
 import subprocess
@@ -28,17 +29,65 @@ def relocate(value):
             .replace(str(TREE/'.cache/xnu-work'), str(ROOT/'xnu-work/158a0b91d6d35e17')))
 
 
-def compile_source(record, override=None, extra=(), late_init=False, audio_slots=None):
+def depfile_paths(depfile):
+    text = depfile.read_text().replace('\\\n', ' ')
+    _, sep, rhs = text.partition(':')
+    if not sep:
+        return []
+    paths = []
+    token = []
+    it = iter(rhs)
+    for ch in it:
+        if ch == '\\':
+            nxt = next(it, '')
+            if nxt in (' ', '\t', '#', '\\'):
+                token.append(nxt)
+            else:
+                token.append(ch)
+                if nxt:
+                    token.append(nxt)
+        elif ch in (' ', '\t', '\r', '\n'):
+            if token:
+                paths.append(Path(''.join(token)))
+                token.clear()
+        else:
+            token.append(ch)
+    if token:
+        paths.append(Path(''.join(token)))
+    return paths
+
+
+def needs_compile(source, target, depfile, stamp, signature):
+    if not target.is_file() or not depfile.is_file() or not stamp.is_file():
+        return True
+    if stamp.read_text().strip() != signature:
+        return True
+    target_mtime = target.stat().st_mtime_ns
+    if not source.is_file() or source.stat().st_mtime_ns > target_mtime:
+        return True
+    for dep in depfile_paths(depfile):
+        if not dep.is_file() or dep.stat().st_mtime_ns > target_mtime:
+            return True
+    return False
+
+
+def compile_source(record, override=None, extra=(), late_init=False, audio_slots=None, incremental=False):
     recipe = json.loads(record.read_text())
     original = Path(recipe['source'])
     group = original.parent.name
     source = (DEVICE/'package' if group == 'marble' else SHARED/group)/original.name
     if original.stem == 'NativeAdrenoAccelerator':
         source = OUT/original.name
-        source.write_text((SHARED/'Adreno740'/original.name).read_text().replace(
-            '../AdrenoMetal/OriginalAcceleratorABI.h', 'OriginalAcceleratorABI.h'))
+        text = (SHARED/'Adreno740'/original.name).read_text().replace(
+            '../AdrenoMetal/OriginalAcceleratorABI.h', 'OriginalAcceleratorABI.h')
+        if not source.is_file() or source.read_text() != text:
+            source.write_text(text)
     source = override or source
     obj = OUT/(source.stem + '.o')
+    is_late = late_init or source.stem in ('MarbleBacklight', 'NativeAdrenoAccelerator', 'NativeLegacyDisplay', 'NativeGOPPresenter')
+    final_obj = obj.with_suffix('.late.o') if is_late else obj
+    depfile = OUT/(source.stem + '.d')
+    stamp = OUT/(source.stem + '.flags')
     # Historical compile records defined two targets at once.
     flags = [relocate(arg) for arg in recipe['arguments']
              if arg.partition('=')[0] not in ('-DMARBLE_IOS18', '-DMARBLE_IOS18_GPU')]
@@ -46,19 +95,25 @@ def compile_source(record, override=None, extra=(), late_init=False, audio_slots
     flags[flags.index(relocate(str(original)))] = str(source)
     flags[flags.index('-o') + 1] = str(obj)
     flags.extend(extra)
+    cwd = relocate(recipe['directory'])
+    if audio_slots is None:
+        flags += ['-MMD', '-MF', str(depfile)]
+    signature = hashlib.sha256(json.dumps([flags, cwd, is_late, audio_slots is not None]).encode()).hexdigest()
+    if incremental and audio_slots is None and not needs_compile(source, final_obj, depfile, stamp, signature):
+        return final_obj
     if audio_slots is not None:
         from build_ios27_ioaudio import compile_driver
-        compile_driver(flags, relocate(recipe['directory']), audio_slots, obj)
+        compile_driver(flags, cwd, audio_slots, obj)
     else:
         with obj.with_suffix('.log').open('w') as log:
-            result = subprocess.run(flags, cwd=relocate(recipe['directory']), stdout=log, stderr=log)
+            result = subprocess.run(flags, cwd=cwd, stdout=log, stderr=log)
         if result.returncode:
             raise RuntimeError(obj.with_suffix('.log').read_text()[:1200])
-    if late_init or source.stem in ('MarbleBacklight', 'NativeAdrenoAccelerator', 'NativeLegacyDisplay', 'NativeGOPPresenter'):
-        late = obj.with_suffix('.late.o')
+        stamp.write_text(signature + '\n')
+    if is_late:
         subprocess.run(['/opt/homebrew/opt/llvm/bin/llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
-                        '--globalize-symbol=__GLOBAL__sub_I_' + source.name, obj, late], check=True)
-        return late
+                        '--globalize-symbol=__GLOBAL__sub_I_' + source.name, obj, final_obj], check=True)
+        return final_obj
     return obj
 
 

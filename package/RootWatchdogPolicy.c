@@ -25,7 +25,10 @@ static const char board_bg_jobs[] =
  "com.apple.DumpPanic,com.apple.OTACrashCopier,com.apple.diagnosticspushd,"
  "com.apple.symptomsd-diag,com.apple.hangtelemetryd,"
  "com.apple.nfcd,com.apple.carkitd,"
- "com.apple.nanoprefsyncd.2,com.apple.nanotimekitcompaniond,com.apple.wcd";
+ "com.apple.nanoprefsyncd.2,com.apple.nanotimekitcompaniond,com.apple.wcd,"
+ "com.apple.nearbyd,com.apple.routined,"
+ "com.apple.momentsd,com.apple.icloud.findmydeviced,"
+ "com.apple.spotlightknowledged.updater,com.apple.tipsd";
 volatile int sheng_watchdog_policy_status=-1;
 
 static int append_job(const char **cursor) {

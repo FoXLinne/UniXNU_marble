@@ -150,6 +150,18 @@ ArmSmmu4KStatus ArmSmmu4KObserveOwnedContext(const ArmSmmu4KIo *io,unsigned bank
     if(read_image(io,gr1,(size_t)r->context_offset,bank,&r->readback))return ArmSmmu4KIoError;
     r->readback_valid=1;r->enabled=r->readback.sctlr&1;
     status=ArmSmmu4KValidateContextReadback(&actual,&r->readback);
+    if(status==ArmSmmu4KStateMismatch && actual.ttbr0_switched) {
+        /* When the GPU CP switches TTBR0 asynchronously in-ring (CP_SMMU_TABLE_UPDATE),
+         * CB0 TCR/SCTLR can briefly read in a transitional state for a few microseconds.
+         * Re-read across a bounded spin before reporting a permanent state mismatch. */
+        for(unsigned retry=0;retry<32;++retry) {
+            if(io->barrier(io->cookie) || read_image(io,gr1,(size_t)r->context_offset,bank,&r->readback))
+                return ArmSmmu4KIoError;
+            r->enabled=r->readback.sctlr&1;
+            status=ArmSmmu4KValidateContextReadback(&actual,&r->readback);
+            if(status!=ArmSmmu4KStateMismatch)break;
+        }
+    }
     if(status!=ArmSmmu4KSuccess)return status;
     if(io->read32(io->cookie,(size_t)r->context_offset+0x58,&r->fault_status) || io->barrier(io->cookie))return ArmSmmu4KIoError;
     if(r->fault_status&FSR_FAULT)return ArmSmmu4KFault;

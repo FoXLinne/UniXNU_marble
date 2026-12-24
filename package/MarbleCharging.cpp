@@ -5,11 +5,14 @@ extern "C" {
 bool marble_adsp_prepare(void);
 void marble_adsp_start(void);
 void marble_battery_probe(void);
+void marble_ssc_enable_capture(void) __attribute__((weak_import));
+extern const uint8_t *marble_slpi_firmware __attribute__((weak_import));
 unsigned marble_adsp_report(char *, unsigned);
 extern volatile int32_t native_adsp_stats[16], native_battery_stats[16], native_charger_stats[16], native_qrtr_stats[16];
 extern char native_adsp_text[96], native_qrtr_text[96];
 void native_marble_charging_start(void) {
     if (!marble_adsp_prepare()) return;
+    if (marble_ssc_enable_capture && &marble_slpi_firmware && marble_slpi_firmware) marble_ssc_enable_capture();
     marble_battery_probe();
     marble_adsp_start();
 }

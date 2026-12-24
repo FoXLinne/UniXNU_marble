@@ -225,39 +225,62 @@ def bootloader(wait_for=None):
         time.sleep(remaining(0.5))
 
 
-def apple_bootloader(inputs):
-    """Restart a paired marble once, then hand off from RootStage to Fastboot."""
-    from marble_debug import board_udid, routes, usb_properties
+def apple_bootloader(inputs, connect_timeout=180):
+    """Watch both RootStage USB descriptors through the Apple USB handoff."""
+    from contextlib import closing
+    from marble_debug import board_udid
+    from root_control import RootUsb
+    import usb.backend.libusb1
+    import usb.core
+    import usb.util
+    backend = usb.backend.libusb1.get_backend(find_library=lambda _: '/opt/homebrew/lib/libusb-1.0.dylib')
+    if backend is None:
+        raise SystemExit('缺少 libusb')
     udid = board_udid(inputs)
     serial = format(int(udid.split('-')[1], 16), 'x')
-    if routes(udid, 'usb') != ['usb'] or fastboot_devices():
-        raise SystemExit('请检查目标 marble 的 Apple USB 连接和引导加载器状态')
-    state = usb_properties(udid, 'usb')
-    if state.get('NativeCPUCount') != 8 or state.get('NativeUSBStage') != 12 or not state.get('NativeBootSessionUUID'):
-        raise SystemExit('等待八核 Apple USB 完成初始化')
-    print('Apple USB 正常重启', state['NativeBootSessionUUID'], flush=True)
-    try:
-        subprocess.run(['idevicediagnostics', '-u', udid, 'restart'], timeout=10, check=True)
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-        # USB may disconnect before the reply. Do not replay a power request.
-        pass
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + connect_timeout
+    restarted = root_sent = android_sent = False
+    restart_process = None
+    def lines(*cmd):
+        try:
+            return subprocess.run(cmd, timeout=4, capture_output=True, text=True).stdout.splitlines()
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return []
     while time.monotonic() < deadline:
-        devices = fastboot_devices()
-        if devices == [serial]:
-            return bootloader(serial)
-        if devices == ['marble'] and not routes(udid, 'usb'):
-            from contextlib import closing
-            from root_control import RootUsb
-            with closing(RootUsb(timeout_ms=5000)) as usb:
-                phase = usb.command('getvar:phase')
-                print('RootStage', phase, flush=True)
-                if phase not in ('firmware', 'kernel'):
-                    raise SystemExit('RootStage 状态异常')
-                usb.command('reboot-bootloader')
-            return bootloader(serial)
-        time.sleep(0.5)
-    raise SystemExit('诊断重启后等待 RootStage 或目标 Fastboot 超时')
+        # Fastboot can miss the firmware handoff. Query the USB descriptors
+        # independently and require the RootStage2 handshake before reset.
+        devices = list(usb.core.find(find_all=True, idVendor=0x18d1, backend=backend))
+        loaders = [d for d in devices if d.idProduct in (0xd00d, 0xd00e)]
+        if len(loaders) == 1:
+            device = loaders[0]
+            try:
+                sn = device.serial_number
+                if sn == serial:
+                    usb.util.dispose_resources(device)
+                    return bootloader(serial)
+                if sn == 'marble' and not root_sent:
+                    with closing(RootUsb(device=device, timeout_ms=1800)) as root:
+                        root_sent = True
+                        print('RootStage2 → reboot-bootloader', flush=True)
+                        print(root.command('reboot-bootloader'), flush=True)
+            except (usb.core.USBError, RuntimeError, ValueError) as exc:
+                print(f'USB: {exc}', flush=True)
+            finally:
+                usb.util.dispose_resources(device)
+        if restart_process is not None and restart_process.poll() is not None:
+            restart_process = None
+        if not loaders and not (restarted or root_sent or android_sent):
+            if udid in lines('idevice_id', '-l'):
+                print('Apple USB → RootStage', flush=True)
+                restarted = True
+                deadline = time.monotonic() + 180
+                restart_process = subprocess.Popen(['idevicediagnostics', '-u', udid, 'restart'])
+            elif any(line.split()[:2] == [serial, 'device'] for line in lines('adb', 'devices')):
+                print('Android → adb reboot bootloader', flush=True)
+                android_sent = True
+                subprocess.run(['adb', '-s', serial, 'reboot', 'bootloader'], timeout=12, check=True)
+        time.sleep(0.08 if restarted or root_sent or android_sent or loaders else 1)
+    raise SystemExit('目标设备的 Fastboot 接口连接超时')
 
 
 def boot(slot, wait_for=None):
@@ -380,7 +403,8 @@ def main():
     sub.add_parser('status')
     os27 = sub.add_parser('os27', help='iOS 27 构建、临时启动及真机验收')
     from marble_ios27 import APPLE_SLOTS
-    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', 'board-metal-v128', 'board-metal-24C101', *APPLE_SLOTS))
+    os27.add_argument('--slot', choices=('resident', 'native-metal', 'daily-metal', 'aligned-metal', 'board-metal', 'board-metal-v128', 'board-metal-24C101', 'board-metal-24C101-gpu135', 'board-metal-24C101-gpu135-cache', 'board-metal-24C101-gpu135-images', 'board-metal-24C101-gpu135-sheng', 'board-metal-24C101-gpu135-sheng-pictures', 'board-metal-24C101-gpu135-sheng-pictures-color', 'board-metal-24C101-gpu135-transition', 'board-metal-24C101-gpu135-composite', 'board-metal-24C101-gpu135-composite-corners', 'board-metal-24C101-gpu135-landscape', 'board-metal-24C101-gpu135-wallpaper', 'board-metal-24C101-gpu135-posters', 'board-metal-24C101-gpu135-poster-services', 'board-metal-24C101-gpu135-poster-bundles', 'board-metal-24C101-gpu135-poster-locales', 'board-metal-24C101-gpu135-poster-titles', *APPLE_SLOTS))
+    os27.add_argument('--wait-for', metavar='SERIAL', help='由设备按键进入 Fastboot，匹配序列号后临时启动')
     os27.add_argument('task', nargs='?', default='status',
                        choices=('status', 'build', 'verify', 'boot', 'reboot', 'check'))
     b = sub.add_parser('build')
@@ -438,8 +462,11 @@ def main():
             import marble_ios27 as target
             if getattr(args, "slot", None):
                 target.SLOT = target.OUT / args.slot
+            serial = getattr(args, 'wait_for', None)
+            if serial and args.task != 'boot':
+                raise SystemExit('--wait-for 适用于 os27 boot')
             if args.task in ('boot', 'reboot'):
-                route = bootloader
+                route = (lambda: bootloader(serial)) if serial else bootloader
                 if args.task == 'reboot':
                     route = lambda: apple_bootloader(target.SLOT)
                 started = target.boot(route)

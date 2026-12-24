@@ -14,6 +14,28 @@
 | `./marble os27 --slot board-metal boot` | 七核 RootStage，核对 Data、界面进程、GPU 和面板时钟 |
 | `./marble os27 --slot apple-native boot` | 八核 Apple USB，按当前目标配置画布与 DPU 直出 |
 
+## 24C101 系统壁纸
+
+表情符号预览触发 PosterBoard 安装请求，MobileAsset.SystemApp 目录返回 HTTP 403。系统卷的七个壁纸应用包含十个 PosterKit 扩展。构建时从各应用的 Extensions 目录提取签名扩展，启动时从本机系统卷补齐万花筒纹理，统一挂载到 ExtensionKit，隔离同名嵌入扩展与系统占位包。LaunchServices 使用 v9 标记重建扩展索引。launchd 的 AppExtensions 表按挂载路径记录可执行文件和 Info.plist，供 PosterBoard 启动扩展。
+
+构建脚本从 24C101 系统卷生成四组壁纸，按 393 × 852 点、3 倍比例统一资源路径和清单。运行包使用独立目录 `wp24C101`，默认壁纸 7565 的 Background.ca 和 Floating.ca 各含 main.caml。扩展与壁纸集合的语言目录随资源发布，CoreFoundation 按目录选择 .loctable 中的对应语言。动态模板由 PRUpdater 生成。壁纸扩展按签名标识和可执行路径匹配，读取同一用户的 PosterBoard 主机权限，PosterKit 验证 com.apple.runningboard.posterkit.host。
+
+真机 PosterBoard 生成 11 个锁屏壁纸分区。表情符号 12 项，万花筒 9 项，天气 3 项，天文 6 项，团结 14 项，彩虹 6 项，收藏 3 项，颜色 9 项。十个本地扩展的显示名称均为中文。分区标题匹配五个扩展内部名称时，PRSPosterGallerySection 从对应扩展的 InfoPlist.loctable 读取 CFBundleDisplayName。
+
+## 24C101 图形与显示测试
+
+设备仓与 NativeMetal 采用 `os27` 工作树。使用 `./marble os27 --slot board-metal-24C101-gpu135-poster-titles build` 构建。A725 的系统着色器由 `nm_air_precompile_v135` 生成。显示驱动按 VIG0 读回值启用 UBWC4，核对压缩数据和元数据范围。GPU 读取两条队列的完成进度，按显示缓冲区映射检查重叠写入。SMMU 支持 2 MiB 块和 64 KiB 连续页。
+
+图像提交版按本批引用查找 IOSurface 和托管缓冲区。大批量提交按根资源和内核句柄去重，合并写入权限，保留冲突时的缓存维护。使用 `./marble os27 --slot board-metal-24C101-gpu135-poster-titles boot` 临时启动。RootStage 通过 `reboot-bootloader` 进入 Fastboot，设备处于引导加载器时执行 `fastboot boot`。设备处于 iOS 时使用同一镜像的 `reboot` 子命令，电脑经配对 USB 进入 RootStage。设备进入 Android 时，电脑通过对应序列号的 ADB 请求引导加载器。
+
+图形代码以 UniXNU-sheng 7ef6081、NativeMetal 349bfcf、GopFramebuffer 53f49cd 为基准。A725 的单采样绘制按上游规则选择系统内存或 GMEM，运行时和预编译器使用同一采样模式。着色器优先读取随包发布的 AIR 缓存，应用可读取 backboardd 的 air-v3 目录。DPU 使用 INTF1 VBlank 中断和两阶段锁存，同布局帧更新缓冲区地址。显示入口每帧提交一个合成层。GPU 使用 7 档频率，调频依据包括 GMU 忙碌计数、触控、显示围栏及 TSENS0 第 14、15 通道温度。
+
+多图版沿用板级内核和传感器改动。内核以 IOMFBNumLayers 声明单层扫描输出。24C101 的 backboardd 使用着色器旋转画面。灵动岛底层按场景坐标更新位置，关闭位置调整动画。NativeMetal 采用上游的采样器、纹理 swizzleKey 和 b3a8 平面布局。相册反馈多图滚动流畅，部分缩略图呈绿色或紫色。颜色修正版按 Metal 格式区分原始双平面与 RGB 视图。0、500、505、520、525 通过 NEON 转换并按 IOSurface 更新标记复用，显式分量视图走硬件采样。合成器采用 sheng 的视口、裁剪、模板遮罩、GMEM 结束指令和多颜色附件路径。A725 的短滤镜优化限于单颜色附件且无需载入原内容的渲染。显示端在查询 GPU 写入进度前选定映射，异步唤醒沿用该帧选定的 UBWC 或线性缓冲区。着色器编译沿用工作线程池。
+
+缓存版沿用 v135 预编译库，接入 NativeMetal #107 的管线归档和函数特化复用。backboardd 在共享目录可写后重试磁盘缓存。GPU 抢占寄存器写入被丢弃时清除错误并重试，显示队列强制回收失败时释放转交状态。
+
+主机检查使用 `python3 scripts/tests/check_ios27_power.py` 和 `python3 ios18/sources/GopFramebuffer/Test/check-fence-wait.py`。真机临时启动使用 `./marble os27 --slot board-metal-24C101-gpu135 boot`。验收读取 `NativeUbwcMode`、压缩翻页、解码错误、写入阻塞和超时计数，保存至槽位内的 `display-latest.json`。真机通过内核 UUID、八核、SpringBoard、backboardd 与 1179×2556 缩放直出检查。UBWC 模式 2 生效，启动采样中压缩翻页持续增长，GPU 提交和 UBWC 解码错误为零。启动时出现一次 135 毫秒的写入阻塞，随后唤醒。地图平移缩放、图库快速滚动和图片信息流分别采集前后计数与帧耗时。
+
 ## 24C101 休眠、USB 与功耗
 
 从 v127 蜂窝版构建的功耗修复版使用 `scripts/build_ios27_power.py`。真机通过八核、Apple USB、SpringBoard、backboardd 和蜂窝进程检查。
@@ -24,13 +46,12 @@
 
 ### 24C101 通知中心、搜索与电源管理
 
-系统圆角取自 `profiles/marble-display.toml` 的 `corner_radius_points`。打包时写入设备树 `product/display-corner-radius`，[marble Android 设备配置](https://raw.githubusercontent.com/Evolution-X-Devices/device_xiaomi_marble/cnb/overlay/Frameworks/res/values/dimens.xml) 的上下软件圆角均为 70 px。按面板宽 1080 px 和画布宽 393 pt 换算为 25.47 pt，取 25.5 pt。缩放为 3 倍，画布为 1179×2556。24C101 的应用启动与切换器另从 SBHDisplayCornerMetricsForScreenType 取值。MarblePhoneUI 为内屏 UIScreen、SBDeviceApplicationSceneViewController 与 SBFluidSwitcherViewController 使用同一配置。
+系统圆角取自 `profiles/marble-display.toml` 的 `corner_radius_points`。打包时写入设备树 `product/display-corner-radius`，[marble Android 设备配置](https://raw.githubusercontent.com/Evolution-X-Devices/device_xiaomi_marble/cnb/overlay/Frameworks/res/values/dimens.xml) 的上下软件圆角均为 70 px。按面板宽 1080 px 和画布宽 393 pt 换算为 25.47 pt，取 25.5 pt。缩放为 3 倍，画布为 1179×2556。24C101 的应用启动与切换器另从 SBHDisplayCornerMetricsForScreenType 取值。内屏 UIScreen、SBDeviceApplicationSceneViewController 和 SBFluidSwitcherViewController 共用面板圆角配置。
 
-内屏的灵动岛收起时宽 94.67 pt、高 36.67 pt，距顶边 4 pt。UIKit 和 SpringBoard 按屏幕短边居中预留这块区域。分区状态栏高度为 44.67 pt，竖屏左右各留 17 pt，横屏沿用系统边距。
+内屏的灵动岛收起时宽 94.67 pt、高 36.67 pt，距顶边 4 pt。SpringBoard 在活动窗口下放置常驻黑色圆角底层，使用内屏固定坐标，触控交给系统活动界面。UIKit 和 SpringBoard 按屏幕短边居中预留这块区域。分区状态栏高度为 44.67 pt，竖屏左右各留 17 pt，横屏沿用系统边距。
 
 24C101 展开秒表时曾出现全宽黑色背景，系统记录的活动高度为 84 pt。MarblePhoneUI 通过 `SBSystemApertureSettings.backgroundBlurEnabled` 关闭全宽背景模糊，保留 `_configureVariableBlur` 创建视图和处理动画的流程。
 
-- SpringBoard 启动环境开启 `SpringBoard/CornerPocket` 与 `IntelligenceFlow/Campo`。本版 SBCoverSheetGrabberManager 检查 SBAssistantIslandWorkspace。N104 缺少 Siri AI.app，全局开启工作区会使搜索手势失效。MarblePhoneUI 在通知中心设置锁屏环境期间选择 Campo，并启用对应抓手。桌面走本机 Spotlight。真机确认时钟展开动画与搜索输入同时可用。
 - 真机启动清单移除 photoanalysisd、mediaanalysisd 和 mediaanalysisd.service，保留 assetsd、cloudphotod 和照片文件。图库场景、人脸和媒体语义分析停用。
 - 墙充熄屏时 powerexperienced 多次在工作线程退出时崩溃。24C101 的 _pthread_exit 在 TSD 析构后调用 _os_semaphore_dispose，semaphore_destroy 失败触发断言。MarblePowerThreads 在该进程的线程析构时释放缓存信号量的发送权，由 XNU 的 semaphore_no_senders 回收对象。主机回归入口为 `scripts/tests/check_ios27_power.py`。两次临时启动中，解锁与熄屏期间电源进程保持原 PID，旧版退出崩溃未复现。Mac 连接时 mobile_assertion_agent 持有 com.apple.iTunes 防休眠请求，熄屏样本属于连接主机的运行状态。Apple SMC 写入与充电时长预测仍报错，长时墙充待测。
 

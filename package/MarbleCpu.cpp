@@ -35,6 +35,7 @@ static MarbleCpuDvfsPolicy dvfsPolicy;
 extern "C" {
 volatile uint32_t marble_cpu_screen_budget[8];
 volatile uint64_t marble_cpu_idle_power[24], marble_cpu_l3_power[8];
+extern volatile uint64_t marble_gpu_boost_active;
 }
 extern "C" void native_marble_system_sleep_configure(void);
 
@@ -97,6 +98,17 @@ static void updateActiveDvfs(uint64_t now)
     if (!displayOn || !dvfsEnabled) return;
     if (idlePolicy.allIdle()) {
         if (l3Available) setL3State(l3Minimum, true);
+        return;
+    }
+    if (__atomic_load_n(&marble_gpu_boost_active, __ATOMIC_ACQUIRE) != 0) {
+        const bool wasDown = dvfsPolicy.tier(0) < 2 || dvfsPolicy.tier(1) < 2 || dvfsPolicy.tier(2) < 2 || dvfsPolicy.l3Mid();
+        if (wasDown) {
+            dvfsPolicy.reset(2);
+            for (unsigned d = 0; d < 3; ++d) {
+                if (idlePolicy.active(d)) voteForDomain(d);
+            }
+        }
+        if (l3Available && l3CurrentState != l3Maximum) setL3State(l3Maximum, false);
         return;
     }
     if (dvfsLastSample && now > dvfsLastSample && now - dvfsLastSample < dvfsSampleTicks) {

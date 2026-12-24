@@ -28,6 +28,7 @@ extern "C" bool native_hid_input_requested(void);
 extern "C" void native_buttons_set_sink(void (*)(void *, uint32_t), void *);
 extern "C" { volatile uint32_t marble_buttons_hid_stats[8]; }
 extern "C" volatile uint32_t marble_backlight_stats[8];
+extern "C" void native_marble_cpu_display_power(bool) __attribute__((weak_import));
 static bool marbleDisplayIsBlank() {
     return __atomic_load_n(&marble_backlight_stats[0], __ATOMIC_ACQUIRE) == 3 &&
            !__atomic_load_n(&marble_backlight_stats[7], __ATOMIC_ACQUIRE);
@@ -329,6 +330,7 @@ class NativeHomeInput : public IOHIDDevice {
 
 public:
     void wakeFromTouch() {
+        if (native_marble_cpu_display_power) native_marble_cpu_display_power(true);
         if (auto *root = IOService::getPMRootDomain()) root->requestUserActive(this, "TouchTap");
         messageClients(kMarbleDisplayWakeMessage);
     }
@@ -575,3 +577,6 @@ extern "C" void native_hid_request_tap(unsigned x, unsigned y) {
 extern "C" void native_hid_request_contact(unsigned x, unsigned y, bool active) {
     if (touchInput && x < 1080 && y < 2400) touchInput->contact(x, y, active);
 }
+#if defined(MARBLE_IOS27)
+#include "MarbleSensorHid.inc"
+#endif

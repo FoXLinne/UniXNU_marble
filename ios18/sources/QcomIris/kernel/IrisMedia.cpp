@@ -203,16 +203,18 @@ void outputDone(void *, struct qcom_iris_session *is, const struct qcom_iris_fra
     Slot &slot = m->out[f->index];
     slot.queued = false;
     uint32_t flags = 0;
+    const bool noshowOnly = f->noshow && !f->error;
+    const uint32_t dataSize = noshowOnly ? 0 : f->data_size;
     if (f->error) flags |= BufFlagError;
     if (f->keyframe) flags |= BufFlagKeyframe;
     if (f->last) flags |= BufFlagLast;
-    if (f->data_size) iris_media_stats[11] = iris_media_stats[11] + 1;
+    if (dataSize) iris_media_stats[11] = iris_media_stats[11] + 1;
     if (f->error) iris_media_stats[12] = iris_media_stats[12] + 1;
     if (f->last && m->draining) {
         m->draining = false;
         m->eos = true;
     }
-    noteBuffer(m, TypeCaptureMplane, f->index, slot, f->data_size, flags, f->timestamp);
+    noteBuffer(m, TypeCaptureMplane, f->index, slot, dataSize, flags, f->timestamp);
     if (f->last && m->eos) { m->eos = false; noteEvent(m, EvtEvent, EventEos); }
 }
 void settingsChange(void *, struct qcom_iris_session *is, const struct qcom_iris_stream_info *info) {

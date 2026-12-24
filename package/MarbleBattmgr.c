@@ -273,11 +273,11 @@ void marble_battmgr_snapshot(const MarbleBattmgr *b, MarbleBatterySnapshot *s)
     const int percent = HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : 0;
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
     s->charge_known = HAS(BmCapacity);
-    s->charging = s->external && (status == 1);
-    s->fully_charged = s->external && (status == 4);
-    s->critical = s->present && !s->external && s->percent <= 2;
     s->voltage_mv = HAS(BmVoltage) ? V(BmVoltage) / 1000 : 0;
     s->current_ma = HAS(BmCurrent) ? -V(BmCurrent) / 1000 : 0;
+    s->charging = s->external && (status == 1 || (status == 0 && s->current_ma > 50));
+    s->fully_charged = s->external && (status == 4);
+    s->critical = s->present && !s->external && s->percent <= 2;
     /* -40 to 90 C; the firmware answers a fixed out-of-range value when it has no reading */
     s->temperature_valid = HAS(BmTemperature) && V(BmTemperature) >= -4000 && V(BmTemperature) <= 9000;
     s->temperature = s->temperature_valid ? V(BmTemperature) : 0;
@@ -289,12 +289,18 @@ void marble_battmgr_snapshot(const MarbleBattmgr *b, MarbleBatterySnapshot *s)
     s->time_to_empty_min = HAS(BmTimeToEmpty) && V(BmTimeToEmpty) > 0 && V(BmTimeToEmpty) != 0xffff && V(BmTimeToEmpty) < 100 * 3600 ? V(BmTimeToEmpty) / 60 : -1;
     s->time_to_full_min = HAS(BmTimeToFull) && V(BmTimeToFull) > 0 && V(BmTimeToFull) != 0xffff && V(BmTimeToFull) < 100 * 3600 ? V(BmTimeToFull) / 60 : -1;
     if (s->external) {
-        s->adapter_family = family(HAS(BmUsbType) ? V(BmUsbType) : 0);
+        const int port = (HAS(BmUsbAdapter) && V(BmUsbAdapter) > 0) ? V(BmUsbAdapter)
+                       : HAS(BmUsbType) ? V(BmUsbType) : 0;
+        s->adapter_family = family(port);
         s->adapter_mv = HAS(BmUsbVoltage) ? V(BmUsbVoltage) / 1000 : 0;
         s->adapter_ma = HAS(BmUsbCurrent) ? V(BmUsbCurrent) / 1000 : 0;
         if (s->adapter_mv < 0) s->adapter_mv = 0;
         if (s->adapter_ma < 0) s->adapter_ma = -s->adapter_ma;
         s->adapter_watts = (int)(((int64_t)s->adapter_mv * s->adapter_ma + 500000) / 1000000);
+        if ((s->adapter_family == 0xe0004000u || s->adapter_family == 0xe0004007u) &&
+            (s->adapter_mv >= 6000 || s->adapter_watts >= 10)) {
+            s->adapter_family = 0xe0004004u;
+        }
     } else {
         s->adapter_family = 0;
         s->adapter_mv = s->adapter_ma = s->adapter_watts = 0;

@@ -62,6 +62,19 @@ int qcom_qrtr_add_service(QcomQrtr *q, uint32_t service, uint32_t instance, uint
     return 0;
 }
 
+int qcom_qrtr_add_endpoint(QcomQrtr *q, uint32_t port, QcomQrtrReceive receive, void *context)
+{
+    if (q->local_count == QCOM_QRTR_MAX_LOCAL || port == QCOM_QRTR_PORT_CTRL || !receive) return -1;
+    for (unsigned i = 0; i < q->local_count; ++i) if (q->local[i].port == port) return -1;
+    const unsigned i = q->local_count++;
+    q->local[i].service = 0;
+    q->local[i].instance = 0;
+    q->local[i].port = port;
+    q->local[i].receive = receive;
+    q->local[i].context = context;
+    return 0;
+}
+
 void qcom_qrtr_start(QcomQrtr *q)
 {
     if (!control(q, QCOM_QRTR_HELLO, 0)) q->hello_sent = 1;
@@ -93,7 +106,7 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
 {
     if (length < QCOM_QRTR_HEADER || le32(packet) != 1) {q->rx_bad++; return -1;}
     const uint32_t type = le32(packet + 4), src_node = le32(packet + 8), src_port = le32(packet + 12);
-    const uint32_t confirm = le32(packet + 16), size = le32(packet + 20), dst_port = le32(packet + 28);
+    const uint32_t confirm = le32(packet + 16), size = le32(packet + 20), dst_node = le32(packet + 24), dst_port = le32(packet + 28);
     if (size > length - QCOM_QRTR_HEADER) {q->rx_bad++; return -1;}
     const uint8_t *data = packet + QCOM_QRTR_HEADER;
     q->rx_packets++;
@@ -104,8 +117,14 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         if (i < q->local_count) q->local[i].receive(q->local[i].context, q, dst_port, src_node, src_port, data, size);
         else q->rx_unrouted++;
         if (confirm) {  /* the sender waits for this before it sends more to the port */
-            const uint32_t words[4] = {src_node, src_port, 0, 0};
-            if (!control(q, QCOM_QRTR_RESUME_TX, words)) q->resumes_sent++;
+            /* The peer charges its send window to the receiving endpoint.
+             * Return that endpoint in the payload on the reverse data route. */
+            uint8_t resume[CTRL_BYTES] = {0};
+            put32(resume, QCOM_QRTR_RESUME_TX);
+            put32(resume + 4, dst_node);
+            put32(resume + 8, dst_port);
+            if (!emit(q, QCOM_QRTR_RESUME_TX, dst_port, src_node, src_port, resume, sizeof resume))
+                q->resumes_sent++;
         }
         return 0;
     }
@@ -122,11 +141,18 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
     case QCOM_QRTR_DEL_SERVER:
         if (size >= CTRL_BYTES) remote_server(q, data + 4, type == QCOM_QRTR_NEW_SERVER);
         break;
+    case QCOM_QRTR_NEW_LOOKUP:
+        if (size >= CTRL_BYTES) {
+            const uint32_t svc = le32(data + 4);
+            for (unsigned i = 0; i < q->local_count; ++i)
+                if (q->local[i].service && q->local[i].service == svc) announce(q, i);
+        }
+        break;
     case QCOM_QRTR_BYE:
         q->remote_count = 0;
         q->hello_received = 0;
         break;
-    default:  /* DEL_CLIENT, RESUME_TX (we never ask), PING, lookups (the remote keeps its own name service) */
+    default:  /* DEL_CLIENT, RESUME_TX (we never ask), PING, DEL_LOOKUP */
         break;
     }
     return 0;

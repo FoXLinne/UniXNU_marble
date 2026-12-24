@@ -11,7 +11,8 @@ source = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().pa
 text = source.read_text()
 methods = []
 # The cancellation method ends at its closing brace: it answers differently on macOS inside its own conditional block.
-for start, end, keep in [('    bool gpuWrote(', '    static void fenceFired(', ''),
+for start, end, keep in [('    void cancelFenceWait()', '    void stopFenceWake()', ''),
+                         ('    bool gpuWrote(', '    static void fenceFired(', ''),
                          ('    bool cancelSwapsAfterTimeout()', '\n    }\n#endif', '\n    }')]:
     at = text.index(start)
     methods.append(text[at:text.index(end, at)].replace(' override', '') + keep)
@@ -61,7 +62,36 @@ struct Timer {
     void setTimeoutUS(unsigned us) {delay=us;++polls;}
     void cancelTimeout() {delay=0;}
 };
+struct OSObject {};
+struct IOMemoryDescriptor {};
+struct NativeAdrenoSurfaceFenceInfo {
+    uint32_t detail_state,ring_done[2],recovery_epoch,flags,surf_target[2];
+};
+static uint32_t native_legacy_fence_fast[4],native_legacy_surf_fences[4];
+static NativeAdrenoSurfaceFenceInfo sample{};
+static bool sampleSurface(uint64_t,uint64_t,uint64_t,NativeAdrenoSurfaceFenceInfo *out) {
+    *out=sample;return sample.detail_state==2;
+}
+static auto querySurface=&sampleSurface;
+#define native_adreno_surface_fence (*querySurface)
+static uint32_t watch[2],ringState[4];
+static bool ringKnown;
+static bool native_adreno_both_rings_fences(uint32_t *s0,uint32_t *d0,uint32_t *s1,uint32_t *d1) {
+    *s0=ringState[0];*d0=ringState[1];*s1=ringState[2];*d1=ringState[3];return ringKnown;
+}
+static bool native_adreno_ring_done_lockfree(uint32_t *done,uint32_t *epoch) {
+    done[0]=sample.ring_done[0];done[1]=sample.ring_done[1];*epoch=sample.recovery_epoch;
+    return ringKnown;
+}
+static void native_adreno_arm_display_watch(uint32_t a,uint32_t b,uint32_t,bool) {watch[0]=a;watch[1]=b;}
+static void native_adreno_disarm_display_watch() {watch[0]=watch[1]=0;}
 struct Display {
+    uint32_t fenceSurfTarget[2]{},fenceSurfEpoch=0;
+    uint64_t fenceFirstPa=0,fenceMidPa=0,fenceLastPa=0;
+    bool fenceSurfMode=false,fenceWakeSource=false;
+    const OriginalLegacySwapRequest *observedFenceFor=nullptr;
+    void lookupSurfaceKeys(OSObject *,IOMemoryDescriptor *,uint64_t &first,uint64_t &,uint64_t &) {first=4096;}
+    uint64_t sinceValidated(const OriginalLegacySwapRequest *) {return (clockNow-1000000)/1000;}
     const OriginalLegacySwapRequest *fenceFor=nullptr,*gpuRequest=nullptr,*validated[8]={};
     const OriginalLegacySwapRequest *latchRequest=nullptr;
     uint32_t validatedFences[8]={};
@@ -153,6 +183,24 @@ int main() {
     query(true,0,UINT32_MAX);assert(!d.gpuWrote(&b));
     query(true,1,0);assert(d.gpuWrote(&b));
 
+    // A pending low-priority writer blocks presentation, including during lock contention.
+    OSObject surface;IOMemoryDescriptor memory;
+    d.fenceWakeSource=true;ringKnown=true;
+    sample={2,{40,36},7,0,{40,38}};
+    assert(!d.gpuWrote(&a,&surface,&memory) && watch[0]==0 && watch[1]==38 && d.timer.delay==8000);
+    sample.detail_state=1;sample.ring_done[1]=37;
+    assert(!d.gpuWrote(&a) && d.fenceSurfMode);
+    sample.ring_done[1]=38;sample.recovery_epoch=8;
+    assert(!d.gpuWrote(&a) && d.fenceSurfEpoch==7);
+    sample.recovery_epoch=7;
+    assert(d.gpuWrote(&a) && !watch[1] && !d.fenceFor && native_legacy_fence_fast[0]==2);
+    d.fenceWakeSource=false;
+    query(true,70,69);assert(!d.gpuWrote(&a));
+    ringState[0]=ringState[1]=70;ringState[2]=71;ringState[3]=69;
+    query(false,0,0,1);assert(!d.gpuWrote(&a));
+    ringState[3]=71;query(false,0,0,3);assert(!d.gpuWrote(&a));
+    query(false,0,0,1);assert(d.gpuWrote(&a) && native_legacy_fence_fast[2]==1);
+    ringKnown=false;
     // Legacy providers also defer failed queries. CPU-only builds keep their path.
     queryDetail=nullptr;
     query(false,0,0,1);assert(!d.gpuWrote(&a));

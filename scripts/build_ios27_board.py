@@ -45,7 +45,7 @@ def board_sources():
         elif group.startswith('ios27-') or old.stem in ('MarbleSurfaceClock', 'MarbleSystemOS', 'MarbleUiPolicy'):
             continue
         yield record, source
-    for name in ('MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
+    for name in ('MarbleSsc.c', 'MarbleVideoCc.c', 'MarbleAppsSmmu.c', 'MarbleVideoFirmware.c',
                  'MarbleVideo.cpp', 'MarbleVideoToolbox.cpp'):
         yield None, PKG/name
     yield None, LINUX/'iris_vpu_buffer.c'
@@ -55,11 +55,13 @@ def board_sources():
         yield None, IRIS/'kernel'/(name + '.cpp')
 
 
-def compile_unit(pair, cellular=None):
+def compile_unit(pair, cellular=None, incremental=False):
     record, source = pair
     if not record:
         record = BOOT/('MarbleMetal.command.json' if source.suffix == '.c' else 'MarbleDisplay.command.json')
-    flags = ['-I'+str(folder) for folder in INCLUDES]
+    flags = ['-I'+str(folder) for folder in INCLUDES] + ['-I'+str(OUT)]
+    if source.stem in ('MarbleBacklight', 'MarbleQrtr', 'MarbleAdsp', 'MarbleSsc', 'NativeHomeInput', 'MarbleHid18'):
+        flags += ['-DMARBLE_ALS_BRIDGE=1']
     if cellular:
         qcom, slots, voice_enabled = cellular
         flags += ['-I'+str(folder) for folder in (PKG, PKG/'audio', qcom/'baseband', qcom/'ipa', source.parent)]
@@ -70,18 +72,64 @@ def compile_unit(pair, cellular=None):
         if source.stem == 'coachz_baseband':
             flags += ['-DCBS_CHIP_ID=0x001FE0E1u', '-Oz']
         if source.stem == 'MarbleCodecDevice':
-            return k.compile_source(record, source, flags, late_init=True, audio_slots=slots)
+            return k.compile_source(record, source, flags, late_init=True, audio_slots=slots, incremental=incremental)
     if source.stem == 'MarbleBootWatchdog':
         flags += ['-Dmarble_original_watchdog_start=marble_original_watchdog_initialize']
     if source.is_relative_to(IRIS) or source.stem.startswith('MarbleVideo'):
         flags += ['-Wno-error']
-    return k.compile_source(record, source, flags, source.stem in LATE)
+    return k.compile_source(record, source, flags, source.stem in LATE, incremental=incremental)
 
 
 def archive(name, objects):
     target = OUT/('lib' + name + '.a')
     target.unlink(missing_ok=True)
     subprocess.run(['ar', 'rcs', target, *objects], check=True)
+
+
+def archive_replace(target, objects):
+    if not objects:
+        return
+    if target.is_file():
+        members = set(subprocess.check_output(['ar', 't', target], text=True).splitlines())
+        stale = []
+        for obj in objects:
+            name = Path(obj).name
+            alt = name[:-7] + '.o' if name.endswith('.late.o') else name[:-2] + '.late.o'
+            if alt in members:
+                stale.append(alt)
+        if stale:
+            subprocess.run(['ar', 'd', target, *stale], check=True)
+    subprocess.run(['ar', 'rcs', target, *objects], check=True)
+
+
+def prepare_cellular(out, voice_dir=None, data_only=False):
+    import build_ios27_ioaudio as audio
+    import ios27_audio_abi as abi
+    from marble_xigua import prepare_bridge, qcom_source
+    qcom = qcom_source()
+    voice_enabled = not data_only
+    extra_units = []
+    bridge = prepare_bridge(qcom, out)
+    if voice_enabled:
+        from prepare_marble_voice import header
+        voice = Path(voice_dir or os.environ['MARBLE_VOICE_DIR']).resolve()
+        inc = out/'MarbleVoiceInputs.inc'
+        if not inc.is_file():
+            header(voice/'single.pack', inc, voice)
+        audio.prepare(out)
+        slots = audio.stock(abi.Collection(abi.DEFAULT_KERNELCACHE), abi.derive_class)
+        extra_units.extend((None, PKG/name) for name in ('MarbleModem.cpp', 'MarbleCodecDevice.cpp', 'MarbleIpaFirmware.c'))
+    else:
+        slots = None
+        stubs = out/'marble_voice_stubs.c'
+        text = ('#include <stdbool.h>\n#include <stdint.h>\n'
+                'void marble_voice_demand(uint64_t value) { (void)value; }\n'
+                'void marble_voice_occupied(bool occupied) { (void)occupied; }\n')
+        if not stubs.is_file() or stubs.read_text() != text:
+            stubs.write_text(text)
+        extra_units.extend([(None, PKG/'MarbleModem.cpp'), (None, PKG/'MarbleIpaFirmware.c'), (None, stubs)])
+    extra_units.append((None, bridge))
+    return extra_units, (qcom, slots, voice_enabled), audio, abi
 
 
 def bindings(family):

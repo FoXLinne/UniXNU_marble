@@ -40,6 +40,18 @@ const char *native_marble_cellular_text_fixup(unsigned index)
         "dyld_shared_cache_arm64e.36,2766f9c,0800781e080dd31a087d131b0001621e,0800789e080dd39a087d139b0001629e",
         "dyld_shared_cache_arm64e.36,276542c,ea02621e0803621e,ea02629e0803629e",
         "dyld_shared_cache_arm64e.36,2768160,0900621e,0900629e",
+        /* 24C101 PowerlogCore 64-bit timestamp fixups (dyld_shared_cache_arm64e.34).
+         * Same eight sites as 24B119 so bucketNSDate, bucketTimeStampForDate,
+         * writeProportionateAggregateEntry and writeAggregateEntry stay in
+         * signed 64-bit seconds on 24C101 instead of saturating at INT32_MAX. */
+        "dyld_shared_cache_arm64e.34,714e0fc,1800781ea0562e940803621e0039691e1b00781e,1800789ea0562e940803629e0039691e1b00789e",
+        "dyld_shared_cache_arm64e.34,714e25c,b5021b0b,b5021b8b",
+        "dyld_shared_cache_arm64e.34,714e300,6003621eab172b94ae9c2e94f80300aa208f47f9a002621e,6003629eab172b94ae9c2e94f80300aa208f47f9a002629e",
+        "dyld_shared_cache_arm64e.34,714e3e4,a802621e,a802629e",
+        "dyld_shared_cache_arm64e.34,714e47c,6003621e,6003629e",
+        "dyld_shared_cache_arm64e.34,714ef9c,0800781e080dd31a087d131b0001621e,0800789e080dd39a087d139b0001629e",
+        "dyld_shared_cache_arm64e.34,714d42c,ea02621e0803621e,ea02629e0803629e",
+        "dyld_shared_cache_arm64e.34,7195dbc,0900621e,0900629e",
         /* LCSCaptureApplicationMonitor metadata changes: its own bundle ID is
          * already inserted. The else-branch retains the optional container
          * dictionary's allKeys and hands it to _updateTCCMonitorForBundle-

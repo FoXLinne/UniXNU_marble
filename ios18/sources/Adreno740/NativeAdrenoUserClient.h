@@ -75,6 +75,7 @@ class NativeAdrenoUserClient final {
     NativeAdrenoSubmitBuffer submit_buffers_[NativeAdrenoAbiMaxBuffers]{};   /* submit()'s list: too large for the kernel stack */
     NativeAdrenoAbiSubmit submit_request_{};   /* the submit request as copied in, for the same reason */
     NativeAdrenoAbiSubmitManifest submit_manifest_request_{}; /* Method 19 wire record, off kernel stack */
+    uint64_t blocked_scanout_surface_=0;
     NativeAdrenoSubmitManifest submit_manifest_snapshot_{};   /* Method 19 resolved snapshot, off kernel stack */
     uint64_t window_start_=0,window_bytes_=0,window_peak_=0;
     uint64_t next_handle_=1;
@@ -85,6 +86,7 @@ class NativeAdrenoUserClient final {
     void clear(Entry &);
     void publish(Entry &);
 public:
+    uint64_t blockedScanoutSurface() const {return blocked_scanout_surface_;}
     /* The GPU priorities this process's Metal queues asked for: the next submission's ring (0 high, 1 low). */
     IOReturn setPriority(uint32_t foreground,uint32_t background);
     /* The priority the next submission takes: the foreground value while this process renders visible UI, the background one otherwise

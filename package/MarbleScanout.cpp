@@ -14,8 +14,12 @@
 #include <Protocol/RootStage.h>
 #include "MarbleScanout.h"
 #include "MarbleScanoutWire.h"
+#include "MarbleUbwc.h"
+extern "C" void native_adreno_scanout_released(void);
 
 extern "C" {
+vm_offset_t phystokv(uint64_t pa);
+extern uint64_t gPhysBase, gPhysSize;
 IOReturn native_marble_kernel_panel_control(uint32_t,uint32_t,volatile MARBLE_SCANOUT *);
 volatile uint64_t marble_scanout_state[17];
 volatile uint64_t marble_scanout_idle_stats[4];
@@ -173,7 +177,7 @@ volatile uint32_t *scanoutDsi;
 constexpr uint32_t kTimingEngine = 0x36000 / 4, kActiveInterface = 0x160f4 / 4;
 constexpr uint32_t kDsiControl = 4 / 4, kDsiVideoEngine = 1u << 1;
 uint32_t savedTiming;
-uint32_t scanoutParked;
+uint32_t scanoutParked,scanoutDrained;
 bool hasDeferredFlip;
 uint32_t deferredSlot;
 extern "C" void native_legacy_direct_resumed(void) __attribute__((weak_import));
@@ -188,7 +192,7 @@ constexpr uint32_t kPipeOffsets[8]={0x5000,0x7000,0x9000,0xb000,0x25000,0x27000,
 constexpr uint32_t kVig0 = kPipeOffsets[0];
 constexpr uint32_t kQseed = kVig0 + 0xa00;
 constexpr uint32_t kScalerRegisters[] = {
-    kVig0 + 0x00, kVig0 + 0x0c,
+    kVig0 + 0x00, kVig0 + 0x04, kVig0 + 0x0c,
     kVig0 + 0x100, kVig0 + 0x104, kVig0 + 0x108,
     kVig0 + 0x110, kVig0 + 0x114, kVig0 + 0x118,
     kVig0 + 0x120, kVig0 + 0x124, kVig0 + 0x128,
@@ -264,6 +268,13 @@ bool configure() {
     scanoutDsiMap = dsiMemory ? dsiMemory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     OSSafeReleaseNULL(dsiMemory);
     if (scanoutDsiMap) scanoutDsi = reinterpret_cast<volatile uint32_t *>(scanoutDsiMap->getVirtualAddress());
+    unsigned mode=0;
+    PE_parse_boot_argn("marble-dpu-ubwc", &mode, sizeof(mode));
+    // This path programs VIG0 only. Keep the firmware layout on split-pipe panels.
+    const bool verified = mailbox->pipe_mask == 1 && MarbleUbwc::configure(mode,
+        [](unsigned off) { return scanoutMdp[off/4]; },
+        [](unsigned off,uint32_t v) { scanoutMdp[off/4]=v; },
+        []() { __asm__ volatile("dsb sy" ::: "memory"); });
     marble_ubwc_diag[0] = scanoutMdp[0x58 / 4];
     marble_ubwc_diag[1] = scanoutMdp[0x144 / 4];
     marble_ubwc_diag[2] = scanoutMdp[0x150 / 4];
@@ -271,12 +282,8 @@ bool configure() {
     marble_ubwc_diag[4] = scanoutMdp[(kVig0 + 0x38) / 4];
     marble_ubwc_diag[5] = scanoutMdp[(kVig0 + 0x44) / 4];
     marble_ubwc_diag[6] = scanoutMdp[(kVig0 + 0x48) / 4];
-    {
-        unsigned ubwcArg = 0;
-        PE_parse_boot_argn("marble-dpu-ubwc", &ubwcArg, sizeof(ubwcArg));
-        marble_ubwc_diag[7] = (ubwcArg <= 2u) ? ubwcArg : 0u;
-    }
-    IOLog("MarbleScanout: ubwc dec=%x static=%x ctrl=%x dither=%x vig0(op=%x cdp=%x fetch=%x) mode=%u\n",
+    __atomic_store_n(&marble_ubwc_diag[7],verified ? mode : 0u,__ATOMIC_RELEASE);
+    IOLog("MarbleScanout: ubwc dec=%x static=%x ctrl=%x pred=%x vig0(op=%x static=%x fetch=%x) mode=%u\n",
           marble_ubwc_diag[0], marble_ubwc_diag[1], marble_ubwc_diag[2], marble_ubwc_diag[3],
           marble_ubwc_diag[4], marble_ubwc_diag[5], marble_ubwc_diag[6], marble_ubwc_diag[7]);
     ready=true;failed=false;marble_scanout_state[0]=2;
@@ -317,6 +324,8 @@ IOReturn scanoutFlip(uint32_t slot) {
     return kIOReturnSuccess;
 }
 // Called with scanoutLock held, after the DCS sleep-in completes.
+void applyVblankLocked(bool);
+void restoreVblankLocked();
 void parkScanout() {
     if (!scanoutDsi || savedTiming || (scanoutMdp[kActiveInterface] & 6u) != 2u ||
         (scanoutDsi[kDsiControl] & 3u) != 3u) return;
@@ -329,6 +338,7 @@ void parkScanout() {
         __atomic_store_n(&scanoutParked, 0u, __ATOMIC_RELEASE);
         return;
     }
+    applyVblankLocked(false);
     scanoutMdp[kTimingEngine] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
     // The existing panel modes run at 60/90/120 Hz. Drain the current frame
@@ -337,16 +347,20 @@ void parkScanout() {
     scanoutDsi[kDsiControl] = scanoutDsi[kDsiControl] & ~kDsiVideoEngine;
     __asm__ volatile("dsb sy" ::: "memory");
     savedTiming = timing;
+    __atomic_store_n(&scanoutDrained,1u,__ATOMIC_RELEASE);
+    native_adreno_scanout_released();
     ++marble_scanout_idle_stats[0];
 }
 
 bool resumeScanout() {
     if (!savedTiming) return false;
+    __atomic_store_n(&scanoutDrained,0u,__ATOMIC_RELEASE);
     scanoutDsi[kDsiControl] = scanoutDsi[kDsiControl] | kDsiVideoEngine;
     __asm__ volatile("dsb sy" ::: "memory");
     scanoutMdp[kTimingEngine] = savedTiming;
     __asm__ volatile("dsb sy" ::: "memory");
     savedTiming = 0;
+    restoreVblankLocked();
     return true;
 }
 
@@ -375,6 +389,9 @@ IOReturn flip(uint32_t slot, uint64_t timeoutNs=100000000) {
     } while (ns<timeoutNs);
     return kIOReturnTimeout;
 }
+}
+extern "C" bool native_gop_scanout_drained(void) {
+    return __atomic_load_n(&scanoutDrained,__ATOMIC_ACQUIRE)!=0;
 }
 extern "C" bool native_gop_scanout_is_parked(void) {
     return __atomic_load_n(&scanoutParked, __ATOMIC_ACQUIRE) != 0;
@@ -477,6 +494,78 @@ extern "C" bool native_gop_scanout_snapshot(void *output, uint64_t capacity) {
     IOLockUnlock(scanoutLock);
     return mapping != nullptr;
 }
+// Sample the live linear scanout framebuffer directly above the under-OLED
+// TCS3701 sensor (factory CWB center (745, 51) on 1080x2400) for per-channel
+// RGB leakage subtraction without allocating or stalling the display path.
+extern "C" bool native_marble_sample_als_patch(uint8_t rgbOut[3]) {
+    static uint8_t sLastAlsRgb[3];
+    static bool sLastAlsRgbValid = false;
+    if (!rgbOut) return false;
+    if (!ready || !scanoutMdp || !mailbox || native_gop_scanout_is_parked()) {
+        sLastAlsRgbValid = false;
+        return false;
+    }
+    if (scanoutMdp[(kVig0 + 0x38) / 4] & 1U) { // BWC_EN (UBWC frame)
+        if (sLastAlsRgbValid) {
+            rgbOut[0] = sLastAlsRgb[0];
+            rgbOut[1] = sLastAlsRgb[1];
+            rgbOut[2] = sLastAlsRgb[2];
+            return true;
+        }
+        return false;
+    }
+    const uint32_t iova = scanoutMdp[(kPipeOffsets[0] + 0x14) / 4];
+    const uint32_t stride = scanoutMdp[(kPipeOffsets[0] + 0x24) / 4];
+    if (!iova || stride < 1080u * 4u || stride > 8192u * 4u || (stride & 3u)) return false;
+    uint32_t srcW = mailbox->width, srcH = mailbox->height;
+    if (scaling && marble_scanout_scaler[1]) {
+        srcW = marble_scanout_scaler[1] & 0xffffu;
+        srcH = marble_scanout_scaler[1] >> 16;
+    }
+    if (srcW < 320u || srcW > 4096u || srcH < 320u || srcH > 4096u) return false;
+    const uint32_t cx = (745u * srcW) / 1080u;
+    const uint32_t cy = (51u * srcH) / 2400u;
+    const bool useDpu = gDpuTables && gDpuLock &&
+                        iova >= kDpuWindow &&
+                        uint64_t(iova) < kDpuWindow + uint64_t(kDpuSlots) * kDpuSlotBytes;
+    if (!useDpu) return false;
+    IOLockLock(gDpuLock);
+    uint32_t sumR = 0, sumG = 0, sumB = 0, count = 0;
+    for (int dy = -8; dy <= 8; dy += 4) {
+        const int py = int(cy) + dy;
+        if (py < 0 || uint32_t(py) >= srcH) continue;
+        for (int dx = -8; dx <= 8; dx += 4) {
+            const int px = int(cx) + dx;
+            if (px < 0 || uint32_t(px) >= srcW) continue;
+            const uint64_t addr = uint64_t(iova) + uint64_t(py) * stride + uint64_t(px) * 4u;
+            const uint64_t rel = addr - kDpuWindow;
+            if (rel >= uint64_t(kDpuSlots) * kDpuSlotBytes) continue;
+            const uint32_t slot = uint32_t(rel / kDpuSlotBytes);
+            const uint32_t pageIdx = uint32_t((rel % kDpuSlotBytes) >> 12);
+            const uint64_t pte = gDpuTables[1024 + size_t(slot) * kDpuSlotTables * 512 + pageIdx];
+            if ((pte & 3u) != 3u) continue;
+            const uint64_t pa = (pte & 0x0000fffffffff000ULL) | (addr & 0xfffULL);
+            if (pa < gPhysBase || pa - gPhysBase >= gPhysSize) continue;
+            const vm_offset_t kv = phystokv(pa);
+            if (!kv) continue;
+            const uint32_t pix = *reinterpret_cast<const volatile uint32_t *>(kv);
+            sumB += pix & 0xffu;
+            sumG += (pix >> 8) & 0xffu;
+            sumR += (pix >> 16) & 0xffu;
+            ++count;
+        }
+    }
+    IOLockUnlock(gDpuLock);
+    if (!count) return false;
+    rgbOut[0] = uint8_t(sumR / count);
+    rgbOut[1] = uint8_t(sumG / count);
+    rgbOut[2] = uint8_t(sumB / count);
+    sLastAlsRgb[0] = rgbOut[0];
+    sLastAlsRgb[1] = rgbOut[1];
+    sLastAlsRgb[2] = rgbOut[2];
+    sLastAlsRgbValid = true;
+    return true;
+}
 extern "C" void native_gop_scanout_restore() {
     if (!ready) return;
     IOLockLock(scanoutLock);const IOReturn status=scanoutFlip(0xffffffffU);
@@ -487,15 +576,15 @@ extern "C" void native_gop_scanout_restore() {
 
 extern "C" uint32_t native_ufs_dpu_map (unsigned slot, const uint64_t *pages, unsigned count)
 {
-  if (!gDpuTables || slot >= kDpuSlots || count > kDpuSlotBytes / 4096) return 0;
+  if (!gDpuTables || !pages || !count || slot >= kDpuSlots || count > kDpuSlotBytes / 4096) return 0;
+  for (unsigned i=0; i<count; ++i) if (!pages[i] || (pages[i] & 4095u)) return 0;
+  IOLockLock(gDpuLock);
   uint64_t *l3 = gDpuTables + 1024 + static_cast<size_t> (slot) * kDpuSlotTables * 512;
   const uint64_t attrs = (1ULL << 10) | (1ULL << 6);
   for (unsigned i = 0; i < kDpuSlotTables * 512; ++i) {
-    if (i < count && (pages[i] & 0xfff)) return 0;
     l3[i] = i < count ? (pages[i] | attrs | 3) : 0;
   }
   dpuClean (l3, kDpuSlotTables * 4096);
-  IOLockLock (gDpuLock);
   const bool synced = dpuTlbFlush (gDpuCb);
   IOLockUnlock (gDpuLock);
   return synced ? kDpuWindow + slot * kDpuSlotBytes : 0;
@@ -581,7 +670,7 @@ extern "C" bool native_gop_direct_scale(uint32_t width, uint32_t height)
     constexpr uint32_t kPreload = 0x02040204;
     constexpr uint32_t kBilinearRgb = (1U << 31) | (3U << 16) | (1U << 14) | 1U;
     const uint32_t values[] = {
-        source, destination,
+        source, source, destination,
         0, 0, source, 0, 0, source, 0, 0, source,
         stepX, stepY, stepX, stepY, kPreload, source, source, destination,
         0, 0, 0, 0, kBilinearRgb,
@@ -610,7 +699,7 @@ MarbleUbwcEntry gMarbleUbwc[kMarbleUbwcSlots];
 IOLock *gMarbleUbwcLock;
 
 bool marbleUbwcCovers(uint32_t bytes, uint32_t offset, uint32_t pitch, uint32_t flags) {
-    return bytes <= (64u << 20) && offset >= 4096 && offset < bytes && !(offset & 4095u) &&
+    return bytes <= kDpuSlotBytes && offset >= 4096 && offset < bytes && !(offset & 4095u) &&
            pitch && pitch <= 0xffff && !(pitch & 255u) && flags && flags <= 0xffff && !(flags & 63u) &&
            (pitch / 4u + 15u) / 16u <= flags && offset / flags >= 1u;
 }
@@ -630,15 +719,11 @@ IOLock *ensureMarbleUbwcLock() {
 } // namespace
 
 extern "C" bool native_marble_dpu_ubwc_ready(void) {
-    return __atomic_load_n(&marble_ubwc_diag[0], __ATOMIC_ACQUIRE) == 0x40000000u &&
-           __atomic_load_n(&marble_ubwc_diag[2], __ATOMIC_ACQUIRE) == 2u;
+    return __atomic_load_n(&marble_ubwc_diag[7], __ATOMIC_ACQUIRE) != 0;
 }
 
 extern "C" int native_marble_dpu_ubwc_mode(void) {
-    if (!native_marble_dpu_ubwc_ready()) return 0;
-    unsigned ubwcArg = 0;
-    PE_parse_boot_argn("marble-dpu-ubwc", &ubwcArg, sizeof(ubwcArg));
-    return (ubwcArg >= 1u && ubwcArg <= 2u) ? int(ubwcArg) : 0;
+    return int(__atomic_load_n(&marble_ubwc_diag[7], __ATOMIC_ACQUIRE));
 }
 
 extern "C" bool native_marble_note_ubwc_surface(uint64_t iosPa,
@@ -803,3 +888,82 @@ extern "C" bool native_marble_retain_ubwc_companion(uint64_t iosPa, IOMemoryDesc
     IOLockUnlock(l);
     return found;
 }
+
+// UniXNU-sheng 7ef6081, ShengDisplayStandby.cpp. Marble has one active
+// video interface at MDSS+0x36000, SPI 83 and SDE at MDSS+0x1000.
+extern "C" int armcpu_spi_attach(uint32_t,bool,void (*)(void *),void *,uint32_t *,uint64_t *);
+extern "C" int armcpu_spi_mask(uint32_t,bool);
+namespace {
+constexpr uint32_t kMdssIntid=32+83, kIntf1Vsync=1u<<27;
+constexpr unsigned kMdpEnable=0x1010/4, kMdpStatus=0x1014/4, kMdpClear=0x1018/4;
+struct MarbleVblank {
+    bool installed, wanted, faulted;
+    unsigned active, spurious;
+    uint64_t last, count;
+    void (*callback)(void *);
+    void *context;
+};
+MarbleVblank vb;
+void restoreVblankLocked() { if(vb.wanted) applyVblankLocked(true); }
+void applyVblankLocked(bool enable) {
+    if (!vb.installed) return;
+    if (enable && !__atomic_load_n(&vb.faulted,__ATOMIC_ACQUIRE)) {
+        scanoutMdp[kMdpClear]=kIntf1Vsync;
+        scanoutMdp[kMdpEnable]=scanoutMdp[kMdpEnable]|kIntf1Vsync;
+    } else {
+        scanoutMdp[kMdpEnable]=scanoutMdp[kMdpEnable]&~kIntf1Vsync;
+        scanoutMdp[kMdpClear]=kIntf1Vsync;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+void mdssVblankIrq(void *) {
+    __atomic_add_fetch(&vb.active,1u,__ATOMIC_SEQ_CST);
+    if ((scanoutMdp[0x10/4]&1u) && (scanoutMdp[kMdpStatus]&kIntf1Vsync)) {
+        scanoutMdp[kMdpClear]=kIntf1Vsync;
+        __asm__ volatile("dsb sy" ::: "memory");
+        const uint64_t now=mach_absolute_time();
+        __atomic_store_n(&vb.last,now,__ATOMIC_RELEASE);
+        __atomic_add_fetch(&vb.count,1ull,__ATOMIC_RELAXED);
+        vb.spurious=0;
+        auto cb=__atomic_load_n(&vb.callback,__ATOMIC_SEQ_CST);
+        if (cb) cb(__atomic_load_n(&vb.context,__ATOMIC_ACQUIRE));
+    } else if (++vb.spurious>=64u) {
+        // Leave unrelated MDSS sources untouched. The work-loop timer takes over.
+        __atomic_store_n(&vb.faulted,true,__ATOMIC_RELEASE);
+        armcpu_spi_mask(kMdssIntid,true);
+    }
+    __atomic_sub_fetch(&vb.active,1u,__ATOMIC_SEQ_CST);
+}
+}
+extern "C" int sheng_dpu_vblank_register(void (*cb)(void *),void *ctx) {
+    if (!scanoutLock || !scanoutMdp || !ready) return -1;
+    IOLockLock(scanoutLock);
+    if (cb && !vb.installed && !scanoutParked && (scanoutMdp[kTimingEngine]&1u)) {
+        scanoutMdp[kMdpEnable]=scanoutMdp[kMdpEnable]&~kIntf1Vsync;
+        scanoutMdp[kMdpClear]=kIntf1Vsync;
+        __asm__ volatile("dsb sy" ::: "memory");
+        vb.installed=armcpu_spi_attach(kMdssIntid,false,mdssVblankIrq,nullptr,nullptr,nullptr)==0;
+    }
+    if (!cb) {
+        vb.wanted=false;
+        applyVblankLocked(false);
+        __atomic_store_n(&vb.callback,nullptr,__ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&vb.active,__ATOMIC_SEQ_CST)) IODelay(1);
+    }
+    __atomic_store_n(&vb.context,ctx,__ATOMIC_RELEASE);
+    __atomic_store_n(&vb.callback,cb,__ATOMIC_SEQ_CST);
+    const int rc=vb.installed ? 0 : -1;
+    IOLockUnlock(scanoutLock);
+    return rc;
+}
+extern "C" void sheng_dpu_vblank_arm(bool on) {
+    if (!scanoutLock) return;
+    IOLockLock(scanoutLock);
+    if (vb.wanted!=on) {
+        vb.wanted=on;
+        if (!scanoutParked) applyVblankLocked(on);
+    }
+    IOLockUnlock(scanoutLock);
+}
+extern "C" uint64_t sheng_dpu_vblank_last_abs() {return __atomic_load_n(&vb.last,__ATOMIC_ACQUIRE);}
+extern "C" uint64_t native_marble_vblank_count() {return __atomic_load_n(&vb.count,__ATOMIC_RELAXED);}

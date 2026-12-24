@@ -9,6 +9,9 @@
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern "C" void native_marble_hid_start(void);
+#if defined(MARBLE_IOS27)
+extern "C" void marble_sensor_hid_start(IOService *);
+#endif
 extern "C" void native_marble_touch_start(void);
 extern "C" IOService *native_hid_touch_allocate(void);
 extern "C" IOService *native_hid_input_allocate(void);
@@ -51,6 +54,12 @@ extern "C" void native_marble_hid_start(void)
         "<key>CFBundleIdentifier</key><string>com.apple.iokit.IOHIDFamily</string>"
         "<key>HIDDefaultBehavior</key><string></string>"
         "<key>DeviceUsagePairs</key><array><dict>"
+#if defined(MARBLE_IOS27)
+        "<key>DeviceUsagePage</key><integer>65280</integer><key>DeviceUsage</key><integer>3</integer></dict><dict>"
+        "<key>DeviceUsagePage</key><integer>65280</integer><key>DeviceUsage</key><integer>9</integer></dict><dict>"
+        "<key>DeviceUsagePage</key><integer>65280</integer><key>DeviceUsage</key><integer>8</integer></dict><dict>"
+        "<key>DeviceUsagePage</key><integer>32</integer><key>DeviceUsage</key><integer>65</integer></dict><dict>"
+#endif
         "<key>DeviceUsagePage</key><integer>13</integer>"
         "<key>DeviceUsage</key><integer>4</integer></dict><dict>"
         "<key>DeviceUsagePage</key><integer>1</integer>"
@@ -70,6 +79,9 @@ extern "C" void native_marble_hid_start(void)
     IOService *buttons = native_hid_input_allocate();
     if (!buttons || !buttons->init() || !buttons->attach(resource) || !buttons->start(resource))
         panic("MarbleHID: buttons start");
+#if defined(MARBLE_IOS27)
+    marble_sensor_hid_start(resource);
+#endif
     resource->release();
     marble_hid_stage = 2;
     native_marble_touch_start();

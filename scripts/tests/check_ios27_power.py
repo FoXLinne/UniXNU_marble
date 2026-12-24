@@ -1,4 +1,6 @@
 """Check the assembled 24C101 power runtime against the cellular base."""
+import hashlib
+import json
 import plistlib
 import struct
 from pathlib import Path
@@ -7,7 +9,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from build_ios27_power import base, output, validate, DEVICE
+from build_ios27_power import base, output, validate, DEVICE, runtime, work
+from marble_native_metal import NM_REPO
 from prepare_phone_resources import unpack_addon
 
 from build_ios18_arm64e import read_adt
@@ -22,27 +25,78 @@ assert old['data_uuid'] == new['data_uuid']
 before, after = [unpack_addon(d / 'runtime.gpuaddon') for d in (base, output)]
 cache, updated = [plistlib.loads(d['xpc/launchd.plist'][1]) for d in (before, after)]
 jobs = cache['LaunchDaemons']
-for label in ('mediaanalysisd', 'mediaanalysisd.service', 'photoanalysisd'):
+for label in ('mediaanalysisd', 'mediaanalysisd.service', 'photoanalysisd',
+              'bluetoothd', 'bluetoothuserd', 'bluetoothaudiod', 'sensorkitd'):
     del jobs[f'/System/Library/LaunchDaemons/com.apple.{label}.plist']
-env = jobs['/System/Library/LaunchDaemons/com.apple.SpringBoard.plist']['EnvironmentVariables']
-env['FEATUREFLAGS_ENABLED'] = 'SpringBoard/CornerPocket:IntelligenceFlow/Campo'
+providers = set(updated['AppExtensions']) - set(cache['AppExtensions'])
+assert len(providers) == 10
+for path in providers:
+    entry = updated['AppExtensions'].pop(path)
+    info = entry['_infoPlist']
+    assert path.startswith('/System/Library/ExtensionKit/Extensions/')
+    assert entry['_executablePath'] == path + '/' + info['CFBundleExecutable']
+    folder = 'posters-local/' + Path(path).name + '/'
+    assert after[folder + 'zh_CN.lproj/'] == (0o755, b'')
+    assert plistlib.loads(after[folder + 'InfoPlist.loctable'][1])['zh_CN']['CFBundleDisplayName']
+    assert after[folder + info['CFBundleExecutable']][0] == 0o755
+    assert entry['_executablePath'] in (work / 'MarblePosterProviders.inc').read_text()
+    assert info['EXAppExtensionAttributes']['EXExtensionPointIdentifier'] == 'com.apple.posterkit.provider'
 assert cache == updated
 labels = {j['Label'] for j in jobs.values()}
 assert {'com.apple.powerexperienced', 'com.apple.assetsd', 'com.apple.cloudphotod', 'org.unixnu.marble.cellular'} <= labels
 assert not any('MarbleMediaCPU' in name for name in after)
 tc = (output / 'stage/EFI/UniXNU/Payloads/kernel.macho.trustcache').read_bytes()
+bundle = 'addons/NativeAdrenoMetal.bundle/'
+assert 'marble-dpu-ubwc=2' in new['boot_argument_overrides']
+assert (output/'kernel.macho').read_bytes() == (work/'kernel.release.macho').read_bytes()
+seed = after[bundle+'air-cache.nmpack'][1]
+seed_info = json.loads((runtime/'air-cache-system.json').read_text())
+assert hashlib.sha256(seed).hexdigest() == seed_info['sha256']
+assert seed_info['build'] == '24C101' and seed_info['native_msaa'] is False
+assert seed_info['libraries']['System/Library/Frameworks/Metal.framework/MTLBVHBuilder.metallib']['cache_stores']
+assert json.loads(after[bundle+'gpu-build.json'][1])['native_metal_commit'].endswith('-v135-simd32')
+magic, count, reserved = struct.unpack_from('<8sII', seed)
+assert magic == b'NMAIRPK1' and count and not reserved
+end, previous = 16 + count * 48, b''
+for i in range(count):
+    key, offset, size = struct.unpack_from('<32sQQ', seed, 16 + i * 48)
+    assert previous < key and offset == end and 128 <= size <= len(seed) - offset
+    assert seed[offset:offset+4] == b'NMAC' and seed[offset+64:offset+96] == key
+    previous, end = key, offset + size
+assert end == len(seed)
+print(f'PASS: kernel, UBWC mode, NativeMetal v135 and {count} indexed shaders')
 with tempfile.TemporaryDirectory() as tmp:
-    for name in ('MarblePhoneUI.dylib', 'MarblePowerThreads.dylib', 'launchd.plist'):
+    pm = NM_REPO/'cpp/pm4-a740'
+    dcvs = Path(tmp)/'dcvs'
+    subprocess.run(['xcrun','clang++','-std=c++20','-O1','-Wall','-Wextra','-Werror',
+                    DEVICE/'package/tests/marble_gpu_dcvs.cpp','-o',dcvs], check=True)
+    subprocess.run([dcvs], check=True)
+    ubwc = Path(tmp)/'ubwc'
+    subprocess.run(['xcrun','clang++','-std=c++20','-O1','-fsanitize=address,undefined',
+                    '-I'+str(NM_REPO/'schema/include'),'-I'+str(pm/'include'),
+                    '-I'+str(pm/'third_party/mesa-registers/generated'),
+                    pm/'src/ubwc_a740.cpp', DEVICE/'package/tests/marble_ubwc.cpp','-o',ubwc], check=True)
+    subprocess.run([ubwc], check=True)
+    for name in ('NativeAdrenoMetal', 'MarblePhoneUI.dylib', 'MarblePowerThreads.dylib', 'launchd.plist'):
         path = Path(tmp) / name
         args = []
-        if name == 'launchd.plist':
+        if name == 'NativeAdrenoMetal':
+            path = Path(tmp)/'NativeAdrenoMetal.bundle'
+            for key, (mode, data) in after.items():
+                if key.startswith(bundle):
+                    dst = path/key[len(bundle):]
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(data)
+                    dst.chmod(mode & 0o777)
+        elif name == 'launchd.plist':
             key = 'xpc/' + name
             sig = path.with_suffix('.plist.sig')
             sig.write_bytes(after[key+'.sig'][1])
             args = ['--detached', str(sig)]
         else:
             key = 'addons/NativeAdrenoMetal.bundle/' + name
-        path.write_bytes(after[key][1])
+        if name != 'NativeAdrenoMetal':
+            path.write_bytes(after[key][1])
         subprocess.run(['codesign','--verify','--strict',*args,path],check=True)
         desc = subprocess.run(['codesign','-dvvv',*args,path],capture_output=True,text=True,check=True)
         cdhash = next(line[7:] for line in desc.stderr.splitlines() if line.startswith('CDHash='))
@@ -51,9 +105,9 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['xcrun','clang','-Os','-Wall','-Werror','-I'+str(DEVICE/'package/ios27-runtime'),
                     Path(__file__).with_name('marble_power_threads.c'),'-o',exe],check=True)
     subprocess.run([exe],check=True)
-    for source in ('marble_corner_pocket', 'marble_display_radius'):
+    for source in ('marble_display_radius',):
         ui = Path(tmp) / source
-        subprocess.run(['xcrun','clang','-Wall','-Werror','-framework','Foundation','-I'+str(DEVICE/'package'),
+        subprocess.run(['xcrun','clang','-Wall','-Werror','-framework','Foundation','-framework','IOKit','-I'+str(DEVICE/'package'),
                         Path(__file__).with_name(source+'.m'),'-o',ui],check=True)
         subprocess.run([ui],check=True)
-print('PASS: launch jobs, UI flags, signatures, trust cache, Data identity')
+print('PASS: launch jobs, signatures, trust cache, Data identity')

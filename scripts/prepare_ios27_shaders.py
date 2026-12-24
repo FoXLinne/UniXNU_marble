@@ -1,4 +1,4 @@
-"""Precompile the installed 24B119 system Metal libraries for marble's A725."""
+"""Precompile the installed system Metal libraries for marble's A725."""
 import concurrent.futures
 import json
 import os
@@ -13,17 +13,16 @@ from marble_native_metal import NM_REPO, OUT_ROOT
 TOOLS = NM_REPO/'cpp/air-to-nir/tools'
 
 
-def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS'), full=False):
-    compiler = OUT_ROOT/'nm_air_precompile_v125'
+def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS'), full=False,
+            *, compiler=OUT_ROOT/'nm_air_precompile_v125', build='24B119', library_index=None, single_sample=False):
     name = 'air-cache-system' if full else 'air-cache'
     output = root/(name + '.nmpack')
     report = root/(name + '.json')
-    # The installed precompiler predates native A725 multisampling. Select
-    # the same AIR semantics as the phone, including sample-mask reads.
-    compiler_env = dict(os.environ, NATIVE_METAL_SINGLE_SAMPLE='0')
+    # Runtime and bundled shader variants must use the same sample lowering.
+    compiler_env = dict(os.environ, NATIVE_METAL_SINGLE_SAMPLE='1' if single_sample else '0')
     if output.exists() and report.exists():
         prior = json.loads(report.read_text())
-        if (prior.get('native_msaa') and prior['build'] == '24B119' and
+        if (prior.get('native_msaa') == (not single_sample) and prior['build'] == build and
                 prior['sha256'] == digest(output) and prior['compiler'] == digest(compiler)):
             return output
     # Historical GOP packages keep their smaller UI cache.
@@ -32,9 +31,15 @@ def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS
                'PrivateFrameworks/WeatherUI.framework', 'PrivateFrameworks/SiriUICore.framework',
                'CoreImage')
     roots = [system] if full else [system/'System/Library'/folder for folder in folders]
-    libraries = sorted(path for folder in roots for path in folder.rglob('*.metallib') if path.is_file())
+    if library_index and library_index.is_file():
+        index = json.loads(library_index.read_text())
+        if index['build'] != build:
+            raise ValueError('Metal library index targets a different system')
+        libraries = [system/name for name in index['libraries']]
+    else:
+        libraries = sorted(path for folder in roots for path in folder.rglob('*.metallib') if path.is_file())
     if system/'System/Library/Frameworks/QuartzCore.framework/default.metallib' not in libraries:
-        raise ValueError('Mount the 24B119 OS image before generating the shader cache')
+        raise ValueError(f'Mount the {build} OS image before generating the shader cache')
     with tempfile.TemporaryDirectory(dir=root) as staging:
         def compile_one(path):
             try:
@@ -52,7 +57,7 @@ def prepare(root=DEFAULT_OUTPUT/'os27', system=Path('/Volumes/RaveB24B119.N104OS
         if not quartz.get('cache_stores'):
             raise ValueError('QuartzCore produced no cached shaders')
         subprocess.run([sys.executable, TOOLS/'pack_air_cache.py', '--stage-dir', staging, '--out', output], check=True)
-    save(report, dict(build='24B119', native_msaa=True, compiler=digest(compiler),
+    save(report, dict(build=build, native_msaa=not single_sample, compiler=digest(compiler),
                       sha256=digest(output), libraries=results))
     return output
 

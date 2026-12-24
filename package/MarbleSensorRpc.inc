@@ -1,123 +1,182 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// FastRPC sensor PD. One outstanding call, one private 64 KiB DMA arena.
-// Stream 0x541 selects session 1. Translation tables never map kernel RAM
-// outside the arena into that stream.
-namespace rpc {
-constexpr unsigned bytes=65536;
-constexpr uint64_t iova=0x180000000ULL;
-Window smmu;
-marble_apps_smmu_domain domain;
-uint32_t readReg(void *,uint32_t at){return rd(smmu,at);}
-void writeReg(void *,uint32_t at,uint32_t v){wr(smmu,at,v);}
-IOBufferMemoryDescriptor *memory;
-uint8_t *buf;
-unsigned cb;
-int prepare(){
-    if(!mapWindow(smmu,MARBLE_APPS_SMMU_BASE,MARBLE_APPS_SMMU_SIZE))return -1;
-    marble_apps_smmu_io io={nullptr,readReg,writeReg};
-    uint16_t sid=0x541;
-    int rc=marble_apps_smmu_pick(&io,&sid,nullptr,1,&domain);
-    if(rc)return rc;
-    constexpr unsigned allocation=bytes+3*4096;
-    memory=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,(IOOptionBits)kIODirectionInOut |
-        (IOOptionBits)kIOMemoryPhysicallyContiguous,allocation,0xfffffff000ULL);
-    if(!memory||memory->prepare()!=kIOReturnSuccess)return -12;
-    uint64_t pa=memory->getPhysicalSegment(0,nullptr,kIOMemoryMapperNone);
-    if(!pa||(pa&4095))return -13;
-    auto *table=static_cast<uint64_t *>(memory->getBytesNoCopy());
-    bzero(table,allocation);
-    table[2]=(pa+4096)|3;
-    table[512]=(pa+8192)|3;
-    for(unsigned i=0;i<bytes/4096;i++)table[1024+i]=(pa+12288+i*4096)|0x743;
-    cleanToPoc(table,allocation);
-    cb=(domain.pages+domain.bank)*4096;
-    wr(smmu,0x1800+4*domain.bank,1);
-    wr(smmu,0x1000+4*domain.bank,0x1f300);
-    wr(smmu,cb+0x10,2u|(7u<<15));
-    wr(smmu,cb+0x30,28u|(1u<<8)|(1u<<10)|(3u<<12)|(1u<<23));
-    wr(smmu,cb+0x20,uint32_t(pa));
-    wr(smmu,cb+0x24,uint32_t(pa>>32)|(domain.asid<<16));
-    wr(smmu,cb+0x28,0);wr(smmu,cb+0x2c,0);
-    wr(smmu,cb+0x38,0xff);wr(smmu,cb+0x3c,0);
-    wr(smmu,cb+0x610,domain.asid);wr(smmu,cb+0x7f0,0);
-    for(unsigned n=0;rd(smmu,cb+0x7f4)&1;n++){if(n>10000)return -14;IODelay(1);}
-    wr(smmu,cb,0x1027);
-    rc=marble_apps_smmu_route(&io,&domain);
-    if(!rc)buf=reinterpret_cast<uint8_t *>(table)+12288;
-    return rc;
-}
-QcomGlinkChannel *ch;
-uint8_t rx[8*256];
-struct Call {uint32_t client,tid;uint64_t context;uint32_t handle,sc;uint64_t address,size;};
-struct Arg {uint64_t address,length;};
-struct Region {uint32_t count,index;};
-uint32_t sequence,phase,listener;
-bool busy,ready;
-Call request;
-constexpr unsigned offsets[]={1024,2048,32768,33792};
-uint8_t *arg(unsigned i){return buf+offsets[i];}
-void call(uint32_t handle,unsigned method,unsigned inputs,unsigned outputs,unsigned a=0,unsigned b=0,unsigned c=0,unsigned d=0){
-    unsigned sizes[]={a,b,c,d};
-    unsigned n=inputs+outputs;
-    bzero(buf,1024);
-    auto *args=reinterpret_cast<Arg *>(buf);
-    auto *regions=reinterpret_cast<Region *>(args+n);
-    auto *pages=reinterpret_cast<Arg *>(regions+n);
-    for(unsigned i=0;i<n;i++){
-        regions[i]={sizes[i]?1u:0u,i};
-        if(!sizes[i])continue;
-        args[i]={iova+offsets[i],sizes[i]};
-        pages[i]={iova+(offsets[i]&~4095u),((offsets[i]&4095)+sizes[i]+4095)&~4095u};
-        if(i>=inputs)bzero(arg(i),sizes[i]);
+// The capture thread alone owns DMA and request state. GLINK callbacks only
+// post messages. Terminal errors keep the DMA arena wired until RAM reset.
+namespace SensorSession {
+using namespace MarbleSensorRpc;
+#include "MarbleSensorDma.inc"
+#include "MarbleVendorData.inc"
+static XiguaFastrpcQueue inbox;
+static MarbleAdspChannel *channel;
+static unsigned online, disconnected;
+static const MarbleAdspClient callbacks = {
+    [](void *,int up) {
+        if (!up && __atomic_load_n(&online,__ATOMIC_ACQUIRE)) __atomic_store_n(&disconnected,1u,__ATOMIC_RELEASE);
+        native_slpi_stats[2]=up?2:1;
+        __atomic_store_n(&online,unsigned(up!=0),__ATOMIC_RELEASE);
+    },
+    [](void *,const uint8_t *data,uint32_t len) {xigua_fastrpc_push(inbox,data,len);}
+};
+struct Slot { Layout layout; Step pending; };
+struct State {
+    Slot slots[2];
+    uint8_t stage[ListenerSize];
+    MarbleSensorListener::Service service;
+    bool registered;
+    Step phase;
+    unsigned seq,wait,trial,retryMask,capWritten,capNonzero,capCode;
+    bool legacy,failed;
+    uint32_t result,handle;
+    void fail(uint32_t rc) {failed=true; result=rc;}
+    bool copy(unsigned i,bool write) {
+        if (!srRpcMemoryReady()) return false;
+        if (i>=2) return false;
+        unsigned bytes=slots[i].layout.mapped_bytes;
+        if (!bytes || bytes%Page || bytes>(i?ListenerSize:Page)) return false;
+        auto *p=srMapping+i*Page;
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (write) memcpy(p,stage,bytes);
+        // Invalidate only a private, page-aligned buffer after a final reply.
+        // Before sending, clean it to PoC and remove all cached CPU lines.
+        for (unsigned j=0;j<bytes;j+=64) {
+            if (write) __asm__ volatile("dc civac, %0" :: "r"(p+j) : "memory");
+            else __asm__ volatile("dc ivac, %0" :: "r"(p+j) : "memory");
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (!write) memcpy(stage,p,bytes);
+        return true;
     }
-    cleanToPoc(buf,bytes);
-    request={phase==1?0u:42u,42,(uint64_t(++sequence)<<16)|0x102,handle,
-             method<<24|inputs<<16|outputs<<8,n?iova:0,n?bytes:0};
-    ready=true;
-    stats[41]=phase;
+    void send(Step op) {
+        if (failed) return;
+        phase=op; wait=0;
+        unsigned i=op==Init || op==Next;
+        auto &slot=slots[i];
+        uint8_t msg[40]={};
+        if (slot.pending || !prepare(op,unsigned(srSession),++seq,!legacy,handle,stage,slot.layout,msg,trial,op==Next?&service.response:nullptr) ||
+            !copy(i,true)) {fail(-EIO);return;}
+        slot.pending=op;
+        if (marble_slpi_send(channel,msg,sizeof(msg))) fail(-ENOBUFS);
+    }
+    void receive(const VoiceRpcMessage &m) {
+        for (unsigned i=0;i<2;i++) {
+            auto &slot=slots[i];
+            if (!slot.pending) continue;
+            Result r={};
+            Reply kind=reply(m.data,m.bytes,slot.layout.context,r);
+            if (kind==Reply::Foreign) continue;
+            if (kind==Reply::Malformed) {fail(-EINVAL);return;}
+            if (kind!=Reply::Final) return;
+            const Step op=slot.pending;
+            slot.pending=Waiting;
+            if (op==Capabilities) {
+                if (!copy(i,false) || !metadata_intact(stage,i?ListenerSize:Page,slot.layout) ||
+                    get32(stage+slot.layout.offset[0])!=CapabilityCount) {fail(-EIO);return;}
+                for (unsigned k=0;k<CapabilityCount;k++) {
+                    const uint32_t v=get32(stage+slot.layout.offset[1]+4*k);
+                    if (v!=CapabilityMarker) {++capWritten;if (v) ++capNonzero;}
+                }
+                capCode=!r.status?1:uint32_t(r.status)==0x8000040eu?2:uint32_t(r.status)==0x80000600u?3:4;
+                if (capCode==4) {fail(uint32_t(r.status));return;}
+                send(Attach);return;
+            }
+            if (op==Attach && (!copy(i,false) || !metadata_intact(stage,i?ListenerSize:Page,slot.layout) ||
+                get32(stage+slot.layout.offset[0])!=Client)) {fail(-EIO);return;}
+            if (r.status) {
+                if (op==Attach && (uint32_t(r.status)==0x80000600u || uint32_t(r.status)==0x8000040eu) && trial<1) {
+                    // Each retired trial can only be ERPC (0) or EBADPARM (1).
+                    // Report this history separately from the in-flight result.
+                    if (uint32_t(r.status)==0x8000040eu) retryMask|=1u<<trial;
+                    ++trial;
+                    send(Attach);
+                    return;
+                }
+                if (op==Init && !legacy && (uint32_t(r.status)==0x8000043eu || uint32_t(r.status)==0x80000600u)) {
+                    legacy=true;send(Init);return;
+                }
+                phase=op;fail(uint32_t(r.status));return;
+            }
+            if (op==Attach) send(Init);
+            else if (op==Init) {send(Next);send(Open);}
+            else if (op==Register) {registered=true;phase=Listening;}
+            else if (op==Open || op==Next) {
+                if (!copy(i,false) || !metadata_intact(stage,i?ListenerSize:Page,slot.layout)) {fail(-EIO);return;}
+                auto *out=stage+slot.layout.offset[2];
+                if (op==Open) {
+                    handle=get32(out);
+                    if (get32(out+4) || !handle) {fail(get32(out+4)?get32(out+4):uint32_t(-ENOENT));return;}
+                    send(Register);
+                } else {
+                    if (!service.dispatch(out,stage+slot.layout.offset[3],slot.layout.length[3])) {
+                        fail(-EOVERFLOW);return;
+                    }
+                    send(Next);
+                    if (!failed && registered) phase=Listening;
+                }
+            }
+            return;
+        }
+    }
+    void tick() {
+        if (failed || phase==Request) return;
+        if (__atomic_load_n(&disconnected,__ATOMIC_ACQUIRE) || __atomic_load_n(&inbox.overflow,__ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&dmaStats[6],__ATOMIC_ACQUIRE)) {fail(-EIO);return;}
+        if (phase==Waiting) {
+            phase=Preparing;
+            if (!service.archive.open(vendorBytes,sizeof vendorBytes)) {fail(-EINVAL);return;}
+            const int rc=srRpcPrepare();
+            if (rc) {fail(rc);return;}
+            send(Capabilities);return;
+        }
+        VoiceRpcMessage m={};
+        while (!failed && phase!=Request && xigua_fastrpc_pop(inbox,m)) receive(m);
+        if (!failed && phase!=Listening && phase!=Request && ++wait>125) fail(-ETIMEDOUT);
+    }
+};
+static State *state;
 }
-void state(void *,QcomGlinkChannel *,int up){stats[40]=up;}
-void receive(void *,QcomGlinkChannel *,const uint8_t *p,uint32_t n){
-    if(n<12||!busy||memcmp(p,&request.context,8))return;
-    busy=false;
-    int result;memcpy(&result,p+8,4);
-    stats[42]=result;stats[43]++;
-    cleanToPoc(buf,bytes);
-    if(result){phase=99;return;}
-    const char name[]="adsp_default_listener";
-    auto *words=reinterpret_cast<uint32_t *>(arg(0));
-    switch(phase){
-    case 1:
-        phase=2;words[0]=sizeof(name);words[1]=256;memcpy(arg(1),name,sizeof(name));
-        call(0,0,2,2,8,sizeof(name),8,256);break;
-    case 2:
-        memcpy(&listener,arg(2),4);stats[44]=listener;
-        if(!listener){phase=99;return;}
-        phase=3;call(listener,0,0,0);break;
-    case 3:phase=4;call(3,3,0,0);break;
-    case 4:
-        phase=5;words[0]=0;words[1]=0xffffffff;words[2]=0;words[3]=2048;
-        call(3,4,2,2,16,0,16,2048);break;
-    case 5:
-        memcpy(stats+48,arg(2),16);
-        memcpy(stats+52,arg(3),128);
-        phase=6;break;
+extern "C" void marble_slpi_rpc_step(unsigned int *status) {
+    using namespace SensorSession;
+    const uint32_t pd=marble_slpi_pd_status();
+    if (native_slpi_stats[0]==13) native_slpi_stats[15]=int32_t(pd);
+    if (!state) {
+        if ((pd&255)!=4 || native_slpi_stats[0]!=13 || !__atomic_load_n(&online,__ATOMIC_ACQUIRE) || !channel) return;
+        void *memory=IOMallocZero(sizeof(State));
+        if (memory) state=new (memory) State{};
+        if (!state) {status[0]=0x80000001; status[1]=uint32_t(-ENOMEM);return;}
+    }
+    if (((pd&255)!=4 || native_slpi_stats[0]<0) && !state->failed) state->fail(-EIO);
+    state->tick();
+    if (native_slpi_stats[0]==13 && (pd&255)==4 && state->capCode)
+        native_slpi_stats[15]=int32_t(0x54000000u | (state->capNonzero<<16) | (state->capWritten<<8) | 4);
+    status[0]=0x40u|unsigned(state->phase)|(unsigned(dmaStats[0])<<8)|(unsigned(srSession)<<12)|
+              (unsigned(dmaStats[3])<<16)|(unsigned(state->legacy)<<24)|(state->trial<<25)|
+              (state->retryMask<<27)|(state->capCode<<28)|(unsigned(state->failed)<<31);
+    status[1]=state->result;
+    if (state->service.calls && !state->failed) {
+        // Once ready, replace the fixed firmware size diagnostic with the
+        // last name fingerprint and a saturating count of bytes served.
+        unsigned bytes=state->service.bytesRead;
+        native_slpi_stats[7]=int32_t((state->service.pathTag<<16)|(bytes<65535?bytes:65535));
+        status[0]|=0x20;
+        status[1]=state->service.diagnostic;
     }
 }
-void open(){
-    const QcomGlinkClient ops={state,receive};
-    ch=qcom_glink_channel(&link,"fastrpcglink-apps-dsp",256,8,rx,&ops,nullptr,0);
-}
-void pump(){
-    if(!ch||!ch->up)return;
-    if(!phase){
-        phase=1;
-        stats[45]=prepare();
-        if(!buf){phase=99;return;}
-        *reinterpret_cast<uint32_t *>(arg(0))=42;
-        call(1,0,1,0,4);
+
+extern "C" void marble_slpi_rpc_detail(unsigned int *detail) {
+    using namespace SensorSession;
+    if (!state) return;
+    if (native_slpi_stats[0]<0 && !strncmp(native_adsp_text,"SLPI: ",6)) {
+        detail[0]=0x3143534d; // MSC1
+        for (unsigned i=0;i<28 && native_adsp_text[i+6];++i)
+            reinterpret_cast<uint8_t *>(detail+1)[i]=uint8_t(native_adsp_text[i+6]);
+        return;
     }
-    if(ready&&!qcom_glink_send(&link,ch,&request,sizeof(request))){busy=true;ready=false;}
-    if(cb){stats[46]=rd(smmu,cb+0x58);stats[47]=rd(smmu,cb+0x60);}
-}
+    const auto &s=state->service;
+    detail[0]=0x3152534d; // MSR1
+    detail[1]=s.ram.created;
+    detail[2]=s.ram.written;
+    detail[3]=s.bytesRead;
+    detail[4]=s.jsonOpens;
+    detail[5]=s.dirEntries;
+    detail[6]=s.lastError;
+    detail[7]=(s.errors<<16)|s.calls;
 }

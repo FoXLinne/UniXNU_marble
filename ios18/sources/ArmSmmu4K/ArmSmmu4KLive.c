@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "ArmSmmu4KLive.h"
 #define PAGE UINT64_C(4096)
+#define BLOCK_2M UINT64_C(0x200000)
+#define CONTIG_64K UINT64_C(0x10000)
+#define CONTIG_BIT (UINT64_C(1)<<52)
 #define PA_MASK UINT64_C(0x0000fffffffff000)
 
 static int output_width(unsigned bits)
@@ -25,7 +28,23 @@ static ArmSmmu4KStatus layout(const ArmSmmu4KLiveArena *a,ArmSmmu4KResult *out)
     *out=(ArmSmmu4KResult){a->config.table_physical,0xff44,0,0,start,a->upper_region};
     return ArmSmmu4KSuccess;
 }
-static uint64_t descriptor(const ArmSmmu4KRange *r,uint64_t iova)
+static int can_l2_block(const ArmSmmu4KRange *r,uint64_t va)
+{
+    if((va&(BLOCK_2M-1))!=0)return 0;
+    const uint64_t off=va-r->iova;
+    if(r->bytes-off<BLOCK_2M)return 0;
+    return ((r->physical+off)&(BLOCK_2M-1))==0;
+}
+static uint64_t block_descriptor(const ArmSmmu4KRange *r,uint64_t iova)
+{
+    uint64_t attrs=(1u<<11)|(1u<<10)|1u|((uint64_t)r->shareability<<8);
+    if(!(r->permissions&ArmSmmu4KExecute))attrs|=UINT64_C(3)<<53;
+    if(!(r->permissions&ArmSmmu4KPrivileged))attrs|=1u<<6;
+    if(!(r->permissions&ArmSmmu4KWrite))attrs|=1u<<7;
+    if(r->writeback)attrs|=1u<<2;
+    return (r->physical+(iova-r->iova))|attrs;
+}
+static uint64_t descriptor_base(const ArmSmmu4KRange *r,uint64_t iova)
 {
     uint64_t attrs=(1u<<11)|(1u<<10)|3u|((uint64_t)r->shareability<<8);
     if(!(r->permissions&ArmSmmu4KExecute))attrs|=UINT64_C(3)<<53;
@@ -33,6 +52,19 @@ static uint64_t descriptor(const ArmSmmu4KRange *r,uint64_t iova)
     if(!(r->permissions&ArmSmmu4KWrite))attrs|=1u<<7;
     if(r->writeback)attrs|=1u<<2;
     return (r->physical+(iova-r->iova))|attrs;
+}
+static int can_l3_contig(const ArmSmmu4KRange *r,uint64_t iova)
+{
+    const uint64_t pa=r->physical+(iova-r->iova);
+    const uint64_t va_blk=iova&~(CONTIG_64K-1);
+    return va_blk>=r->iova && (va_blk-r->iova)+CONTIG_64K<=r->bytes &&
+        ((iova^pa)&(CONTIG_64K-1))==0;
+}
+static uint64_t descriptor(const ArmSmmu4KRange *r,uint64_t iova)
+{
+    uint64_t d=descriptor_base(r,iova);
+    if(can_l3_contig(r,iova))d|=CONTIG_BIT;
+    return d;
 }
 static const ArmSmmu4KRange *find(const ArmSmmu4KRange *ranges,size_t count,uint64_t iova)
 {
@@ -64,11 +96,6 @@ static const ArmSmmu4KRange *scan(const ArmSmmu4KRange *ranges,size_t count,size
     while(*cursor<count && va>=ranges[*cursor].iova && va-ranges[*cursor].iova>=ranges[*cursor].bytes)++*cursor;
     if(*cursor<count && va>=ranges[*cursor].iova && va-ranges[*cursor].iova<ranges[*cursor].bytes)return &ranges[*cursor];
     return 0;
-}
-static uint64_t expected(const ArmSmmu4KRange *ranges,size_t count,uint64_t iova)
-{
-    const ArmSmmu4KRange *r=find(ranges,count,iova);
-    return r?descriptor(r,iova):0;
 }
 static ArmSmmu4KStatus validate_range(const ArmSmmu4KLiveArena *a,const ArmSmmu4KRange *r)
 {
@@ -193,13 +220,38 @@ static ArmSmmu4KStatus validate_ranges_checked(const ArmSmmu4KLiveArena *a,
     }
     return aliases && any_conflicting_alias(a,ranges,count,ranges,count)?ArmSmmu4KOverlap:ArmSmmu4KSuccess;
 }
+static int range_overlaps(const ArmSmmu4KRange *ranges,size_t count,uint64_t first,uint64_t last)
+{
+    size_t i=first_not_behind(ranges,count,first);
+    return i<count && ranges[i].iova<=last;
+}
 /* Whether a range of the list (and, mapping, a change) lies in [first, last]: what an absent table there must not have to hold. */
 static int any_in(const ArmSmmu4KRange *ranges,size_t count,const ArmSmmu4KRange *changes,size_t changed,unsigned map,
     uint64_t first,uint64_t last)
 {
-    size_t i=first_not_behind(ranges,count,first);
-    if(i<count && ranges[i].iova<=last)return 1;
-    if(map && changed) {size_t j=first_not_behind(changes,changed,first);if(j<changed && changes[j].iova<=last)return 1;}
+    if(range_overlaps(ranges,count,first,last)) {
+        if(!map && changed) {
+            /* If every range page in [first, last] is removed by changes, an absent table is valid. */
+            uint64_t va=first;
+            while(va<=last) {
+                const ArmSmmu4KRange *r0=find(ranges,count,va);
+                if(r0) {
+                    const ArmSmmu4KRange *c0=find(changes,changed,va);
+                    if(!c0)return 1;
+                    uint64_t end=c0->iova+(c0->bytes-1);
+                    if(end>=last)return 0;
+                    va=end+1;
+                } else {
+                    size_t next=first_not_behind(ranges,count,va);
+                    if(next>=count || ranges[next].iova>last)return 0;
+                    va=ranges[next].iova;
+                }
+            }
+            return 0;
+        }
+        return 1;
+    }
+    if(map && changed && range_overlaps(changes,changed,first,last))return 1;
     return 0;
 }
 /* The tables as they are, against the ranges (and the changes, with map telling what they leave): every table descriptor names a page
@@ -217,7 +269,7 @@ static ArmSmmu4KStatus walk(const ArmSmmu4KLiveArena *a,const ArmSmmu4KResult *s
     unsigned width=level==shape->start_level?a->config.input_bits-shift:9;
     size_t range_cursor=0,change_cursor=0;
     ++*seen;
-    if(level==3) {
+    if(level==2 || level==3) {
         uint64_t first=a->upper_region ? prefix|~(limit-1) : prefix;
         range_cursor=first_not_behind(ranges,count,first);change_cursor=first_not_behind(changes,changed,first);
     }
@@ -230,6 +282,21 @@ static ArmSmmu4KStatus walk(const ArmSmmu4KLiveArena *a,const ArmSmmu4KResult *s
         if(level<3) {
             if(!value) {
                 if(any_in(ranges,count,changes,changed,map,va,va+(span-1)))return ArmSmmu4KStateMismatch;
+                continue;
+            }
+            if(level==2 && (value&3u)==1u) {
+                if(!map && changed && range_overlaps(changes,changed,va,va+(BLOCK_2M-1)))return ArmSmmu4KStateMismatch;
+                const ArmSmmu4KRange *c=scan(changes,changed,&change_cursor,va);
+                uint64_t want=0;
+                if(c) {
+                    if(!map || !can_l2_block(c,va))return ArmSmmu4KStateMismatch;
+                    want=block_descriptor(c,va);
+                } else {
+                    const ArmSmmu4KRange *r0=scan(ranges,count,&range_cursor,va);
+                    if(!r0 || !can_l2_block(r0,va))return ArmSmmu4KStateMismatch;
+                    want=block_descriptor(r0,va);
+                }
+                if(value!=want)return ArmSmmu4KStateMismatch;
                 continue;
             }
             uint64_t physical=value&PA_MASK;
@@ -245,10 +312,53 @@ static ArmSmmu4KStatus walk(const ArmSmmu4KLiveArena *a,const ArmSmmu4KResult *s
         if(c)want=map?descriptor(c,va):0;
         else {
             const ArmSmmu4KRange *r0=scan(ranges,count,&range_cursor,va);
-            want=r0?descriptor(r0,va):0;
+            if(r0) {
+                want=descriptor_base(r0,va);
+                if(can_l3_contig(r0,va)) {
+                    uint64_t blk=va&~(CONTIG_64K-1);
+                    if(!(!map && changed && range_overlaps(changes,changed,blk,blk+(CONTIG_64K-1))))
+                        want|=CONTIG_BIT;
+                }
+            }
         }
         if(value!=want)return ArmSmmu4KStateMismatch;
     }
+    return ArmSmmu4KSuccess;
+}
+static ArmSmmu4KStatus l2_entry(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *state,const ArmSmmu4KLiveVisibility *visibility,
+    uint64_t va,int create,volatile uint64_t **entry,volatile uint64_t **l2table,ArmSmmu4KLiveResult *r)
+{
+    const ArmSmmu4KResult *shape=&state->tables;
+    uint64_t physical_limit=UINT64_C(1)<<a->config.output_bits;
+    *entry=*l2table=0;
+    if(shape->start_level>2)return ArmSmmu4KStateMismatch;
+    volatile uint64_t *table=a->pages->find(a->pages->cookie,shape->root_physical);
+    if(!table)return ArmSmmu4KStateMismatch;
+    for(unsigned level=shape->start_level;level<2;++level) {
+        unsigned shift=39-9*level,width=level==shape->start_level?a->config.input_bits-shift:9;
+        size_t slot=(size_t)((va>>shift)&((UINT64_C(1)<<width)-1));
+        uint64_t value=table[slot];++r->descriptor_reads;
+        if(!value) {
+            if(!create)return ArmSmmu4KSuccess;
+            uint64_t physical=0;volatile uint64_t *page=0;
+            if(a->pages->allocate(a->pages->cookie,&physical,&page))return ArmSmmu4KCapacity;
+            if(!page || (physical&4095) || physical>=physical_limit || a->pages->find(a->pages->cookie,physical)!=page)
+                return ArmSmmu4KStateMismatch;
+            ++state->tables.table_pages;
+            for(size_t i=0;i<512;++i) {++r->descriptor_reads;if(page[i])return ArmSmmu4KStateMismatch;}
+            if(visibility->publish_table_page(visibility->cookie,page,4096))return ArmSmmu4KIoError;
+            ++r->published_pages;
+            value=physical|3u;table[slot]=value;++r->descriptor_writes;
+            if(visibility->publish_table_page(visibility->cookie,table,4096))return ArmSmmu4KIoError;
+            ++r->published_pages;
+        }
+        uint64_t physical=value&PA_MASK;
+        if(value!=(physical|3u))return ArmSmmu4KStateMismatch;
+        table=a->pages->find(a->pages->cookie,physical);
+        if(!table)return ArmSmmu4KStateMismatch;
+    }
+    unsigned l2_width=shape->start_level==2?a->config.input_bits-21:9;
+    *l2table=table;*entry=&table[(va>>21)&((UINT64_C(1)<<l2_width)-1)];
     return ArmSmmu4KSuccess;
 }
 /* The level-3 descriptor of va: *entry its CPU address and *leaf its table, both NULL when a table on the path is absent and create
@@ -301,19 +411,81 @@ static ArmSmmu4KStatus leaf_entry_cached(const ArmSmmu4KLiveArena *a,ArmSmmu4KLi
     if(status==ArmSmmu4KSuccess && *leaf) {cache->block=block;cache->leaf=*leaf;}
     return status;
 }
-/* The changed leaves alone, through the table path each one's address takes: before the store (after=0) each holds what the
- * operation replaces (nothing for a map, its range's descriptor for an unmap; an absent table holds nothing), after it what the
- * operation wrote. */
+/* The changed leaves (or L2 blocks) alone, through the table path each one's address takes: before the store (after=0) each holds
+ * what the operation replaces (nothing for a map, its existing L2 block or L3 descriptor for an unmap), after it what the operation
+ * wrote (including cleared Contiguous hints on surviving siblings of a broken 64 KiB contiguous block). */
 static ArmSmmu4KStatus verify_changed(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *state,const ArmSmmu4KLiveVisibility *visibility,
-    const ArmSmmu4KRange *changes,size_t changed,unsigned map,unsigned after,ArmSmmu4KLiveResult *r)
+    const ArmSmmu4KRange *before,size_t count,const ArmSmmu4KRange *changes,size_t changed,unsigned map,unsigned after,ArmSmmu4KLiveResult *r)
 {
     struct leaf_cache cache={0,0};
-    for(size_t i=0;i<changed;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        const uint64_t va=changes[i].iova+offset;volatile uint64_t *entry,*leaf;
+    for(size_t i=0;i<changed;++i)for(uint64_t offset=0;offset<changes[i].bytes;) {
+        const uint64_t va=changes[i].iova+offset;
+        if(map && can_l2_block(&changes[i],va)) {
+            volatile uint64_t *l2e=0,*l2t=0;
+            ArmSmmu4KStatus st=l2_entry(a,state,visibility,va,0,&l2e,&l2t,r);
+            if(st!=ArmSmmu4KSuccess)return st;
+            const uint64_t l2v=l2e?*l2e:0;
+            ++r->descriptor_reads;
+            if(!after) {
+                if(!l2e || l2v==0) {offset+=BLOCK_2M;continue;}
+                if((l2v&3u)==1u)return ArmSmmu4KStateMismatch;
+            } else {
+                if(l2e && (l2v&3u)==1u) {
+                    if(l2v!=block_descriptor(&changes[i],va))return ArmSmmu4KStateMismatch;
+                    offset+=BLOCK_2M;continue;
+                }
+            }
+        } else if(!map && !after) {
+            volatile uint64_t *l2e=0,*l2t=0;
+            ArmSmmu4KStatus st=l2_entry(a,state,visibility,va,0,&l2e,&l2t,r);
+            if(st!=ArmSmmu4KSuccess)return st;
+            const uint64_t l2v=l2e?*l2e:0;
+            ++r->descriptor_reads;
+            if(l2e && (l2v&3u)==1u) {
+                const uint64_t va_2m=va&~(BLOCK_2M-1);
+                const ArmSmmu4KRange *r0=find(before,count,va_2m);
+                if(!r0 || !can_l2_block(r0,va_2m) || l2v!=block_descriptor(r0,va_2m))return ArmSmmu4KStateMismatch;
+                uint64_t adv=BLOCK_2M-(va-va_2m);
+                if(adv>changes[i].bytes-offset)adv=changes[i].bytes-offset;
+                offset+=adv;continue;
+            }
+        } else if(!map && after && can_l2_block(&changes[i],va)) {
+            volatile uint64_t *l2e=0,*l2t=0;
+            ArmSmmu4KStatus st=l2_entry(a,state,visibility,va,0,&l2e,&l2t,r);
+            if(st!=ArmSmmu4KSuccess)return st;
+            const uint64_t l2v=l2e?*l2e:0;
+            ++r->descriptor_reads;
+            if(!l2e || l2v==0) {offset+=BLOCK_2M;continue;}
+        }
+        volatile uint64_t *entry,*leaf;
         ArmSmmu4KStatus status=leaf_entry_cached(a,state,visibility,va,&cache,&entry,&leaf,r);if(status!=ArmSmmu4KSuccess)return status;
-        const uint64_t want=(map==after)?descriptor(&changes[i],va):0;
+        uint64_t want=0;
+        if(map==after) {
+            if(map)want=descriptor(&changes[i],va);
+            else {
+                const ArmSmmu4KRange *r0=find(before,count,va);
+                if(!r0)return ArmSmmu4KStateMismatch;
+                want=descriptor(r0,va);
+            }
+        }
         ++r->descriptor_reads;
         if((entry?*entry:0)!=want)return ArmSmmu4KStateMismatch;
+        if(!map && after && leaf) {
+            const uint64_t blk=va&~(CONTIG_64K-1);
+            if(!can_l3_contig(&changes[i],va)) {
+                const size_t base_slot=(size_t)(((va>>12)&511u)&~15u);
+                for(size_t s=0;s<16;++s) {
+                    const uint64_t sva=blk+s*PAGE;
+                    if(find(changes,changed,sva))continue;
+                    const ArmSmmu4KRange *r0=find(before,count,sva);
+                    if(r0) {
+                        ++r->descriptor_reads;
+                        if(leaf[base_slot+s]!=descriptor_base(r0,sva))return ArmSmmu4KStateMismatch;
+                    }
+                }
+            }
+        }
+        offset+=PAGE;
     }
     return ArmSmmu4KSuccess;
 }
@@ -481,8 +653,10 @@ static ArmSmmu4KStatus update(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *st
     if(map && (any_conflicting_alias(a,changes,change_count,changes,change_count) ||
         (!exclusive && any_conflicting_alias(a,changes,change_count,before,count))))return ArmSmmu4KOverlap;
     for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        uint64_t va=changes[i].iova+offset,old=expected(before,count,va);
-        if(map?old!=0:old!=descriptor(&changes[i],va))return ArmSmmu4KStateMismatch;
+        uint64_t va=changes[i].iova+offset;
+        const ArmSmmu4KRange *old_r=find(before,count,va);
+        if(map) {if(old_r)return ArmSmmu4KStateMismatch;}
+        else if(!old_r || descriptor_base(old_r,va)!=descriptor_base(&changes[i],va))return ArmSmmu4KStateMismatch;
     }
     /* The context image and faults are observed around the stores of the whole-verification update only, and remembered there; the
      * caller observes its routes on its own schedule. After it the bank stays the caller's exclusively owned one; each of these
@@ -499,7 +673,7 @@ static ArmSmmu4KStatus update(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *st
             if(status)goto poisoned;
         }
     } else {
-        status=verify_changed(a,state,visibility,changes,change_count,map,0,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
+        status=verify_changed(a,state,visibility,before,count,changes,change_count,map,0,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
     }
     if(observed) {
         ArmSmmu4KProgramResult initial=r->synchronization;
@@ -509,39 +683,126 @@ static ArmSmmu4KStatus update(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *st
             initial.id2!=r->synchronization.id2 || initial.context_offset!=r->synchronization.context_offset)
             {status=ArmSmmu4KStateMismatch;goto poisoned;}
     }
-    /* A map first links every table its leaves need: empty tables, published before they are linked, change no translation. One that
-     * cannot be had ends the update here, with no leaf written and the tables made so far kept (they are the state's, counted). The
-     * whole-verification update proves them with the rest below. */
+    /* A map first links every table its leaves (or L2 blocks) need: empty tables, published before they are linked, change no
+     * translation. One that cannot be had ends the update here, with no leaf written and the tables made so far kept. */
     if(map) {
         for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
+            const uint64_t va=changes[i].iova+offset;
+            if(can_l2_block(&changes[i],va)) {
+                volatile uint64_t *l2e=0,*l2t=0;
+                status=l2_entry(a,state,visibility,va,1,&l2e,&l2t,r);
+                if(status==ArmSmmu4KCapacity)return status;
+                if(status!=ArmSmmu4KSuccess)goto poisoned;
+                if(!l2e || (*l2e!=0 && (*l2e&3u)!=3u)) {status=ArmSmmu4KStateMismatch;goto poisoned;}
+                offset+=BLOCK_2M-PAGE;
+                continue;
+            }
             volatile uint64_t *entry,*leaf;
-            status=leaf_entry(a,state,visibility,changes[i].iova+offset,1,&entry,&leaf,r);
+            status=leaf_entry(a,state,visibility,va,1,&entry,&leaf,r);
             if(status==ArmSmmu4KCapacity)return status;
             if(status!=ArmSmmu4KSuccess)goto poisoned;
             /* Each leaf table holds 512 pages: skip to the next one. */
-            const uint64_t next=((changes[i].iova+offset)|(UINT64_C(512)*PAGE-1))+1-changes[i].iova;
+            const uint64_t next=(va|(UINT64_C(512)*PAGE-1))+1-changes[i].iova;
             if(next>offset+PAGE)offset=next-PAGE;
         }
     }
-    /* All validation precedes the first leaf store. Caller keeps every master
+    /* All validation precedes the first leaf/block store. Caller keeps every master
      * quiesced and retains both old/new object references through this call. */
-    struct leaf_cache stores={0,0},publishes={0,0};
-    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        uint64_t va=changes[i].iova+offset;volatile uint64_t *entry,*leaf;
-        status=leaf_entry_cached(a,state,visibility,va,&stores,&entry,&leaf,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
-        if(!entry) {status=ArmSmmu4KStateMismatch;goto poisoned;}
-        *entry=map?descriptor(&changes[i],va):0;++r->descriptor_writes;
-    }
-    /* Sorted changes reach leaf tables in order, so each changed table is published once. */
-    const volatile uint64_t *last_leaf=0;
-    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;offset+=PAGE) {
-        volatile uint64_t *entry,*leaf;
-        status=leaf_entry_cached(a,state,visibility,changes[i].iova+offset,&publishes,&entry,&leaf,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
-        if(!leaf) {status=ArmSmmu4KStateMismatch;goto poisoned;}
-        if(leaf!=last_leaf) {
-            if(visibility->publish_table_page(visibility->cookie,leaf,4096)) {status=ArmSmmu4KIoError;goto poisoned;}
-            ++r->published_pages;last_leaf=leaf;
+    struct leaf_cache stores={0,0};
+    volatile uint64_t *last_l2=0,*last_leaf=0;
+    int unmapped_large=0;
+    const uint64_t physical_limit=UINT64_C(1)<<a->config.output_bits;
+    for(size_t i=0;i<change_count;++i)for(uint64_t offset=0;offset<changes[i].bytes;) {
+        const uint64_t va=changes[i].iova+offset;
+        if(can_l2_block(&changes[i],va)) {
+            volatile uint64_t *l2e=0,*l2t=0;
+            status=l2_entry(a,state,visibility,va,0,&l2e,&l2t,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
+            if(map && l2e && *l2e==0) {
+                *l2e=block_descriptor(&changes[i],va);++r->descriptor_writes;++r->l2_blocks_mapped;
+                if(l2t!=last_l2) {
+                    if(last_l2) {if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
+                    last_l2=l2t;
+                }
+                offset+=BLOCK_2M;continue;
+            }
+            if(!map && l2e && ((*l2e)&3u)==1u) {
+                *l2e=0;++r->descriptor_writes;++r->l2_blocks_unmapped;unmapped_large=1;
+                if(l2t!=last_l2) {
+                    if(last_l2) {if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
+                    last_l2=l2t;
+                }
+                offset+=BLOCK_2M;continue;
+            }
+        } else if(!map) {
+            /* Partial unmap of an existing 2 MiB L2 block: split into an L3 table preserving surviving pages. */
+            volatile uint64_t *l2e=0,*l2t=0;
+            status=l2_entry(a,state,visibility,va,0,&l2e,&l2t,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
+            if(l2e && ((*l2e)&3u)==1u) {
+                const uint64_t va_2m=va&~(BLOCK_2M-1);
+                const ArmSmmu4KRange *r0=find(before,count,va_2m);
+                if(!r0 || !can_l2_block(r0,va_2m)) {status=ArmSmmu4KStateMismatch;goto poisoned;}
+                uint64_t physical=0;volatile uint64_t *l3page=0;
+                if(a->pages->allocate(a->pages->cookie,&physical,&l3page)) {
+                    if(!r->descriptor_writes && !last_l2 && !last_leaf)return ArmSmmu4KCapacity;
+                    status=ArmSmmu4KCapacity;goto poisoned;
+                }
+                if(!l3page || (physical&4095) || physical>=physical_limit || a->pages->find(a->pages->cookie,physical)!=l3page)
+                    {status=ArmSmmu4KStateMismatch;goto poisoned;}
+                ++state->tables.table_pages;
+                for(size_t k=0;k<512;++k) {++r->descriptor_reads;if(l3page[k]) {status=ArmSmmu4KStateMismatch;goto poisoned;}}
+                for(size_t k=0;k<512;++k) {
+                    const uint64_t pva=va_2m+k*PAGE;
+                    if(find(changes,change_count,pva))continue;
+                    uint64_t desc=descriptor_base(r0,pva);
+                    const uint64_t blk=pva&~(CONTIG_64K-1);
+                    if(!range_overlaps(changes,change_count,blk,blk+(CONTIG_64K-1)))desc|=CONTIG_BIT;
+                    l3page[k]=desc;++r->descriptor_writes;
+                }
+                if(visibility->publish_table_page(visibility->cookie,l3page,4096)) {status=ArmSmmu4KIoError;goto poisoned;}
+                ++r->published_pages;
+                *l2e=physical|3u;++r->descriptor_writes;++r->l2_blocks_split;unmapped_large=1;
+                if(l2t!=last_l2) {
+                    if(last_l2) {if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
+                    last_l2=l2t;
+                }
+                uint64_t adv=BLOCK_2M-(va-va_2m);
+                if(adv>changes[i].bytes-offset)adv=changes[i].bytes-offset;
+                offset+=adv;continue;
+            }
         }
+        volatile uint64_t *entry,*leaf;
+        status=leaf_entry_cached(a,state,visibility,va,&stores,&entry,&leaf,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
+        if(!entry || !leaf) {status=ArmSmmu4KStateMismatch;goto poisoned;}
+        if(map) {
+            const uint64_t desc=descriptor(&changes[i],va);
+            *entry=desc;++r->descriptor_writes;
+            if((desc&CONTIG_BIT) && ((va&(CONTIG_64K-1))==0))++r->l3_contiguous_runs;
+        } else {
+            const uint64_t prev=*entry;
+            *entry=0;++r->descriptor_writes;
+            if(prev&CONTIG_BIT) {
+                unmapped_large=1;
+                if(!can_l3_contig(&changes[i],va)) {
+                    const size_t base_slot=(size_t)(((va>>12)&511u)&~15u);
+                    for(size_t s=0;s<16;++s) {
+                        if(leaf[base_slot+s]&CONTIG_BIT) {leaf[base_slot+s]&=~CONTIG_BIT;++r->descriptor_writes;}
+                    }
+                }
+            }
+        }
+        if(leaf!=last_leaf) {
+            if(last_leaf) {if(visibility->publish_table_page(visibility->cookie,last_leaf,4096)) {status=ArmSmmu4KIoError;goto poisoned;} ++r->published_pages;}
+            last_leaf=leaf;
+        }
+        offset+=PAGE;
+    }
+    if(last_l2) {
+        if(visibility->publish_table_page(visibility->cookie,last_l2,4096)) {status=ArmSmmu4KIoError;goto poisoned;}
+        ++r->published_pages;
+    }
+    if(last_leaf) {
+        if(visibility->publish_table_page(visibility->cookie,last_leaf,4096)) {status=ArmSmmu4KIoError;goto poisoned;}
+        ++r->published_pages;
     }
     /* A map of leaves that were invalid needs no TLB invalidation: the TLBs hold no translation of an invalid descriptor (as Linux's
      * io-pgtable maps without one). The unmap invalidates the ASID before it reports the translation removed. */
@@ -549,9 +810,8 @@ static ArmSmmu4KStatus update(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *st
         status=ArmSmmu4KSynchronizeOwnedContext(io,bank,context,budget,&r->synchronization);
         if(status!=ArmSmmu4KSuccess)goto poisoned;
     } else if(!map) {
-        /* Up to ArmSmmu4KTlbPageLimit pages are dropped one by one and the rest of the ASID's translations stay cached; a bigger
-         * unmap invalidates the ASID (i568: 3622 unmaps each emptied the GPU's TLB). */
-        status=changed<=ArmSmmu4KTlbPageLimit?
+        /* Unmapping/splitting an L2 2 MiB block, a 64 KiB contiguous run, or >512 pages uses TLBIASID; smaller 4 KiB L3 unmaps use per-page TLBIVAL. */
+        status=(!unmapped_large && changed<=ArmSmmu4KTlbPageLimit)?
             ArmSmmu4KSyncContextTlbPages(io,state->context_offset,context->asid,changes,change_count,budget,&r->synchronization):
             ArmSmmu4KSyncContextTlb(io,state->context_offset,context->asid,0,budget,&r->synchronization);
         if(status!=ArmSmmu4KSuccess)goto poisoned;
@@ -563,7 +823,7 @@ static ArmSmmu4KStatus update(const ArmSmmu4KLiveArena *a,ArmSmmu4KLiveState *st
             if(status)goto poisoned;
         }
     } else {
-        status=verify_changed(a,state,visibility,changes,change_count,map,1,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
+        status=verify_changed(a,state,visibility,before,count,changes,change_count,map,1,r);if(status!=ArmSmmu4KSuccess)goto poisoned;
     }
     if(observed) {
         ArmSmmu4KProgramResult after;

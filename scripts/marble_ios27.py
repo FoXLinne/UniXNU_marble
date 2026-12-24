@@ -170,7 +170,7 @@ def check(kernel_identity, timeout=300, started=None):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 message = '等待 Apple USB'
             display = {}
-            if message is None and SLOT.name in (*APPLE_DISPLAY_SLOTS, 'apple-native'):
+            if message is None and SLOT.name in (*APPLE_DISPLAY_SLOTS, 'apple-native', 'board-metal-24C101-gpu135'):
                 try:
                     display = display_properties(udid, 'usb')
                 except RuntimeError as error:
@@ -183,6 +183,12 @@ def check(kernel_identity, timeout=300, started=None):
                     progress = ('NativeDirectFlips', 'NativeScaledLatches', 'NativeManifestSubmissions',
                                 'NativeRetirements', 'NativeScalerWidth', 'NativeScalerHeight')
                     faults += ('NativeCopyPath', 'NativeGPUCopies')
+                    if SLOT.name == 'board-metal-24C101-gpu135':
+                        save(SLOT/'display-latest.json', display)
+                        faults += ('NativeUbwcDataErr', 'NativeUbwcMetaErr', 'NativeScanoutTimeouts')
+                        progress += ('NativeUbwcFlips',)
+                        if display.get('NativeUbwcMode') != 2:
+                            message = 'DPU UBWC 模式与启动配置有差异 ' + str(display.get('NativeUbwcMode'))
                     if any(display.get(key) for key in faults) or (
                             'NativeBlankFrames' in display and
                             display.get('NativeTransfers') != display['NativeBlankFrames']):
@@ -464,6 +470,11 @@ def pack_upgrade():
 
 def build():
     """Build the selected board, runtime and firmware."""
+    if SLOT.name == 'board-metal-24C101-gpu135-poster-titles':
+        from build_ios27_power import build as build_gpu135
+        return build_gpu135()
+    if SLOT.name in ('board-metal-24C101-gpu135', 'board-metal-24C101-gpu135-cache', 'board-metal-24C101-gpu135-images', 'board-metal-24C101-gpu135-sheng', 'board-metal-24C101-gpu135-sheng-pictures', 'board-metal-24C101-gpu135-sheng-pictures-color', 'board-metal-24C101-gpu135-transition', 'board-metal-24C101-gpu135-composite', 'board-metal-24C101-gpu135-composite-corners', 'board-metal-24C101-gpu135-landscape', 'board-metal-24C101-gpu135-wallpaper', 'board-metal-24C101-gpu135-posters', 'board-metal-24C101-gpu135-poster-services', 'board-metal-24C101-gpu135-poster-bundles', 'board-metal-24C101-gpu135-poster-locales'):
+        raise SystemExit('历史镜像保留原有构建，当前构建使用 board-metal-24C101-gpu135-poster-titles')
     if SLOT.name == 'board-metal-24C101':
         return pack_upgrade()
     if SLOT.name == 'board-metal-v128':

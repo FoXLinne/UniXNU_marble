@@ -41,6 +41,7 @@ static inline uint32_t qcom_scm_args(unsigned count, unsigned t0, unsigned t1, u
 #define QCOM_IPCC_CLIENT_AOP 0u
 #define QCOM_IPCC_CLIENT_MPSS 2u
 #define QCOM_IPCC_CLIENT_LPASS 3u
+#define QCOM_IPCC_CLIENT_SLPI 4u
 #define QCOM_IPCC_SIGNAL_GLINK_QMP 0u
 #define QCOM_IPCC_SIGNAL_SMP2P 2u
 static inline uint32_t qcom_ipcc_id(uint32_t client, uint32_t signal) {return client << 16 | (signal & 0xffff);}

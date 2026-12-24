@@ -562,6 +562,136 @@ static unsigned on_demand(void)
     CHECK(state.tables.table_pages==kept && result.descriptor_writes==1 && result.published_pages==1);++count;
     return count;
 }
+/* Walk the fixture tables directly and return the raw L2 entry for va (or 0 if absent). */
+static uint64_t l2_pte_from(const ArmSmmu4KLiveArena *a,const ArmSmmu4KLiveState *s,const uint64_t *pool,uint64_t va)
+{
+    size_t at=0;unsigned level=s->tables.start_level;
+    for(;level<2;++level) {
+        unsigned shift=12+9*(3-level),width=level==s->tables.start_level?a->config.input_bits-shift:9;
+        uint64_t entry=pool[at+((va>>shift)&((1u<<width)-1))];
+        if(!entry)return 0;
+        CHECK((entry&3)==3);
+        uint64_t physical=entry&UINT64_C(0x0000fffffffff000);
+        CHECK(physical>=a->config.table_physical && physical-a->config.table_physical<s->tables.table_pages*4096);
+        at=(size_t)((physical-a->config.table_physical)/8);
+    }
+    unsigned width=level==s->tables.start_level?a->config.input_bits-21:9;
+    return pool[at+((va>>21)&((1u<<width)-1))];
+}
+static uint64_t l2_pte(uint64_t va) {return l2_pte_from(&arena,&state,tables,va);}
+/* 2 MiB L2 blocks, 64 KiB L3 contiguous bit (bit 52), partial unmap splitting, L3 fallback and audit. */
+static unsigned large_pages(void)
+{
+    unsigned count=0;
+    const uint64_t contig=UINT64_C(1)<<52;
+    /* 1. 2 MiB L2 block map, audit, and full unmap with TLBIASID (lower and upper regions). */
+    for(unsigned upper=0;upper<2;++upper) {
+        setup(48,upper,48,0,0x400000);
+        arena.bytes=0x800000;arena.config.leaf_budget=2048;
+        ArmSmmu4KRange r={arena.iova,0x40000000,0x200000,3,1,3};
+        CHECK(update(0,0,&r,1)==ArmSmmu4KSuccess);complete(0,512);
+        CHECK(result.l2_blocks_mapped==1 && !result.l2_blocks_unmapped && !result.l2_blocks_split);
+        /* Root + L1 + L2 only (no L3 leaf table allocated for an L2 block). */
+        CHECK(state.tables.table_pages==3 && main_pages.used==3);
+        CHECK(l2_pte(r.iova)==(r.physical|source_permission_pte(3,1)|1));
+        ArmSmmu4KLiveResult audit;
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,&r,1,&audit)==ArmSmmu4KSuccess && audit.complete);
+        /* Full unmap clears the L2 block directly and forces TLBIASID (not per-page TLBIVAL). */
+        reset_counters();
+        CHECK(update(&r,1,&r,0)==ArmSmmu4KSuccess);complete(1,0);
+        CHECK(result.l2_blocks_unmapped==1 && f.tlbi_calls==1 && !f.page_tlbi_calls);
+        CHECK(l2_pte(r.iova)==0);
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,0,0,&audit)==ArmSmmu4KSuccess);
+        ++count;
+    }
+    /* 2. Partial unmap of a 2 MiB L2 block: capacity refusal before mutation, then split into L3 with 64K contig preserved on intact runs. */
+    {
+        setup(48,0,48,0,0x400000);
+        arena.bytes=0x800000;arena.config.leaf_budget=2048;
+        ArmSmmu4KRange r={arena.iova,0x40000000,0x200000,3,0,2};
+        CHECK(update(0,0,&r,1)==ArmSmmu4KSuccess);complete(0,512);
+        CHECK(state.tables.table_pages==3 && (l2_pte(r.iova)&3)==1);
+        ArmSmmu4KRange hole={r.iova+0x10000,r.physical+0x10000,4096,3,0,2};
+        /* Refused L3 allocation on split leaves the L2 block intact and state unpoisoned. */
+        main_pages.refuse_after=0;reset_counters();
+        CHECK(update(&r,1,&hole,0)==ArmSmmu4KCapacity && !state.poisoned && !result.complete);
+        CHECK(state.tables.table_pages==3 && (l2_pte(r.iova)&3)==1);
+        main_pages.refuse_after=SIZE_MAX;reset_counters();
+        CHECK(update(&r,1,&hole,0)==ArmSmmu4KSuccess);complete(1,511);
+        CHECK(result.l2_blocks_split==1 && state.tables.table_pages==4 && (l2_pte(r.iova)&3)==3);
+        CHECK(f.tlbi_calls==1 && !f.page_tlbi_calls);
+        /* Pages 0..15 (intact 64 KiB block 0) keep CONTIG_BIT; page 16 is unmapped; pages 17..31 have CONTIG_BIT cleared; pages 32..511 keep CONTIG_BIT. */
+        for(uint64_t p=0;p<16;++p)
+            CHECK(pte(r.iova+p*4096)==((r.physical+p*4096)|source_permission_pte(3,0)|3|contig));
+        CHECK(pte(hole.iova)==0);
+        for(uint64_t p=17;p<32;++p)
+            CHECK(pte(r.iova+p*4096)==((r.physical+p*4096)|source_permission_pte(3,0)|3));
+        for(uint64_t p=32;p<512;++p)
+            CHECK(pte(r.iova+p*4096)==((r.physical+p*4096)|source_permission_pte(3,0)|3|contig));
+        ArmSmmu4KRange rem[2]={
+            {r.iova,r.physical,0x10000,3,0,2},
+            {r.iova+0x11000,r.physical+0x11000,0x200000-0x11000,3,0,2},
+        };
+        ArmSmmu4KLiveResult audit;
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,rem,2,&audit)==ArmSmmu4KSuccess && audit.complete);
+        /* Unmap remaining ranges and verify 4K/L3 fallback when mapping a fresh 2 MiB block over the existing empty L3 table. */
+        reset_counters();
+        CHECK(batch(rem,2,rem,2,0)==ArmSmmu4KSuccess);complete(1,0);
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,0,0,&audit)==ArmSmmu4KSuccess);
+        ArmSmmu4KRange r2={arena.iova,0x42000000,0x200000,3,1,3};
+        reset_counters();
+        CHECK(update(0,0,&r2,1)==ArmSmmu4KSuccess);complete(0,512);
+        CHECK(result.l2_blocks_mapped==0 && result.l3_contiguous_runs==32 && state.tables.table_pages==4);
+        CHECK((l2_pte(r2.iova)&3)==3 && result.published_pages==1);
+        for(uint64_t p=0;p<512;++p)
+            CHECK(pte(r2.iova+p*4096)==((r2.physical+p*4096)|source_permission_pte(3,1)|3|contig));
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,&r2,1,&audit)==ArmSmmu4KSuccess);
+        reset_counters();
+        CHECK(update(&r2,1,&r2,0)==ArmSmmu4KSuccess);complete(1,0);
+        CHECK(f.tlbi_calls==1 && !f.page_tlbi_calls);
+        ++count;
+    }
+    /* 3. 64 KiB L3 Contiguous bit: aligned 128 KiB run, misaligned PA fallback, partial unmap clearing siblings' bit 52, and audit. */
+    {
+        setup(48,0,48,0,0x400000);
+        arena.bytes=0x800000;arena.config.leaf_budget=2048;
+        /* Misaligned PA (0x40001000 vs VA 0x400000): must fall back to plain 4K (bit 52 clear). */
+        ArmSmmu4KRange mis={arena.iova,0x40001000,0x10000,3,1,3};
+        CHECK(update(0,0,&mis,1)==ArmSmmu4KSuccess);complete(0,16);
+        CHECK(result.l3_contiguous_runs==0);
+        for(uint64_t p=0;p<16;++p)
+            CHECK((pte(mis.iova+p*4096)&contig)==0);
+        reset_counters();
+        CHECK(update(&mis,1,&mis,0)==ArmSmmu4KSuccess);complete(1,0);
+        CHECK(f.page_tlbi_calls==16 && !f.tlbi_calls);
+        /* Aligned 128 KiB run (two 64 KiB contiguous blocks). */
+        ArmSmmu4KRange c128={arena.iova,0x40000000,0x20000,3,1,3};
+        reset_counters();
+        CHECK(update(0,0,&c128,1)==ArmSmmu4KSuccess);complete(0,32);
+        CHECK(result.l3_contiguous_runs==2 && result.published_pages==1);
+        for(uint64_t p=0;p<32;++p)
+            CHECK(pte(c128.iova+p*4096)==((c128.physical+p*4096)|source_permission_pte(3,1)|3|contig));
+        ArmSmmu4KLiveResult audit;
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,&c128,1,&audit)==ArmSmmu4KSuccess);
+        /* Partial unmap of first 4 KiB page clears bit 52 on pages 1..15, preserves bit 52 on pages 16..31, and uses TLBIASID. */
+        ArmSmmu4KRange p0={c128.iova,c128.physical,4096,3,1,3};
+        reset_counters();
+        CHECK(update(&c128,1,&p0,0)==ArmSmmu4KSuccess);complete(1,31);
+        CHECK(f.tlbi_calls==1 && !f.page_tlbi_calls);
+        CHECK(pte(p0.iova)==0);
+        for(uint64_t p=1;p<16;++p)
+            CHECK(pte(c128.iova+p*4096)==((c128.physical+p*4096)|source_permission_pte(3,1)|3));
+        for(uint64_t p=16;p<32;++p)
+            CHECK(pte(c128.iova+p*4096)==((c128.physical+p*4096)|source_permission_pte(3,1)|3|contig));
+        ArmSmmu4KRange tail={c128.iova+4096,c128.physical+4096,0x1f000,3,1,3};
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,&tail,1,&audit)==ArmSmmu4KSuccess);
+        reset_counters();
+        CHECK(update(&tail,1,&tail,0)==ArmSmmu4KSuccess);complete(1,0);
+        CHECK(ArmSmmu4KLiveAudit(&arena,&state,0,0,&audit)==ArmSmmu4KSuccess);
+        ++count;
+    }
+    return count;
+}
 int main(void)
 {
     unsigned p=profiles(),fcount=failures(),m=mutations();refusals_and_partial();
@@ -572,4 +702,5 @@ int main(void)
     printf("PASS: %u batched scattered-page map/unmap transactions and refusals: one publication per leaf page, a TLB synchronization for each unmap and whole verification\n",batches());
     printf("PASS: %u incremental-verification controls: a changed leaf is proved before and after its store, the whole region on the first update\n",incremental());
     printf("PASS: %u on-demand table controls: sparse paths across a 48-bit range, refused allocation without a leaf store, tables kept by unmap\n",on_demand());
+    printf("PASS: %u large-page controls: 2 MiB L2 blocks, 64 KiB L3 contiguous bit (bit 52), partial unmap splitting, L3 fallback, TLBIASID and audit\n",large_pages());
 }

@@ -120,19 +120,29 @@ def patch_dyld_pins_24c101(fileset_path, cache_json=None):
         raise ValueError(f'24C101 dyld pin count {len(rows)} exceeds slack capacity {MAX_ENTRIES}')
 
     blob = b''.join(cdh + tbl for _, cdh, tbl in rows)
+    table_va = NEW_TABLE_VA
     if any(data[tbl_off:tbl_off + len(blob)]):
-        raise ValueError(f'Target slack at {NEW_TABLE_VA:#x} is not zero-filled')
+        text_seg = next(s for s in kern.segments if s['name'] == '__TEXT')
+        found = None
+        for off in range(text_seg['fileoff'] + text_seg['filesize'] - 4096, text_seg['fileoff'], -4096):
+            if not any(data[off:off + len(blob)]):
+                found = off
+                break
+        if found is None:
+            raise ValueError(f'No zero-filled slack page in __TEXT for {len(blob)} bytes')
+        tbl_off = found
+        table_va = text_seg['va'] + (found - text_seg['fileoff'])
 
     data[tbl_off:tbl_off + len(blob)] = blob
     struct.pack_into('<I', data, mov_off, _encode_movz_w(22, len(rows)))
-    struct.pack_into('<I', data, adrp_off, _encode_adrp(24, PIN_FUNC_VA + 0x44, NEW_TABLE_VA))
-    struct.pack_into('<I', data, add_off, _encode_add_imm(24, 24, NEW_TABLE_VA & 0xfff))
+    struct.pack_into('<I', data, adrp_off, _encode_adrp(24, PIN_FUNC_VA + 0x44, table_va))
+    struct.pack_into('<I', data, add_off, _encode_add_imm(24, 24, table_va & 0xfff))
 
     fileset_path.write_bytes(data)
     return {
         'already_patched': False,
         'count': len(rows),
-        'table_va': hex(NEW_TABLE_VA),
+        'table_va': hex(table_va),
         'bytes': len(blob),
         'sha256': hashlib.sha256(data).hexdigest(),
     }

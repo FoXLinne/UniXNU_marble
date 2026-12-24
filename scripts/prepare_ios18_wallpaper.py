@@ -10,10 +10,8 @@ from prepare_phone_resources import pack_addon, unpack_addon
 from marble_display_geometry import display_geometry, display_layout
 
 
-def prepare_wallpaper(addon, ios_root, identity, cache):
+def wallpaper_resources(ios_root, identity, cache):
     source = ios_root / 'Library/Wallpaper'
-    entries = {name: value for name, value in unpack_addon(addon).items()
-               if not name.startswith('wallpaper/')}
     cache.mkdir(parents=True, exist_ok=True)
     resources = {}
     converted = 0
@@ -93,6 +91,17 @@ def prepare_wallpaper(addon, ios_root, identity, cache):
     order['order'] = [item for item in order['order'] if item in collections]
     resources['wallpaper/Collections/Collections~iphone.plist'] = (
         0o644, plistlib.dumps(order, fmt=plistlib.FMT_BINARY))
+    return resources, dict(source=str(source), screen=screen, product=identity['product'],
+                collections=order['order'], native_variants=native,
+                converted_layers=converted, files=len(resources),
+                resource_bytes=sum(len(data) for _, data in resources.values()),
+                default=default)
+
+
+def prepare_wallpaper(addon, ios_root, identity, cache):
+    entries = {name: value for name, value in unpack_addon(addon).items()
+               if not name.startswith('wallpaper/')}
+    resources, report = wallpaper_resources(ios_root, identity, cache)
     timing_source = ios_root / 'System/Library/EventTimingProfiles'
     timing = {}
     for kind in ('Default', 'Touch'):
@@ -104,8 +113,4 @@ def prepare_wallpaper(addon, ios_root, identity, cache):
                             profile=plistlib.loads(payload))
     entries.update(resources)
     pack_addon(entries, addon)
-    return dict(source=str(source), screen=screen, product=identity['product'],
-                collections=order['order'], native_variants=native,
-                converted_layers=converted, files=len(resources),
-                resource_bytes=sum(len(data) for _, data in resources.values()),
-                default=default, event_timing=timing)
+    return dict(report, event_timing=timing)

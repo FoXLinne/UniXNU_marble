@@ -43,3 +43,12 @@ __attribute__((weak)) IOReturn NativeAdrenoPoolAllocate(size_t,uint64_t,bool,Nat
 }
 __attribute__((weak)) void NativeAdrenoPoolRelease(NativeAdrenoPoolGrant *) {}
 __attribute__((weak)) bool NativeAdrenoPoolContains(uint64_t,uint64_t) {return false;}
+
+// Board callbacks used by the user-client tests without a live display.
+extern "C" __attribute__((weak)) int native_marble_dpu_ubwc_mode() {return 0;}
+extern "C" __attribute__((weak)) bool native_legacy_is_direct_surface_pa(uint64_t) {return false;}
+extern "C" __attribute__((weak)) bool native_marble_note_ubwc_surface(uint64_t,uint32_t,uint32_t,uint32_t,uint32_t) {return false;}
+extern "C" __attribute__((weak)) bool native_marble_note_ubwc_companion(uint64_t,IOMemoryDescriptor *,uint32_t,uint32_t,uint32_t,uint32_t) {return false;}
+extern "C" __attribute__((weak)) void native_marble_clear_ubwc_surface(uint64_t) {}
+extern "C" __attribute__((weak)) void native_marble_clear_ubwc_by_companion(IOMemoryDescriptor *) {}
+extern "C" __attribute__((weak)) uint64_t native_adreno_scanout_writer(const NativeAdrenoMemory &,uint64_t,uint64_t) {return 0;}

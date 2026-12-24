@@ -518,6 +518,7 @@ bool configureRepeaterReset() {
        (repeaterGpioLv&&!gpioWrite(0x40,2))||!setRepeaterReset(false)||!gpioWrite(0x46,0x80))return false;
     IODelay(50);return true;
 }
+void i2cDelay(unsigned us) { IODelay(us); }
 bool programRepeater() {
     // The firmware configures SE5 as I2C. Retain its timing and select the
     // upstream FIFO transfer state machine for the NXP parameter writes.
@@ -537,7 +538,10 @@ bool programRepeater() {
             }
             if(geni_i2c_busy(&bus)&&geni_i2c_timeout(&bus)==GeniFailed)ok=false;
         }
-        ok=ok&&!geni_i2c_busy(&bus)&&!bus.error;
+        if(geni_i2c_busy(&bus)||bus.error) {
+            geni_i2c_recover(&bus,i2cDelay);
+            ok=false;
+        }
     }
     native_usb_stats[8]=ok?1u:uint32_t(bus.error_status);
     return ok;

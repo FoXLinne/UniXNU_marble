@@ -437,9 +437,25 @@ int main()
         cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq());
         clock_us=300001;CHECK(p.submit.retireCompleted()==0 && cp.regs[0x08a0]==0x341);
         cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq() && cp.regs[0x08a0]==0x340); // aged low ring gets a time slice
-        clock_us+=2001;CHECK(p.submit.retireCompleted()==0 && cp.regs[0x08a0]==0x341);
+        clock_us+=3999;CHECK(p.submit.retireCompleted()==0 && cp.regs[0x08a0]==0x340);
+        clock_us+=2;CHECK(p.submit.retireCompleted()==0 && cp.regs[0x08a0]==0x341);
         cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq() && cp.regs[0x08a0]==0x340); // no immediate aging ping-pong
-        fencemem[1]=overtaking;CHECK(p.submit.retireCompleted()==0);
+        uint32_t issued0=0,issued1=0,done0=0,done1=0,epoch=0,hw[2]{};
+        CHECK(p.submit.bothRingsFencesLockFree(&issued0,&done0,&issued1,&done1));
+        CHECK(issued0==overtaking && issued1==first && done0==0 && done1==0);
+        unsigned wakes=0;
+        native_adreno_register_display_wake([](void *ctx){++*static_cast<unsigned *>(ctx);},&wakes);
+        native_adreno_arm_display_watch(overtaking,0,0,true);
+        p.submit.checkDisplayWatchLockFree();
+        CHECK(wakes==0);
+        fencemem[1]=overtaking;
+        CHECK(p.submit.hwRingDoneLockFree(hw,&epoch) && epoch==p.submit.recoveryEpoch());
+        CHECK(hw[0]==overtaking && hw[1]==0);
+        p.submit.checkDisplayWatchLockFree();
+        p.submit.checkDisplayWatchLockFree();
+        CHECK(wakes==1);
+        native_adreno_register_display_wake(nullptr,nullptr);
+        CHECK(p.submit.retireCompleted()==0);
         cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq());
         p.submit.nextPriority(0);CHECK(p.submit.submit(&p.vm,&buffer,1,7,&second,&ringclock)==0);
         CHECK(low.lastSubmitted()==second && p.ring.lastSubmitted()==overtaking); // own queue cannot overtake
@@ -651,18 +667,18 @@ int main()
             CHECK(p.submit.setTableSwitching(2,write,nullptr)==0);
             p.ring.tableInstalled(0xaaaa000);low.tableInstalled(0xbbbb000);
         };
-        /* 1. gpu-preempt-aging-us default (20 ms) and clamping [1 ms, 1000 ms]. */
+        /* 1. gpu-preempt-aging-us default (8 ms) and clamping [1 ms, 1000 ms]. */
         {
             test_boot_aging_set=false;
             Path p;NativeAdrenoRing low;uint32_t lowmem[8192]{},lowfence[1024]{};uint8_t rec[2][64]{},info[2][32]{};
             makePair(p,low,lowmem,sizeof(lowmem),lowfence,sizeof(lowfence),rec,info);
-            CHECK(p.submit.preemptAgingUs()==20000);
+            CHECK(p.submit.preemptAgingUs()==8000);
             NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,4096};uint32_t hf=0,lf=0;
             clock_us=100;
             p.submit.nextPriority(0);CHECK(p.submit.submit(&p.vm,&buffer,1,8,&hf,&ringclock)==0);
             p.submit.nextPriority(1);CHECK(p.submit.submit(&p.vm,&buffer,1,7,&lf,&ringclock)==0);
-            clock_us=20100;CHECK(p.submit.retireCompleted()==0 && !(cp.regs[0x08a0]&1));
-            clock_us=20101;CHECK(p.submit.retireCompleted()==0 && cp.regs[0x08a0]==0x341);
+            clock_us=8100;CHECK(p.submit.retireCompleted()==0 && !(cp.regs[0x08a0]&1));
+            clock_us=8101;CHECK(p.submit.retireCompleted()==0 && cp.regs[0x08a0]==0x341);
             cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq());
             fencemem[1]=hf;lowfence[1]=lf;CHECK(p.submit.retireCompleted()==0 && p.submit.outstanding()==0);
         }
@@ -725,7 +741,7 @@ int main()
             CHECK((cp.regs[0x08a0]&1)!=0); // immediate switch back with min-slice=0
             test_boot_min_slice_set=false;
         }
-        /* 3. Idle-stuck ring 1 -> ring 0 Subcase A: bare 5-dword CP_CONTEXT_SWITCH_YIELD appended at 10 ms. */
+        /* 3. Idle-stuck ring 1 -> ring 0 Subcase A: bare 5-dword CP_CONTEXT_SWITCH_YIELD appended at 300 us. */
         {
             Path p;NativeAdrenoRing low;uint32_t lowmem[8192]{},lowfence[1024]{};uint8_t rec[2][64]{},info[2][32]{};
             makePair(p,low,lowmem,sizeof(lowmem),lowfence,sizeof(lowfence),rec,info);
@@ -741,9 +757,9 @@ int main()
             p.submit.nextPriority(0);CHECK(p.submit.submit(&p.vm,&buffer,1,8,&hf,&ringclock)==0);
             CHECK(cp.regs[0x08a0]==0x341);
             const uint32_t nudges0=native_adreno_preempt_nudges;
-            clock_us+=5000;CHECK(p.submit.retireCompleted()==0);
+            clock_us+=299;CHECK(p.submit.retireCompleted()==0);
             CHECK(native_adreno_preempt_nudges==nudges0 && low.writePointer()==before_wptr);
-            clock_us+=6000;CHECK(p.submit.retireCompleted()==0);
+            clock_us+=2;CHECK(p.submit.retireCompleted()==0);
             const uint32_t expected_wptr=(before_wptr+5u)&8191u;
             CHECK(native_adreno_preempt_nudges==nudges0+1 && low.writePointer()==expected_wptr && cp.regs[0x0807]==expected_wptr);
             CHECK(lowmem[(before_wptr+0)&8191]==0x706b0004u && lowmem[(before_wptr+1)&8191]==0u &&
@@ -767,12 +783,12 @@ int main()
             const uint32_t queued_wptr=low.writePointer();
             CHECK(queued_wptr!=hw_wptr && low.restorePending() && cp.regs[0x0807]==hw_wptr);
             const uint32_t nudges0=native_adreno_preempt_nudges;
-            clock_us+=11000;CHECK(p.submit.retireCompleted()==0);
+            clock_us+=1000;CHECK(p.submit.retireCompleted()==0);
             CHECK(native_adreno_preempt_nudges==nudges0+1 && low.writePointer()==queued_wptr &&
                   cp.regs[0x0807]==queued_wptr && !low.restorePending());
             cp.regs[0x08a0]=0x340;CHECK(p.submit.preemptIrq() && p.submit.deadReason()==0 && p.ring.current());
         }
-        /* 5. Busy GPU is never nudged; hangCheck nudges without false hang; wedged CP caps at 2 nudges and times out at 1 s. */
+        /* 5. Busy GPU is never nudged; hangCheck nudges without false hang; wedged CP caps at 4 nudges and times out at 1 s. */
         {
             Path p;NativeAdrenoRing low;uint32_t lowmem[8192]{},lowfence[1024]{};uint8_t rec[2][64]{},info[2][32]{};
             makePair(p,low,lowmem,sizeof(lowmem),lowfence,sizeof(lowfence),rec,info);
@@ -789,7 +805,7 @@ int main()
             const uint32_t nudges0=native_adreno_preempt_nudges;
             /* Busy GPU (GPU_BUSY_IGN_AHB) or RPTR != WPTR must never be nudged. */
             cp.regs[0x0210]=0x800001;cp.regs[0x0806]=base_wptr;cp.regs[0x0807]=base_wptr;
-            clock_us+=20000;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0);
+            clock_us+=1000;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0);
             cp.regs[0x0210]=1;cp.regs[0x0806]=base_wptr-1;cp.regs[0x0807]=base_wptr;
             CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0);
             /* Prime hangCheck once before idle-stuck nudge, then verify hangCheck nudges cleanly without false hang. */
@@ -797,13 +813,15 @@ int main()
             CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess && !hung);
             cp.regs[0x0806]=base_wptr;cp.regs[0x0807]=base_wptr;
             CHECK(p.submit.hangCheck(&hung)==kIOReturnSuccess && !hung && native_adreno_preempt_nudges==nudges0+1);
-            /* Simulate CP still stuck after 1st nudge -> 2nd nudge at 50 ms, then capped at 2 until 1 s deadReason()==2. */
+            // After the first nudge, retry at 2, 4 and 6 ms, then stop until timeout.
+            for(uint32_t n=1;n<=3;++n) {
+                cp.regs[0x0806]=low.writePointer();cp.regs[0x0807]=low.writePointer();
+                clock_us=100+2000*n-1;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+n);
+                clock_us+=2;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+n+1);
+            }
             cp.regs[0x0806]=low.writePointer();cp.regs[0x0807]=low.writePointer();
-            clock_us=100+49000;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+1);
-            clock_us=100+51000;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+2);
-            cp.regs[0x0806]=low.writePointer();cp.regs[0x0807]=low.writePointer();
-            clock_us=100+500000;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+2 && p.submit.deadReason()==0);
-            clock_us=100+1000001;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+2 && p.submit.deadReason()==2);
+            clock_us=100+500000;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+4 && p.submit.deadReason()==0);
+            clock_us=100+1000001;CHECK(p.submit.retireCompleted()==0 && native_adreno_preempt_nudges==nudges0+4 && p.submit.deadReason()==2);
         }
         std::puts("PASS P0-4 gpu-preempt-aging-us tunable, restore_wptr_/keepalive barrier, and idle-stuck yield recovery");
         /* M4.8 Component C: lock-free display fence-watch hooks (per-surface ring wake, global wake,

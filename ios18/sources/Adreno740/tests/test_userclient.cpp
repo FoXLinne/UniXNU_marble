@@ -786,11 +786,11 @@ int main()
         CHECK(p.client.importBo(&impCached2, task, &cached2Rep) == kIOReturnSuccess && cached2Rep.handle != 0);
         NativeAdrenoAbiBoMap probeCached{cached2Rep.handle, 0x80c000, 3u, 0u, 2u, NativeAdrenoMapFlagRequireUncached};
         CHECK(p.client.mapBo(&probeCached, &mrep) == kIOReturnUnsupported);
-        /* Invalid flag combinations on RequireUncached (wb=1, sh=3, RO, unknown reserved=2) -> kIOReturnBadArgument. */
+        /* Invalid flag combinations on RequireUncached (wb=1, sh=3, RO, unknown reserved=4) -> kIOReturnBadArgument. */
         probeCached.writeback = 1u; CHECK(p.client.mapBo(&probeCached, &mrep) == kIOReturnBadArgument);
         probeCached.writeback = 0u; probeCached.shareability = 3u; CHECK(p.client.mapBo(&probeCached, &mrep) == kIOReturnBadArgument);
         probeCached.shareability = 2u; probeCached.permissions = 1u; CHECK(p.client.mapBo(&probeCached, &mrep) == kIOReturnBadArgument);
-        probeCached.permissions = 3u; probeCached.reserved = 2u; CHECK(p.client.mapBo(&probeCached, &mrep) == kIOReturnBadArgument);
+        probeCached.permissions = 3u; probeCached.reserved = 4u; CHECK(p.client.mapBo(&probeCached, &mrep) == kIOReturnBadArgument);
         NativeAdrenoAbiBoFree fc2{cached2Rep.handle};
         CHECK(p.client.freeBo(&fc2) == kIOReturnSuccess);
 

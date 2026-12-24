@@ -1032,8 +1032,9 @@ static void frame_flags(const struct qcom_iris_session *s, uint32_t hfi_flags, s
 {
     const uint32_t keyframe = HFI_GEN2_PICTURE_IDR | HFI_GEN2_PICTURE_I | HFI_GEN2_PICTURE_CRA | HFI_GEN2_PICTURE_BLA;
     f->picture_type = s->frame_info.picture_type;
-    f->error = (s->frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW) || s->frame_info.data_corrupt || s->frame_info.overflow;
-    f->keyframe = !(s->frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW) && (s->frame_info.picture_type & keyframe);
+    f->noshow = (s->frame_info.picture_type & HFI_GEN2_PICTURE_NOSHOW) != 0;
+    f->error = s->frame_info.data_corrupt || s->frame_info.overflow;
+    f->keyframe = !f->noshow && (s->frame_info.picture_type & keyframe);
     f->last = (hfi_flags & (HFI_BUF_FW_FLAG_LAST | HFI_BUF_FW_FLAG_PSC_LAST)) != 0;
 }
 
@@ -1073,7 +1074,7 @@ static void handle_buffer(struct qcom_iris_session *s, const struct qcom_iris_hf
                 change_sub_state(s, 0, QcomIrisSubDrcLast | QcomIrisSubOutputPause);
         }
         frame_flags(s, b->flags, &f);
-        if (!f.data_size && s->state == QcomIrisStreaming && !(b->flags & HFI_BUF_FW_FLAG_LAST)) f.error = true;
+        if (!f.data_size && !f.noshow && s->state == QcomIrisStreaming && !(b->flags & (HFI_BUF_FW_FLAG_LAST | HFI_BUF_FW_FLAG_PSC_LAST))) f.error = true;
         if (s->ops->output_done) s->ops->output_done(s->ops->context, s, &f);
         return;
     }

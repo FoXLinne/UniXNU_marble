@@ -120,6 +120,8 @@ public:
      * forgets it. The process address spaces' page tables come from such blocks, reserved cacheable at bring-up. */
     IOReturn borrow(void *mapping,uint64_t physical,size_t bytes);
     bool imported() const {return imported_!=nullptr;}
+    // Indexed by DPU slot, serialized by the submission gate.
+    mutable uint64_t scanoutDisjoint[4]{};
     /* Memory from allocateSystem: the VM owns its pages' attribute, and its client views map the descriptor. */
     bool system() const {return system_;}
     /* The grant of a system BO made of pool pages; null for any other memory. A client view of it describes the grant's runs and

@@ -57,6 +57,7 @@ typedef struct {
     unsigned complete,translation_removed,must_retain_resources;
     unsigned whole_verification;   /* this update proved the whole region (a region's first) */
     ArmSmmu4KProgramResult synchronization;
+    size_t l2_blocks_mapped,l2_blocks_unmapped,l2_blocks_split,l3_contiguous_runs;
 } ArmSmmu4KLiveResult;
 /* Prepare an INACTIVE empty native4K arena over its root table (config.table_physical, a zeroed page of arena->pages). No other
  * table exists yet: a map allocates the tables its walk needs, publishes each before linking it and keeps it for the arena's life

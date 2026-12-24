@@ -142,7 +142,13 @@ void stopOutput();
 void fail(unsigned, int);
 bool reinitI2cAndAmps();
 bool command(const uint8_t *packet, unsigned bytes, uint32_t opcode) {
-    if (!bytes || marble_adsp_send(channel, packet, bytes)) return false;
+    const uint32_t expected = opcode == AR_OP_MEM_MAP ? AR_OP_MEM_MAP_DONE
+                            : opcode == AR_OP_PRM_REQUEST ? AR_OP_PRM_REQUEST_DONE
+                            : opcode == AR_OP_PRM_RELEASE ? AR_OP_PRM_RELEASE_DONE
+                            : GPR_OP_BASIC_RESULT;
+    GprCommand pending = {};
+    if (!bytes || gpr_command_init(&pending, packet, bytes, expected) != GprOk ||
+        pending.opcode != opcode || marble_adsp_send(channel, packet, bytes)) return false;
     ++marble_audio_stats[30];
     uint64_t deadline; clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
     IOLockLock(lock);
@@ -151,9 +157,14 @@ bool command(const uint8_t *packet, unsigned bytes, uint32_t opcode) {
         if (count) {
             Message message = inbox[head]; head = (head + 1) % 16; --count;
             IOLockUnlock(lock);
+            GprPacket reply = {};
             ArAnswer answer = {};
-            int parsed = ar_parse(message.data, message.size, &answer);
+            const bool decoded = gpr_decode(message.data, message.size, &reply) == GprOk &&
+                                 reply.size == message.size;
+            int parsed = decoded ? ar_parse(message.data, message.size, &answer) : ArBad;
             if (parsed != ArBad && answer.opcode == AR_OP_WRITE_DONE &&
+                reply.src_domain == GPR_DOMAIN_ADSP && reply.dst_domain == GPR_DOMAIN_APPS &&
+                reply.src_port == AR_IID_PLAY_SHMEM && reply.dst_port == 0x3001 &&
                 answer.token < kSlots && slotInFlight[answer.token]) {
                 slotInFlight[answer.token] = false;
                 if (inFlight) --inFlight;
@@ -162,17 +173,23 @@ bool command(const uint8_t *packet, unsigned bytes, uint32_t opcode) {
                 IOLockLock(lock);
                 continue;
             }
+            const int match = decoded ? gpr_command_matches(&pending, &reply) : GprUnmatched;
+            if (match == GprUnmatched || parsed == ArBad) {
+                IOLockLock(lock);
+                continue;
+            }
             marble_audio_stats[31] = answer.opcode;
             marble_audio_stats[32] = answer.status;
             marble_audio_stats[33] = answer.result_opcode;
-            if (parsed != ArBad && answer.token == token && answer.opcode == AR_OP_MEM_MAP_DONE) {
+            if (match == GprMatchedResponse && answer.opcode == AR_OP_MEM_MAP_DONE) {
                 memoryHandle = answer.handle; marble_audio_stats[45] = answer.handle; return true;
             }
-            if (parsed != ArBad && answer.token == token &&
+            if (match == GprMatchedResponse &&
                 ((opcode == AR_OP_PRM_REQUEST && answer.opcode == AR_OP_PRM_REQUEST_DONE) ||
-                 (opcode == AR_OP_PRM_RELEASE && answer.opcode == AR_OP_PRM_RELEASE_DONE))) return answer.status == 0;
-            if (parsed != ArBad && answer.token == token && answer.opcode == GPR_OP_BASIC_RESULT && answer.result_opcode == opcode)
+                 (opcode == AR_OP_PRM_RELEASE && answer.opcode == AR_OP_PRM_RELEASE_DONE)))
                 return answer.status == 0;
+            if (match == GprMatchedBasic && answer.opcode == GPR_OP_BASIC_RESULT && answer.result_opcode == opcode)
+                return expected == GPR_OP_BASIC_RESULT && answer.status == 0;
             IOLockLock(lock);
             continue;
         }
@@ -234,11 +251,16 @@ void snapshotSmmu() {
 #include "audio/MarbleVoiceRpc.inc"
 #include "audio/MarbleVoiceProbe.inc"
 #endif
+void audioI2cDelay(unsigned us) { marbleMicrosecondDelay(us); }
 int transaction() {
     for (unsigned i = 0; i < 500; ++i) {
         int result = geni_i2c_poll(&bus);
         if (result == GeniDone) return 0;
-        if (result == GeniFailed) { marble_audio_stats[10] = bus.error_status; return -1; }
+        if (result == GeniFailed) {
+            marble_audio_stats[10] = bus.error_status;
+            geni_i2c_recover(&bus, audioI2cDelay);
+            return -1;
+        }
         marbleMicrosecondDelay(20);
     }
     for (unsigned i = 0; i < 3 && geni_i2c_busy(&bus); ++i) {
@@ -247,6 +269,7 @@ int transaction() {
             geni_i2c_poll(&bus); marbleMicrosecondDelay(10);
         }
     }
+    geni_i2c_recover(&bus, audioI2cDelay);
     ++marble_audio_stats[11];
     return -2;
 }
