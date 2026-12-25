@@ -4,8 +4,8 @@
     "base": "08a32b56e1b9e9d0e9d2ee0644d1c5825e8215fe",
     "source": "shared/sources/Adreno740",
     "files": 114,
-    "index_sha256": "6f33a96dbaec5ac6fdd98169138cdd9e33c06a1ade85436b4f1627ace94fa9b3",
-    "sha256": "0d0a354e60a8c2cc05468dd7353e2d5305e24c4834d8a3b0005160b085e5227f"
+    "index_sha256": "caeb92cbb0eb2e0691de296d95cd31f955df8611a8690c3fef4943446b8fe684",
+    "sha256": "3aed8787d6effe9625a57b38caafb8574e1529a40e241689647892528e7e1f4a"
   },
   "AdrenoFirmware": {
     "url": "https://github.com/UniXNU/AdrenoFirmware.git",
@@ -84,8 +84,8 @@
     "base": "e47c1b8de169cd2bd0b885c7d85e433010e3cdf2",
     "source": "shared/sources/GopFramebuffer",
     "files": 14,
-    "index_sha256": "598d4dc804772b2f479d1f9bc9f6b4434b43c34597ff21c74cc5a1b6137873f7",
-    "sha256": "3d5565b15f19e809ea0da49b9e81f83d56f6dd1e202696a63206048a25627f87"
+    "index_sha256": "6d754779643c42a971f8568d13916ccf991294b62cfe6f548601937660c57465",
+    "sha256": "2393a9b17a6c5f51427eda4ab33158a8a9a3af4134e57134f3d3fe9022a32fd1"
   },
   "QcaBluetooth": {
     "url": "https://github.com/UniXNU/QcaBluetooth.git",

@@ -15,8 +15,10 @@ program = r'''
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include "MarbleDisplaySlots.h"
 #include "MarbleScanout.h"
 #include "MarbleScanoutWire.h"
+constexpr uint32_t kPipeOffsets[8]={0x5000,0x7000,0x9000,0xb000,0x25000,0x27000,0x29000,0x2b000};
 using IOReturn=int;
 enum {kIOReturnSuccess=0,kIOReturnBadArgument=-1,kIOReturnBusy=-2,kIOReturnTimeout=-3};
 static uint32_t registers[0x30000/4],marble_scanout_registers[8][8];
@@ -56,6 +58,8 @@ int main() {
  fresh();marble_scanout_registers[3][2]=uint32_t(state.base+layout.slotBytes);
  assert(scanoutFlip(0)==kIOReturnBadArgument&&!registers[0x5014/4]);
  fresh();registers[0x16018/4]=state.flush_mask;
+ assert(scanoutFlip(0)==kIOReturnBusy&&!registers[0x5014/4]);
+ fresh();registers[0x16018/4]=1U<<6;
  assert(scanoutFlip(0)==kIOReturnBusy&&!registers[0x5014/4]);
  fresh();latchedAfter=0;assert(scanoutFlip(0)==kIOReturnTimeout);
  assert(registers[0x16018/4]==state.flush_mask&&ticks==50000000);

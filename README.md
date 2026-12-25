@@ -77,11 +77,17 @@ fastboot -s "$serial" reboot
 | 系统界面 | 屏幕几何、灵动岛、横屏合成、壁纸扩展、动态模板与本地化资源 |
 | 蓝牙 | 源码留作开发，启动参数为 `bluetooth=0`，运行包停用蓝牙服务 |
 
+### 图形驱动
+
+[fuxi](https://github.com/UniXNU/UniXNU-fuxi/tree/e328da9) 的设备依赖为 Adreno740 `7bc4d61`、GopFramebuffer `06b3fbf`、QcomDsiDcsDisplay `8e6c3ca` 与 NativeMetal `349bfcf`。marble 使用 SM7475 的 VIG0 至 VIG3、LM0、视频模式 VBlank 和 32 MiB 映射槽。四层合成支持 BGRA、UBWC4 BGRA、l10r 与 RGhA。视频 YUV 转换交给 Metal。
+
+显示驱动按图层处理局部提交，使用双队列完成信号和十二个映射槽管理帧生命周期。横屏继续沿用 QuartzCore 的着色器旋转路径（`MarblePhoneUI.m`）。AIR 预编译包命中时跳过可写目录探测，运行时缓存使用 backboardd 或应用容器目录。
+
 ## 维护
 
 系统升级时替换系统清单、对应磁盘与挂载卷、系统库索引、动态链接缓存数据和运行资源。内核 ABI 变化时同步设备 SDK、预链接符号、补丁与音频绑定。共享源码位于 `shared/source` 与 `shared/sources`。板级适配位于 `package`、`hal`、`dts` 和 `patches`。组件来源见 [source_origins.json](source_origins.json)，蜂窝代码来源见 [UPSTREAM.json](package/xigua/UPSTREAM.json)。
 
-开发记录采用 Git 主线。本版配套 [NativeMetal eb6225c](https://github.com/FoXLinne/NativeMetal/commit/eb6225c)，镜像中的 `gpu-build.json` 记录驱动版本。
+开发记录采用 Git 主线。本版配套 [NativeMetal c311544](https://github.com/FoXLinne/NativeMetal/commit/c311544)，镜像中的 `gpu-build.json` 记录驱动版本。
 
 ```sh
 git -C work/UniXNU-marble log --first-parent --oneline

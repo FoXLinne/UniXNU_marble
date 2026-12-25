@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Adapted from upstream NativeAdrenoScanoutSync::PageIndex. Each of marble's
-// four slots maps at most 8192 pages. The display work loop rebuilds only
+// Adapted from upstream NativeAdrenoScanoutSync::PageIndex. Each display
+// slot maps at most 8192 pages. The display work loop rebuilds only
 // inactive slots. GPU submissions may still be finishing a previous lookup.
 struct NativeAdrenoScanoutPages {
     static constexpr unsigned capacity=16384;

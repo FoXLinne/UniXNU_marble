@@ -1337,10 +1337,14 @@ index ef5d1bfc323385c484d6be5a8ab52e3c850a99da..75ed6bbe606a0932f5f2583e4c9a8d84
 +    return NativeAdrenoMaintainPhysicalSpans(spans_,span_count_,offset,bytes,op);
 +}
 diff --git a/NativeAdrenoMemory.h b/NativeAdrenoMemory.h
-index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59b6529790 100644
+index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..cbc7a34ae0fe979dd6599ea403d3087beacf5ee7 100644
 --- a/NativeAdrenoMemory.h
 +++ b/NativeAdrenoMemory.h
-@@ -5,10 +5,13 @@
+@@ -2,13 +2,17 @@
+ #ifndef NATIVE_ADRENO_MEMORY_H
+ #define NATIVE_ADRENO_MEMORY_H
+ #include <IOKit/IOTypes.h>
++#include "../../../package/MarbleDisplaySlots.h"
  #include <stddef.h>
  #include <stdint.h>
  class IOBufferMemoryDescriptor;
@@ -1356,7 +1360,7 @@ index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59
  class IOMemoryDescriptor;
  struct NativeAdrenoPhysicalSpan {uint64_t offset,physical,bytes;};
  struct NativeAdrenoCpuState {
-@@ -21,6 +24,8 @@ IOReturn NativeAdrenoMaintainOwnedPages(void *,size_t,NativeAdrenoCacheOperation
+@@ -21,6 +25,8 @@ IOReturn NativeAdrenoMaintainOwnedPages(void *,size_t,NativeAdrenoCacheOperation
  /* The same over whole physical pages of DRAM, through the kernel's physical aperture: data cache lines are physically tagged, so this
   * reaches lines another task's mapping left (an imported IOSurface). Apple's sys_dcache_flush is only a DSB, so user space cannot. */
  IOReturn NativeAdrenoMaintainPhysicalPages(uint64_t physical,size_t bytes,NativeAdrenoCacheOperation);
@@ -1365,7 +1369,7 @@ index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59
  /* Every CPU mapping of the spans' pages becomes write-combined (true) or takes the default cacheable attribute again (false). */
  IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *,size_t count,bool write_combined);
  /* int-100 found a write-combined BO's page back at the default (cacheable) attribute with dirty IB lines: XNU's view machinery sets a page's
-@@ -31,9 +36,14 @@ IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *,size
+@@ -31,9 +37,14 @@ IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *,size
   * hold a line, so the GPU needs no CPU cache maintenance around them. */
  bool NativeAdrenoPagesUncached(const NativeAdrenoPhysicalSpan *,size_t count);
  /* CPU cache maintenance by the phase that asked for it, for the board log: [phase][0] passes, [phase][1] KiB. */
@@ -1381,7 +1385,7 @@ index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59
  
  /* Native XNU backing store, not a Metal device or user ABI. No IOMMU mapper,
   * Linux fd/ioctl, hardware address, guessed PA or implicit destructor cleanup.
-@@ -44,17 +54,25 @@ void NativeAdrenoNotePhase(unsigned phase,size_t bytes);
+@@ -44,17 +55,25 @@ void NativeAdrenoNotePhase(unsigned phase,size_t bytes);
   * References are lifetime accounting, never fences or proof of quiescence. */
  class NativeAdrenoMemory final {
      IOBufferMemoryDescriptor *descriptor_=nullptr;
@@ -1408,7 +1412,7 @@ index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59
      IOReturn maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation);
  public:
      NativeAdrenoMemory()=default;
-@@ -75,13 +93,19 @@ public:
+@@ -75,13 +94,19 @@ public:
       * default attribute (vm_object_reap). No kernel address range, no physical contiguity search, no fixed pool: the BO pool of 1536 MiB
       * (untagged-ed1611b1) filled with the runtime's 4-64 MiB blocks, 404 BOs fell back to scattered kernel memory, 96 allocations of
       * 96 MiB failed and the pressure it reported stayed on, so the clients' BO caches flushed and allocated again (5.6 GB of maintenance).
@@ -1433,12 +1437,12 @@ index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59
      static void discardSystem(struct NativeAdrenoSystemPages *);
      /* Memory pressure: the system could not give a user BO its memory (allocateSystem failed); cleared by the next one that succeeds.
       * Clients read it in Query and give their cached BOs back. */
-@@ -96,31 +120,62 @@ public:
+@@ -96,31 +121,62 @@ public:
       * forgets it. The process address spaces' page tables come from such blocks, reserved cacheable at bring-up. */
      IOReturn borrow(void *mapping,uint64_t physical,size_t bytes);
      bool imported() const {return imported_!=nullptr;}
 +    // Indexed by DPU slot, serialized by the submission gate.
-+    mutable uint64_t scanoutDisjoint[4]{};
++    mutable uint64_t scanoutDisjoint[MarbleDisplay::slots]{};
      /* Memory from allocateSystem: the VM owns its pages' attribute, and its client views map the descriptor. */
      bool system() const {return system_;}
 +    /* The grant of a system BO made of pool pages; null for any other memory. A client view of it describes the grant's runs and
@@ -1501,7 +1505,7 @@ index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..d02cc0801114127de3cf9472f332cb59
      /* Requires real CPU/device exclusion and retained ownership. Before GPU
       * writes, clean+invalidate; after genuine completion, invalidate only.
       * CPU must not dirty these pages while the device owns access. */
-@@ -137,5 +192,6 @@ public:
+@@ -137,5 +193,6 @@ public:
      /* Borrowed descriptor, never release independently or expose table pools
       * through clientMemoryForType. Sharing requires a separate owner/task ABI. */
      IOBufferMemoryDescriptor *descriptor() const {return descriptor_;}
@@ -2252,7 +2256,7 @@ index d8951e373f133d9aa825aae9ef82fd82ebfd9c6d..ad8b0fc9eb6565e9277c35e741f64d5a
      void noteTimeout(const uint32_t progress[6]);
      uint32_t readCntl() const;   /* CP_CONTEXT_SWITCH_CNTL as the hardware holds it (all ones when unreadable); STOP set means a switch is not done */
 diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
-index d2f44def9e2f4c6ab09ce5f41827a32780ecf072..e406485686c092aac64a7ec76ef0baee86e92e5b 100644
+index d2f44def9e2f4c6ab09ce5f41827a32780ecf072..e4fe6d25121b76912938999cff723769a2e0ba60 100644
 --- a/NativeAdrenoPublish.cpp
 +++ b/NativeAdrenoPublish.cpp
 @@ -7,7 +7,8 @@
@@ -2984,11 +2988,11 @@ index d2f44def9e2f4c6ab09ce5f41827a32780ecf072..e406485686c092aac64a7ec76ef0baee
 +    IOLockUnlock(g.wake_lock);
 +}
 +#include "NativeAdrenoScanoutPages.h"
-+extern "C" uint64_t native_adreno_scanout_key(unsigned);
-+static NativeAdrenoScanoutPages *scanoutPages[4]{};
++extern "C" uint64_t native_adreno_scanout_entry(unsigned);
++static NativeAdrenoScanoutPages *scanoutPages[MarbleDisplay::slots]{};
 +extern "C" void native_adreno_scanout_mapped(unsigned slot,const uint64_t *pa,unsigned count)
 +{
-+    if(slot>=4 || !pa || !count || count>8192)return;
++    if(slot>=MarbleDisplay::slots || !pa || !count || count>8192)return;
 +    // One display work loop publishes each permanent DPU slot.
 +    auto *pages=__atomic_load_n(&scanoutPages[slot],__ATOMIC_ACQUIRE);
 +    if(!pages) {
@@ -3003,15 +3007,15 @@ index d2f44def9e2f4c6ab09ce5f41827a32780ecf072..e406485686c092aac64a7ec76ef0baee
 +    if(!&native_adreno_scanout_busy || !bytes || !memory.spanCount())return 0;
 +    const uint64_t first=memory.spans()[0].physical;
 +    if(native_adreno_scanout_busy(first))return first;
-+    // Armed before shown matches the display's hand-off order.
-+    for(unsigned pos=2;pos;--pos) {
-+        const uint64_t key=native_adreno_scanout_key(pos-1);
-+        if(!key)continue;
-+        for(unsigned i=0;i<4;++i) {
-+            const auto *pages=__atomic_load_n(&scanoutPages[i],__ATOMIC_ACQUIRE);
-+            if(pages && pages->overlaps(key,memory.spans(),memory.spanCount(),offset,bytes,memory.scanoutDisjoint[i]) &&
-+               native_adreno_scanout_busy(key))return key;
-+        }
++    // Read predecessors before successors as the display promotes reserved -> armed -> shown.
++    for(unsigned pos=MarbleDisplay::keys;pos;--pos) {
++        const auto entry=native_adreno_scanout_entry(pos-1);
++        const uint64_t key=entry&~uint64_t(MarbleDisplay::slotMask);
++        const unsigned i=unsigned(entry&MarbleDisplay::slotMask);
++        if(!key || i>=MarbleDisplay::slots)continue;
++        const auto *pages=__atomic_load_n(&scanoutPages[i],__ATOMIC_ACQUIRE);
++        if(pages && pages->overlaps(key,memory.spans(),memory.spanCount(),offset,bytes,memory.scanoutDisjoint[i]) &&
++           native_adreno_scanout_busy(key))return key;
 +    }
 +    return 0;
 +}
@@ -3703,9 +3707,18 @@ index d2f44def9e2f4c6ab09ce5f41827a32780ecf072..e406485686c092aac64a7ec76ef0baee
      service->registerService();
      return kIOReturnSuccess;
 diff --git a/NativeAdrenoRing.cpp b/NativeAdrenoRing.cpp
-index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..aa94e8cb295757b89c96e10fd65db3eb4ba23956 100644
+index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..0d51ed84642e833ab752c798ba045a9987e7c63a 100644
 --- a/NativeAdrenoRing.cpp
 +++ b/NativeAdrenoRing.cpp
+@@ -41,7 +41,7 @@ enum : uint32_t {
+     RingCacheFlush7 = 0x32,
+     RingCacheInvalidate7 = 0x33,
+     RingWaitForIdle = 0x26,
+-    RingPrologueWords = 11,
++    RingPrologueWords = 13,
+     /* a6xx_set_pagetable()'s A7XX context entry: CP_RESET_CONTEXT_STATE (0x1f; CLEAR_ON_CHIP_TS, CLEAR_RESOURCE_TABLE,
+      * CLEAR_BV_BR_COUNTER, RESET_GLOBAL_LOCAL_TS = bits 0..3) between thread syncs, LRZ_FLUSH_INVALIDATE (0x26), the
+      * RBBM_PERFCTR_SRAM_INIT_CMD (0x050e) write and CACHE_INVALIDATE (0x31), after a CP_WAIT_TIMESTAMP on the last fence, then the
 @@ -76,6 +76,7 @@ enum : uint32_t {
      RingStampOffset = 512,    /* the timeline slots in the fence page: 64 of 16 bytes */
      RingFenceWords = 7,       /* kernel bring-up submissions: TYPE4 scratch + TYPE7 event */
@@ -3714,16 +3727,21 @@ index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..aa94e8cb295757b89c96e10fd65db3eb
      /* CP preemption between rings (a6xx_preempt.c, a6xx_gpu.c a6xx_emit_set_pseudo_reg): CP_SET_PSEUDO_REG (0x56) with the
       * SMMU info (written by the CPU on each switch), the non-secure save address (this ring's preemption record), the
       * non-privileged save address and the counters (both unused: 0). CP_CONTEXT_SWITCH_YIELD (0x6b, four words) ends a
-@@ -209,7 +210,7 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
+@@ -209,8 +210,11 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
      uint32_t words[RingPrologueWords+RingResetWords+RingTableWords+RingTableSnapshotWords+RingStampWords+RingPseudoWords]={0};
      const uint32_t br=RingSyncThreads|RingThreadBr,syncBoth=RingSyncThreads|RingThreadBoth,both=RingThreadBoth,marker=0x101;
      if(table && !reset)return poison();
 -    const uint32_t count=RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords+(preempt_?RingTableSnapshotWords:0):0)+(stamps_?RingStampWords:0)+(preempt_?RingPseudoWords:0);
+-    size_t n=packet(words,0,RingThreadControl,&br,1);
 +    const uint32_t count=RingPrologueWords+(reset?RingResetWords:0)+(table?RingTableWords-(4-table_update_words_)+(preempt_?RingTableSnapshotWords:0):0)+(stamps_?RingStampWords:0)+(preempt_?RingPseudoWords:0);
-     size_t n=packet(words,0,RingThreadControl,&br,1);
++    // Keep GX awake across reset, TTBR changes and the idle barrier on both CP threads.
++    size_t n=packet(words,0,RingThreadControl,&both,1);
++    if(n)n=packet(words,n,RingSetMarker,&marker,1);
++    if(n)n=packet(words,n,RingThreadControl,&br,1);
      if(reset) {
          const uint64_t at4=fence_iova_+4;
-@@ -224,7 +225,7 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
+         const uint32_t wait[4]={0,(uint32_t)at4,(uint32_t)(at4>>32),seqno_},all=RingResetAll,lrz=RingLrzFlushInvalidate,
+@@ -224,7 +228,7 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
          if(n && AdrenoPM4Type4(RingPerfctrSramInit,1,&words[n])==AdrenoPM4Success) {words[n+1]=1;n+=2;} else n=0;
          if(table) {
              const uint32_t update[4]={(uint32_t)table_,(uint32_t)(table_>>32),0,0};
@@ -3732,7 +3750,15 @@ index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..aa94e8cb295757b89c96e10fd65db3eb
              if(n && preempt_) {
                  const uint64_t address=fence_iova_+RingTableSnapshotOffset;
                  const uint32_t snapshot[5]={(uint32_t)address,(uint32_t)(address>>32),(uint32_t)table_,(uint32_t)(table_>>32),0};
-@@ -279,8 +280,8 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
+@@ -250,7 +254,6 @@ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32
+         if(n)n=packet(words,n,RingSetAmble,amble,3);
+     }
+     if(n)n=packet(words,n,RingThreadControl,&both,1);
+-    if(n)n=packet(words,n,RingSetMarker,&marker,1);
+     if(n!=count)return poison();
+     for(uint32_t i=0;i<count;++i)ring_[(at+i)&mask]=words[i];
+     *end=(at+count)&mask;return kIOReturnSuccess;
+@@ -279,8 +282,8 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
  IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end,bool yield)
  {
      const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
@@ -3743,7 +3769,7 @@ index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..aa94e8cb295757b89c96e10fd65db3eb
      if(AdrenoPM4Type4(RingScratch,1,&words[0])!=AdrenoPM4Success)return poison();
      words[1]=seqno;
      /* The timestamp goes to +4 (msm_rbmemptrs.fence), where wait() reads it; +0 is the CP's RPTR shadow. */
-@@ -298,6 +299,11 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
+@@ -298,6 +301,11 @@ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *
      if(n)n=packet(words,n,RingFenceOpcode,bvWrite,4);
      if(n)n=packet(words,n,RingThreadControl,&br,1);
      if(n)n=packet(words,n,RingWaitTimestamp,bvWait,4);
@@ -3755,7 +3781,7 @@ index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..aa94e8cb295757b89c96e10fd65db3eb
      if(n)n=packet(words,n,RingFenceOpcode,fence,4);
      if(n)n=packet(words,n,RingThreadControl,&both,1);
      if(n)n=packet(words,n,RingSetMarker,&marker,1);
-@@ -407,6 +413,32 @@ IOReturn NativeAdrenoRing::restoreWptr()
+@@ -407,6 +415,32 @@ IOReturn NativeAdrenoRing::restoreWptr()
      restore_wptr_=false;
      return kIOReturnSuccess;
  }
@@ -3788,7 +3814,7 @@ index 0eb439ef7e2ef38bc7f50c8856cfc33214003487..aa94e8cb295757b89c96e10fd65db3eb
  /* CP_RB_BASE, CP_RB_CNTL, CP_RB_RPTR_ADDR, WPTR 0 and CP_SCRATCH(2), then the read pointer the CP reports. */
  IOReturn NativeAdrenoRing::program()
  {
-@@ -520,6 +552,20 @@ IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
+@@ -520,6 +554,20 @@ IOReturn NativeAdrenoRing::progressState(uint32_t out[6])
      out[4]+=roq1>>16;out[5]+=roq2>>16;
      return kIOReturnSuccess;
  }
@@ -3875,7 +3901,7 @@ index bf67901dba2d3d6bcc335ca321cb66cae3d4cde1..2322bb43db8a7dbecc32b7cc5a78d291
      IOReturn busHalt(bool gx_off,unsigned spins);
 diff --git a/NativeAdrenoScanoutPages.h b/NativeAdrenoScanoutPages.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..03f2ede91f2f96b6f1b9b58dc8e891364f51e9a7
+index 0000000000000000000000000000000000000000..19ac8a23d5636efd1a08ffcb34693b73dd28d68e
 --- /dev/null
 +++ b/NativeAdrenoScanoutPages.h
 @@ -0,0 +1,55 @@
@@ -3884,8 +3910,8 @@ index 0000000000000000000000000000000000000000..03f2ede91f2f96b6f1b9b58dc8e89136
 +#include <stdint.h>
 +#include <stddef.h>
 +
-+// Adapted from upstream NativeAdrenoScanoutSync::PageIndex. Each of marble's
-+// four slots maps at most 8192 pages. The display work loop rebuilds only
++// Adapted from upstream NativeAdrenoScanoutSync::PageIndex. Each display
++// slot maps at most 8192 pages. The display work loop rebuilds only
 +// inactive slots. GPU submissions may still be finishing a previous lookup.
 +struct NativeAdrenoScanoutPages {
 +    static constexpr unsigned capacity=16384;
@@ -3935,7 +3961,7 @@ index 0000000000000000000000000000000000000000..03f2ede91f2f96b6f1b9b58dc8e89136
 +    }
 +};
 diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
-index e411ef8ddbb9ce78063dbed3e4657faeaf6a1801..b09f8036b441fc58916ae35893da38f20af66ab3 100644
+index e411ef8ddbb9ce78063dbed3e4657faeaf6a1801..010c79d50b7ee5d4300e3b0bfaa22081b8daa922 100644
 --- a/NativeAdrenoSubmit.cpp
 +++ b/NativeAdrenoSubmit.cpp
 @@ -2,6 +2,7 @@
@@ -5179,8 +5205,8 @@ index e411ef8ddbb9ce78063dbed3e4657faeaf6a1801..b09f8036b441fc58916ae35893da38f2
      /* A ring that went idle leaves the CP to the other ring's queued work (driveSwitch decides by priority). */
      driveSwitch(nullptr);
 +    checkDisplayWatch(false);
-     return kIOReturnSuccess;
- }
++    return kIOReturnSuccess;
++}
 +void NativeAdrenoSubmit::abortRetireBatch(RetireBatch &batch)
 +{
 +    for(size_t i=0;i<batch.acquire_count;++i) {
@@ -5255,8 +5281,8 @@ index e411ef8ddbb9ce78063dbed3e4657faeaf6a1801..b09f8036b441fc58916ae35893da38f2
 +    if(visited_blocked && batch->job_count>0)batch->more=true;
 +    driveSwitch(nullptr);
 +    checkDisplayWatch(false);
-+    return kIOReturnSuccess;
-+}
+     return kIOReturnSuccess;
+ }
 +IOReturn NativeAdrenoSubmit::finishRetireCompleted(const RetireBatch &batch)
 +{
 +    bool any_err=false;
@@ -5394,7 +5420,7 @@ index e411ef8ddbb9ce78063dbed3e4657faeaf6a1801..b09f8036b441fc58916ae35893da38f2
      /* The GPU is idle after the restart's CP init: the CPU installs the kernel table, and each replayed job switches to its own. */
      if(table_mode_) {
          if(!write_table_) {native_adreno_recover_trace[0]=3;native_adreno_recover_trace[1]=0;return poison();}
-@@ -852,18 +1738,18 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
+@@ -852,22 +1738,33 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
      /* The restart's CP init ran on the first ring: it is the one the CP runs and every replayed job goes there, whatever ring it
       * came from (the words are ring-agnostic and their fence numbers are kept, so each waiter still finds its value). */
      if(preemption()) {
@@ -5417,7 +5443,23 @@ index e411ef8ddbb9ce78063dbed3e4657faeaf6a1801..b09f8036b441fc58916ae35893da38f2
          Job *job=find(next);
          NativeAdrenoVm *vm=job && job->vm?job->vm:vm_;
          const bool run=job && !vm->unusable() && job->word_count;
-@@ -882,9 +1768,73 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
+-        status=useVm(vm,clock);
++        if (table_mode_ == 1 && vm != table_vm_) {
++            /* All replay runs on ring 0. The job list still holds fences not yet reissued,
++             * so prove the hardware ring idle before writing the client's TTBR0. */
++            status = ring(0)->idle(clock, 2000000);
++            if (!status) status = write_table_(table_cookie_, vm->ttbr0());
++            if (!status) {
++                table_vm_ = vm;
++                native_adreno_table_switches[1] = native_adreno_table_switches[1] + 1;
++            }
++        } else {
++            status = useVm(vm, clock);
++        }
+         if(status) {native_adreno_recover_trace[0]=5;native_adreno_recover_trace[1]=uint32_t(status);return poison();}
+         ring(0)->useContext(job?job->context:0);
+         uint32_t value=0;
+@@ -882,9 +1779,73 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
          ++out->replayed;
      }
      ++stats_.restarts;
@@ -10403,6 +10445,142 @@ index 0000000000000000000000000000000000000000..71d3ddec0ad8aa54ec07a5cfd008be88
 +        native_adreno_pool_fallbacks[NativeAdrenoPoolKind],native_adreno_pool_fallbacks[NativeAdrenoPoolExhausted]);
 +    return 0;
 +}
+diff --git a/tests/test_ring.cpp b/tests/test_ring.cpp
+index e472027e2c569376b3245762227fc47d4e0610c4..6a7f894b831421ef8e552a081ecebd8f6c8917a1 100644
+--- a/tests/test_ring.cpp
++++ b/tests/test_ring.cpp
+@@ -87,23 +87,25 @@ int main()
+         uint32_t end=0;
+         peer.log_order=true;
+         CHECK(r.submitFramed(words,4,&end)==kIOReturnSuccess && end==1 && r.outstanding()==1);
+-        CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==46);
+-        /* a7xx_submit() framing: BR sync, the BR-only GPU cache flush/invalidate (CACHE_FLUSH7, CACHE_INVALIDATE7, a one-word
+-         * CP_WAIT_FOR_IDLE), both threads and IFPC off around the user words, then the fence epilogue. */
++        CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==48);
++        /* a7xx_submit() framing: both threads + IFPC off FIRST (before context reset/SMMU/flush), then BR sync,
++         * BR-only GPU cache flush/invalidate (CACHE_FLUSH7, CACHE_INVALIDATE7, CP_WAIT_FOR_IDLE), both threads for
++         * the user words, then the fence epilogue. */
+         auto op=[](uint32_t header) {return (header>>28)==7u?(header>>16)&0x7fu:0xffu;};
+-        CHECK(op(ring[0])==0x17 && ring[1]==0x80000001u);
+-        CHECK(op(ring[2])==0x46 && ring[3]==0x32 && op(ring[4])==0x46 && ring[5]==0x33 && op(ring[6])==0x26 && (ring[6]&0x3fffu)==0);
+-        CHECK(op(ring[7])==0x17 && ring[8]==3 && op(ring[9])==0x65 && ring[10]==0x101);
+-        for(unsigned i=0;i<4;++i)CHECK(ring[11+i]==words[i]);
+-        CHECK((ring[15]>>8&0x3ffffu)==0x885 && (ring[15]&0x3fu)==1 && ring[16]==1);
+-        CHECK(op(ring[17])==0x17 && ring[18]==1 && op(ring[19])==0x46 && ring[20]==0x18 && op(ring[21])==0x46 && ring[22]==0x19);
+-        CHECK(op(ring[23])==0x17 && ring[24]==2);
+-        CHECK(op(ring[25])==0x46 && ring[26]==(0x31u|(1u<<27)) && ring[27]==0x10800c && ring[28]==0 && ring[29]==1);   /* BV timestamp */
+-        CHECK(op(ring[30])==0x17 && ring[31]==1);
+-        CHECK(op(ring[32])==0x14 && ring[33]==0 && ring[34]==0x10800c && ring[35]==0 && ring[36]==1);   /* BR waits for BV */
+-        CHECK(op(ring[37])==0x46 && ring[38]==(0x31u|(1u<<27)|(1u<<31)));
+-        CHECK(ring[39]==0x108004 && ring[40]==0 && ring[41]==1);   /* msm_rbmemptrs.fence, where wait() reads */
+-        CHECK(op(ring[42])==0x17 && ring[43]==3 && op(ring[44])==0x65 && ring[45]==0x100);
++        CHECK(op(ring[0])==0x17 && ring[1]==3 && op(ring[2])==0x65 && ring[3]==0x101);
++        CHECK(op(ring[4])==0x17 && ring[5]==0x80000001u);
++        CHECK(op(ring[6])==0x46 && ring[7]==0x32 && op(ring[8])==0x46 && ring[9]==0x33 && op(ring[10])==0x26 && (ring[10]&0x3fffu)==0);
++        CHECK(op(ring[11])==0x17 && ring[12]==3);
++        for(unsigned i=0;i<4;++i)CHECK(ring[13+i]==words[i]);
++        CHECK((ring[17]>>8&0x3ffffu)==0x885 && (ring[17]&0x3fu)==1 && ring[18]==1);
++        CHECK(op(ring[19])==0x17 && ring[20]==1 && op(ring[21])==0x46 && ring[22]==0x18 && op(ring[23])==0x46 && ring[24]==0x19);
++        CHECK(op(ring[25])==0x17 && ring[26]==2);
++        CHECK(op(ring[27])==0x46 && ring[28]==(0x31u|(1u<<27)) && ring[29]==0x10800c && ring[30]==0 && ring[31]==1);   /* BV timestamp */
++        CHECK(op(ring[32])==0x17 && ring[33]==1);
++        CHECK(op(ring[34])==0x14 && ring[35]==0 && ring[36]==0x10800c && ring[37]==0 && ring[38]==1);   /* BR waits for BV */
++        CHECK(op(ring[39])==0x46 && ring[40]==(0x31u|(1u<<27)|(1u<<31)));
++        CHECK(ring[41]==0x108004 && ring[42]==0 && ring[43]==1);   /* msm_rbmemptrs.fence, where wait() reads */
++        CHECK(op(ring[44])==0x17 && ring[45]==3 && op(ring[46])==0x65 && ring[47]==0x100);
+         CHECK(peer.publish==1);
+         /* Cache publication precedes the barrier, which precedes WPTR. */
+         CHECK(peer.order.size()==3 && !std::strcmp(peer.order[0],"publish") &&
+@@ -124,13 +126,14 @@ int main()
+         const uint32_t words[4]={0x11111111,0x22222222,0x33333333,0x44444444};
+         uint32_t end=0;
+         CHECK(r.submitFramed(words,4,&end)==kIOReturnSuccess && end==1);
+-        CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==46+8);
++        CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==48+8);
+         auto op=[](uint32_t header) {return (header>>28)==7u?(header>>16)&0x7fu:0xffu;};
+-        CHECK(op(ring[6])==0x26 && op(ring[7])==0x3e && ring[8]==(0x980u|(2u<<18)|(1u<<30)) && ring[9]==0x108000u+512+16 && ring[10]==0);
+-        CHECK(op(ring[11])==0x17 && ring[12]==3 && op(ring[13])==0x65 && ring[14]==0x101);
+-        for(unsigned i=0;i<4;++i)CHECK(ring[15+i]==words[i]);
+-        CHECK(op(ring[21])==0x17 && ring[22]==1 && op(ring[23])==0x3e && ring[24]==(0x980u|(2u<<18)|(1u<<30)) && ring[25]==0x108000u+512+16+8 && ring[26]==0);
+-        CHECK(op(ring[27])==0x46 && ring[28]==0x18);
++        CHECK(op(ring[0])==0x17 && ring[1]==3 && op(ring[2])==0x65 && ring[3]==0x101);
++        CHECK(op(ring[10])==0x26 && op(ring[11])==0x3e && ring[12]==(0x980u|(2u<<18)|(1u<<30)) && ring[13]==0x108000u+512+16 && ring[14]==0);
++        CHECK(op(ring[15])==0x17 && ring[16]==3);
++        for(unsigned i=0;i<4;++i)CHECK(ring[17+i]==words[i]);
++        CHECK(op(ring[23])==0x17 && ring[24]==1 && op(ring[25])==0x3e && ring[26]==(0x980u|(2u<<18)|(1u<<30)) && ring[27]==0x108000u+512+16+8 && ring[28]==0);
++        CHECK(op(ring[29])==0x46 && ring[30]==0x18);
+         uint64_t start=0,stop=0;
+         fence[132]=1000;fence[133]=0;fence[134]=1700;fence[135]=0;
+         CHECK(r.timeline(1,&start,&stop)==31 && start==1000 && stop==1700);
+@@ -146,20 +149,21 @@ int main()
+         uint32_t end=0;
+         r.requestContextReset();
+         CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && end==1);
+-        CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==11+26+1+31);
++        CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==13+26+1+31);
+         auto op=[](uint32_t header) {return (header>>28)==7u?(header>>16)&0x7fu:0xffu;};
+-        CHECK(op(ring[0])==0x17 && ring[1]==0x80000001u);
+-        CHECK(op(ring[2])==0x14 && ring[3]==0 && ring[4]==0x108004 && ring[5]==0 && ring[6]==0);   /* wait for the last fence */
+-        CHECK(op(ring[7])==0x17 && ring[8]==0x80000003u && op(ring[9])==0x1f && ring[10]==0xf);
+-        CHECK(op(ring[11])==0x17 && ring[12]==0x80000003u && op(ring[13])==0x46 && ring[14]==0x26);
+-        CHECK(op(ring[15])==0x17 && ring[16]==0x80000001u && (ring[17]>>8&0x3ffffu)==0x50e && ring[18]==1);
+-        CHECK(op(ring[19])==0x46 && ring[20]==0x31);
+-        CHECK(op(ring[21])==0x3c && ring[22]==3 && ring[23]==0x50f && ring[24]==0 && ring[25]==1 && ring[26]==1 && ring[27]==0);
+-        CHECK(op(ring[28])==0x46 && ring[29]==0x32 && op(ring[30])==0x46 && ring[31]==0x33 && op(ring[32])==0x26);
+-        CHECK(op(ring[33])==0x17 && ring[34]==3 && op(ring[35])==0x65 && ring[36]==0x101 && ring[37]==words[0]);
++        CHECK(op(ring[0])==0x17 && ring[1]==3 && op(ring[2])==0x65 && ring[3]==0x101);
++        CHECK(op(ring[4])==0x17 && ring[5]==0x80000001u);
++        CHECK(op(ring[6])==0x14 && ring[7]==0 && ring[8]==0x108004 && ring[9]==0 && ring[10]==0);   /* wait for the last fence */
++        CHECK(op(ring[11])==0x17 && ring[12]==0x80000003u && op(ring[13])==0x1f && ring[14]==0xf);
++        CHECK(op(ring[15])==0x17 && ring[16]==0x80000003u && op(ring[17])==0x46 && ring[18]==0x26);
++        CHECK(op(ring[19])==0x17 && ring[20]==0x80000001u && (ring[21]>>8&0x3ffffu)==0x50e && ring[22]==1);
++        CHECK(op(ring[23])==0x46 && ring[24]==0x31);
++        CHECK(op(ring[25])==0x3c && ring[26]==3 && ring[27]==0x50f && ring[28]==0 && ring[29]==1 && ring[30]==1 && ring[31]==0);
++        CHECK(op(ring[32])==0x46 && ring[33]==0x32 && op(ring[34])==0x46 && ring[35]==0x33 && op(ring[36])==0x26);
++        CHECK(op(ring[37])==0x17 && ring[38]==3 && ring[39]==words[0]);
+         fence[1]=1;
+         CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && end==2);
+-        CHECK(peer.writes.back().second==69+11+1+31 && op(ring[69+2])==0x46 && op(ring[69+7])==0x17 && ring[69+8]==3);
++        CHECK(peer.writes.back().second==71+13+1+31 && op(ring[71+0])==0x17 && ring[71+3]==0x101 && op(ring[71+6])==0x46 && op(ring[71+11])==0x17 && ring[71+12]==3);
+     }
+     /* A change of submitting client is a context switch: the next framed prologue carries the context entry, the same client's
+      * next one does not. */
+@@ -168,11 +172,11 @@ int main()
+         const uint32_t words[1]={0x11111111};
+         uint32_t end=0;
+         r.useContext(1);
+-        CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && peer.writes.back().second==11+26+1+31);
++        CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && peer.writes.back().second==13+26+1+31);
+         fence[1]=1;r.useContext(1);
+-        CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && peer.writes.back().second==69+11+1+31);
++        CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && peer.writes.back().second==71+13+1+31);
+         fence[1]=2;r.useContext(2);
+-        CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && peer.writes.back().second==112+11+26+1+31);
++        CHECK(r.submitFramed(words,1,&end)==kIOReturnSuccess && peer.writes.back().second==116+13+26+1+31);
+     }
+     /* WPTR is a fenced write: a dropped write is given again until the GMU reports it landed. */
+     {
+@@ -200,16 +204,16 @@ int main()
+     }
+     {
+         reset();NativeAdrenoRing r;CHECK(attach(r)==kIOReturnSuccess);
+-        uint32_t words[sizeof(ring)/4-53];
++        uint32_t words[sizeof(ring)/4-57];
+         for(auto &w:words)w=0x5a5a5a5a;
+         uint32_t end=0;
+         CHECK(r.submitFramed(words,sizeof(words)/sizeof(words[0]),&end)==kIOReturnSuccess);
+         /* Consume the whole submission, then a second one wraps past the end. */
+-        CHECK(end==1 && peer.writes.back().second==8181);
+-        peer.regs[0x0806]=8181;
++        CHECK(end==1 && peer.writes.back().second==8179);
++        peer.regs[0x0806]=8179;
+         CHECK(r.submitFramed(words,4,&end)==kIOReturnSuccess);
+         CHECK(peer.writes.back().first==0x0807 && peer.writes.back().second==35);
+-        CHECK(ring[8181]>=0x70000000u && ring[8191]==0x101);
++        CHECK(ring[8179]>=0x70000000u && ring[8182]==0x101 && ring[8191]==3);
+         CHECK(ring[0]==words[0] && ring[1]==words[1] && ring[2]==words[2] && ring[3]==words[3]);
+         CHECK((ring[4]>>8&0x3ffffu)==0x885 && ring[5]==2);
+         CHECK(ring[28]==0x108004 && ring[30]==2 && ring[34]==0x100);
 diff --git a/tests/test_scanout_pages.cpp b/tests/test_scanout_pages.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..b4b7e2f5cc30e47a3566673140a55e7459264b23

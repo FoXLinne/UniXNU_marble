@@ -1015,11 +1015,11 @@ extern "C" void native_adreno_scanout_released(void)
     IOLockUnlock(g.wake_lock);
 }
 #include "NativeAdrenoScanoutPages.h"
-extern "C" uint64_t native_adreno_scanout_key(unsigned);
-static NativeAdrenoScanoutPages *scanoutPages[4]{};
+extern "C" uint64_t native_adreno_scanout_entry(unsigned);
+static NativeAdrenoScanoutPages *scanoutPages[MarbleDisplay::slots]{};
 extern "C" void native_adreno_scanout_mapped(unsigned slot,const uint64_t *pa,unsigned count)
 {
-    if(slot>=4 || !pa || !count || count>8192)return;
+    if(slot>=MarbleDisplay::slots || !pa || !count || count>8192)return;
     // One display work loop publishes each permanent DPU slot.
     auto *pages=__atomic_load_n(&scanoutPages[slot],__ATOMIC_ACQUIRE);
     if(!pages) {
@@ -1034,15 +1034,15 @@ extern "C" uint64_t native_adreno_scanout_writer(const NativeAdrenoMemory &memor
     if(!&native_adreno_scanout_busy || !bytes || !memory.spanCount())return 0;
     const uint64_t first=memory.spans()[0].physical;
     if(native_adreno_scanout_busy(first))return first;
-    // Armed before shown matches the display's hand-off order.
-    for(unsigned pos=2;pos;--pos) {
-        const uint64_t key=native_adreno_scanout_key(pos-1);
-        if(!key)continue;
-        for(unsigned i=0;i<4;++i) {
-            const auto *pages=__atomic_load_n(&scanoutPages[i],__ATOMIC_ACQUIRE);
-            if(pages && pages->overlaps(key,memory.spans(),memory.spanCount(),offset,bytes,memory.scanoutDisjoint[i]) &&
-               native_adreno_scanout_busy(key))return key;
-        }
+    // Read predecessors before successors as the display promotes reserved -> armed -> shown.
+    for(unsigned pos=MarbleDisplay::keys;pos;--pos) {
+        const auto entry=native_adreno_scanout_entry(pos-1);
+        const uint64_t key=entry&~uint64_t(MarbleDisplay::slotMask);
+        const unsigned i=unsigned(entry&MarbleDisplay::slotMask);
+        if(!key || i>=MarbleDisplay::slots)continue;
+        const auto *pages=__atomic_load_n(&scanoutPages[i],__ATOMIC_ACQUIRE);
+        if(pages && pages->overlaps(key,memory.spans(),memory.spanCount(),offset,bytes,memory.scanoutDisjoint[i]) &&
+           native_adreno_scanout_busy(key))return key;
     }
     return 0;
 }

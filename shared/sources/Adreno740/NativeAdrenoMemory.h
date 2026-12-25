@@ -2,6 +2,7 @@
 #ifndef NATIVE_ADRENO_MEMORY_H
 #define NATIVE_ADRENO_MEMORY_H
 #include <IOKit/IOTypes.h>
+#include "../../../package/MarbleDisplaySlots.h"
 #include <stddef.h>
 #include <stdint.h>
 class IOBufferMemoryDescriptor;
@@ -121,7 +122,7 @@ public:
     IOReturn borrow(void *mapping,uint64_t physical,size_t bytes);
     bool imported() const {return imported_!=nullptr;}
     // Indexed by DPU slot, serialized by the submission gate.
-    mutable uint64_t scanoutDisjoint[4]{};
+    mutable uint64_t scanoutDisjoint[MarbleDisplay::slots]{};
     /* Memory from allocateSystem: the VM owns its pages' attribute, and its client views map the descriptor. */
     bool system() const {return system_;}
     /* The grant of a system BO made of pool pages; null for any other memory. A client view of it describes the grant's runs and

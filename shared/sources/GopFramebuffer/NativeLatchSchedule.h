@@ -13,6 +13,52 @@
 
 namespace native_latch {
 
+constexpr unsigned kPeriodSpanFrames = 64;
+
+// Telescoping multi-frame span estimator (ported from ios-on-switch-lmao a7bb323b):
+// intermediate IRQ latencies cancel out so a 64-frame span estimates the true panel period within ~2 us.
+struct PeriodEstimator {
+    uint64_t spanStart = 0;
+    uint32_t spanCount = 0;
+    uint64_t measured = 0;
+
+    void reset()
+    {
+        spanStart = 0;
+        spanCount = 0;
+        measured = 0;
+    }
+
+    bool observe(uint64_t now, uint64_t last, uint64_t nominal)
+    {
+        if (!last || now <= last || !nominal) {
+            spanStart = now;
+            spanCount = 0;
+            return false;
+        }
+        const uint64_t delta = now - last;
+        if (delta < nominal - nominal / 8 || delta > nominal + nominal / 8) {
+            spanStart = now;
+            spanCount = 0;
+            return false;
+        }
+        if (spanCount == 0) {
+            spanStart = last;
+            spanCount = 1;
+            return false;
+        }
+        if (++spanCount < kPeriodSpanFrames)
+            return false;
+        const uint64_t spanAvg = (now - spanStart + spanCount / 2) / spanCount;
+        measured = measured ? (measured * 3 + spanAvg + 2) / 4 : spanAvg;
+        spanStart = now;
+        spanCount = 0;
+        return true;
+    }
+};
+
+
+
 struct Config {
     bool pllEnabled = false;
     bool twoStageEnabled = false;

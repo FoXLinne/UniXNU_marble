@@ -16,6 +16,20 @@ static inline int native_legacy_single_layer_state(uint32_t updated,
     return background == 0;
 }
 
+// Multi-layer swap state validation (up to 4 layers, bits 0..3 + bit 31 background).
+// kRequestMasks+4 is IOMFB's layers_completed/ready mask (set immediately for
+// disabled/null layers and ORed with (1<<l) by swap_submit_gated/swap_signal when
+// each surface's GPU render completes). Disabled layers are detected by
+// surfaces[l] == NULL (NOT by testing (completed >> l) & 1). Arbitrary ARGB
+// background colors are accepted.
+static inline int native_legacy_multi_layer_state(uint32_t updated,
+    uint32_t completed, uint32_t background) {
+    (void)background;
+    const uint32_t known = 0x8000000fU;
+    if (((updated | completed) & ~known) || (completed & ~updated)) return 0;
+    return 1;
+}
+
 // A swap that disables every updated layer over the black background asks the
 // display to show nothing. It carries no surface; presenting it is a solid fill,
 // not composition. Bit 31 is the background pseudo-layer, as above.
@@ -29,11 +43,28 @@ static inline int native_legacy_blank_state(uint32_t updated,
 
 // IOSurface rows and allocation have independent alignment. Copy visible
 // pixels only, after bounding every row in the real memory descriptor.
+// bpp is 4 for 32-bit BGRA/'&BGA' and 8 for 64-bit half-float 'RGhA'.
+static inline int native_legacy_surface_bounds_bpp(uint32_t width, uint32_t height,
+    uint32_t bpp, uint64_t stride, uint64_t allocation, uint64_t descriptorBytes) {
+    if (!width || !height || width>16384 || height>16384 || (bpp!=4 && bpp!=8) ||
+        stride<(uint64_t)width*bpp || stride>UINT64_MAX/height) return 0;
+    return allocation>=stride*height && descriptorBytes>=allocation;
+}
 static inline int native_legacy_surface_bounds(uint32_t width,uint32_t height,
     uint64_t stride,uint64_t allocation,uint64_t descriptorBytes) {
-    if (!width || !height || width>16384 || height>16384 ||
-        stride<(uint64_t)width*4 || stride>UINT64_MAX/height) return 0;
-    return allocation>=stride*height && descriptorBytes>=allocation;
+    return native_legacy_surface_bounds_bpp(width,height,4,stride,allocation,descriptorBytes);
+}
+// Validate a non-empty {x, y, w, h} rectangle inside (boundW, boundH) without
+// 32-bit addition overflow (e.g., negative signed coordinates wrapped to u32).
+static inline int native_legacy_rect_in_bounds(const uint32_t rect[4],
+    uint64_t boundW, uint64_t boundH) {
+    if (!rect || !rect[2] || !rect[3] || boundW>16384 || boundH>16384 ||
+        rect[0]>16384 || rect[1]>16384 || rect[2]>16384 || rect[3]>16384) return 0;
+    return (uint64_t)rect[0]+rect[2]<=boundW && (uint64_t)rect[1]+rect[3]<=boundH;
+}
+static inline int native_legacy_is_full_rect(const uint32_t rect[4],
+    uint32_t width, uint32_t height) {
+    return rect && rect[0]==0 && rect[1]==0 && rect[2]==width && rect[3]==height;
 }
 
 // The GOP destination is device memory: use aligned scalar pixel stores,

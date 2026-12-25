@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "MarbleDisplaySlots.h"
 // XNU submits scanout addresses through its display MMIO mapping. Panel power
 // and brightness use the retained firmware mailbox.
 #include <IOKit/IOLib.h>
@@ -40,7 +41,7 @@ IOMemoryMap *dpuSmmuMap;
 static uint32_t read32(uintptr_t base,unsigned offset) {return *reinterpret_cast<volatile uint32_t *>(base+offset);}
 static void write32(uintptr_t base,unsigned offset,uint32_t value) {*reinterpret_cast<volatile uint32_t *>(base+offset)=value;}
 // The display bank's stage 1 table: L1, then L2 for the first GiB, then kDpuSlots * kDpuSlotTables L3 tables (one per 2 MiB of a slot).
-constexpr uint32_t kDpuWindow = 0x10000000U, kDpuSlots = 4, kDpuSlotBytes = 32U << 20, kDpuSlotTables = kDpuSlotBytes >> 21;
+constexpr uint32_t kDpuWindow = 0x10000000U, kDpuSlots = MarbleDisplay::slots, kDpuSlotBytes = 32U << 20, kDpuSlotTables = kDpuSlotBytes >> 21;
 static uint64_t *gDpuTables;
 static uintptr_t gDpuCb;
 static IOLock *gDpuLock;
@@ -295,7 +296,8 @@ IOReturn scanoutFlip(uint32_t slot) {
     const uint32_t mask=mailbox->pipe_mask, flush=mailbox->flush_mask;
     if (!mask || !flush || (mask&~0xffU)) return kIOReturnBadArgument;
     const uint64_t address=slot==0xffffffffU ? mailbox->base : layout.address+slot*layout.slotBytes;
-    if (address>UINT32_MAX || scanoutMdp[0x16018/4]&flush) return kIOReturnBusy;
+    const uint32_t busyFlush=flush | MarbleDisplay::flushMask;
+    if (address>UINT32_MAX || scanoutMdp[0x16018/4]&busyFlush) return kIOReturnBusy;
     // Validate the complete transaction before changing any pipe address.
     for (unsigned i=0;i<8;++i) if (mask&(1U<<i)) {
         const uint64_t source=marble_scanout_registers[i][2];
@@ -331,8 +333,12 @@ void parkScanout() {
         (scanoutDsi[kDsiControl] & 3u) != 3u) return;
     __atomic_store_n(&scanoutParked, 1u, __ATOMIC_RELEASE);
     // Drain any in-flight direct-scanout flush before stopping the timing engine.
-    for (unsigned ms = 0; ms < 25 && (scanoutMdp[0x16018 / 4] & mailbox->flush_mask); ++ms)
-        IOSleep(1);
+    const uint32_t activeFlush=mailbox->flush_mask | MarbleDisplay::flushMask;
+    for (unsigned ms=0;ms<25 && (scanoutMdp[0x16018/4]&activeFlush);++ms) IOSleep(1);
+    if(scanoutMdp[0x16018/4]&activeFlush) {
+        __atomic_store_n(&scanoutParked,0u,__ATOMIC_RELEASE);
+        return;
+    }
     const uint32_t timing = scanoutMdp[kTimingEngine];
     if (!timing) {
         __atomic_store_n(&scanoutParked, 0u, __ATOMIC_RELEASE);
@@ -615,18 +621,20 @@ extern "C" bool native_gop_direct_scale(uint32_t width, uint32_t height);
 // Panic text is drawn into the firmware plane even when a user surface owns
 // VIG0. Use the saved registers with IRQs masked, without sleeping, allocating
 // or taking the display work loop's lock. A sleeping panel stays quiescent.
+extern "C" uint32_t native_legacy_console_handoff(void);
 extern "C" void native_marble_panic_display(void) {
     if (!ready || !scanoutMdp || !mailbox) return;
     uint32_t active=0;
     if (!__atomic_compare_exchange_n(&scanoutParked,&active,1u,false,
                                      __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return;
+    const uint32_t mixerFlush=native_legacy_console_handoff();
     native_gop_direct_scale(0,0);
     for (unsigned i=0;i<8;++i) if (mailbox->pipe_mask & (1u<<i)) {
         scanoutMdp[(kPipeOffsets[i]+0x14)/4]=marble_scanout_registers[i][2];
         scanoutMdp[(kPipeOffsets[i]+0x24)/4]=marble_scanout_registers[i][3];
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    scanoutMdp[0x16018/4]=mailbox->flush_mask;
+    scanoutMdp[0x16018/4]=mailbox->flush_mask|mixerFlush;
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
